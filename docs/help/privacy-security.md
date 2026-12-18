@@ -23,7 +23,7 @@ The page is served with a strict Content Security Policy: scripts, styles and co
 
 ## What is written to disk
 
-In the export folder you choose (`./sketchfab-export` by default): copies of the models you moved, if you keep them; `transfers.json` and `manifest.json`, which record what moved where (ids and links, no keys); and temporary files while a model is in flight. Delete the folder whenever you like.
+In the export folder you choose (`./modelmover-export` by default): copies of the models you moved, if you keep them; `transfers.json` and `manifest.json`, which record what moved where (ids and links, no keys); and temporary files while a model is in flight. Delete the folder whenever you like.
 
 ## Copy, not move
 

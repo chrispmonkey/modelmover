@@ -978,7 +978,7 @@ function buildSelectSlip() {
       type: 'checkbox',
       checked: state.options.keepFiles,
       title: 'Keep a copy on this computer',
-      detail: h('span', { class: 'mono', text: state.session.outDir ?? './sketchfab-export' }),
+      detail: h('span', { class: 'mono', text: state.session.outDir ?? './modelmover-export' }),
       onchange: (event) => (state.options.keepFiles = event.target.checked),
     }),
     option({

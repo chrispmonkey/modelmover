@@ -51,7 +51,7 @@ A `.env` file in the current folder is read too. With 1Password: `op run --env-f
 | `--yes` | Don't ask before copying (any pair but Sketchfab → Lepoly asks first in a terminal) or before `remove`. |
 | `--wait` | At a daily limit, wait and carry on instead of stopping. |
 | `--concurrency <n>` | Models in flight at once. Default 3 for Sketchfab → Lepoly, 2 otherwise (at most 4). |
-| `--out <dir>` | Where local copies and the records go. Default `./sketchfab-export`. |
+| `--out <dir>` | Where local copies and the records go. Default `./modelmover-export` (or `./sketchfab-export`, if that's already there from 1.0). |
 | `--no-tags`, `--no-collections` | Leave tags out of descriptions; don't recreate collections. |
 | `--no-keep`, `--optimize` | Sketchfab → Lepoly: don't keep local copies; send a lighter GLB now and keep the full-quality file for `upgrade`. |
 | `--port <n>`, `--no-open` | For the browser app. |

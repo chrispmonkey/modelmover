@@ -6,7 +6,7 @@ Move your 3D models between [Sketchfab](https://sketchfab.com), [Lepoly](https:/
 
 Pick the models in a browser and watch each one travel: downloaded, uploaded, processed and ready. Everything is a copy: nothing on the source is ever deleted, changed or unpublished.
 
-![Moving 69 models: each card shows where its model is between Sketchfab and Lepoly](docs/moving.png)
+![Model Mover's first step: choose where your models are now, from Sketchfab, Lepoly, a local folder or S3-compatible storage](docs/start.png)
 
 - **Runs on your computer.** Keys go only to the services they belong to. They are held in the program's memory, never written to disk, never sent back to the page, and forgotten when you stop it.
 - **Shows you first.** A pre-flight check shows each side's limits, what each field becomes, and a practice run that lists what would be copied, skipped or refused. Nothing is downloaded or uploaded.
@@ -58,6 +58,8 @@ The first time you open it, it walks you through six steps:
 If `SKETCHFAB_API_TOKEN` and `LEPOLY_API_KEY` are set when it starts, the app skips the walkthrough and opens on the Move tab. Change the source or destination at any time from the menu in the header.
 
 Sketchfab → Lepoly also has:
+
+![Moving 69 models: each card shows where its model is between Sketchfab and Lepoly](docs/moving.png)
 
 - **Optimized now, full quality later.** Send a lighter GLB now (textures at most 2048 px, simplified meshes) and keep the full-quality file. Later, send it as a new version of the same asset.
 - **The Lepoly library tab.** Browse libraries, upload, rename and describe assets, manage versions and collections, and delete. Anything that deletes asks first.

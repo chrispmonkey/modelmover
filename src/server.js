@@ -16,6 +16,7 @@ import { confined, createViewerRoutes, findThree, serveVendor } from './viewer.j
 import { PROVIDERS, createProvider, listProviders, supportedPairs, SketchfabProvider, LepolyProvider } from './providers/index.js';
 import { canonicalModel } from './providers/metadata.js';
 import { helpArticle, helpIndex } from './help.js';
+import { defaultOutDir } from './util.js';
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
@@ -96,7 +97,8 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
   let transfer = null;
   let sourceModels = null;
   const listeners = new Set();
-  const stateDir = outDir ?? './sketchfab-export';
+  outDir ??= defaultOutDir();
+  const stateDir = outDir;
 
   // Every credential value given since the last full disconnect, the wrong ones included (an error
   // could quote them), so nothing that leaves this process can carry one.

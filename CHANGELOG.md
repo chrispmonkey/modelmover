@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Copies and records go to `./modelmover-export` by default. If a `./sketchfab-export` from 1.0 is already there, it keeps being used so runs resume.
+- The README opens with the first step of the app, now titled Model Mover.
+- The getting-started guide lists all six steps, including Verify.
+
 ## 1.1.0
 
 The project is now called **Model Mover** (`modelmover`), since it copies between any of its platforms, not only from Sketchfab to Lepoly.

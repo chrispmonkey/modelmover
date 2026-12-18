@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { ApiError, sleep } from './http.js';
 import { BLOCKING_CODES, LEPOLY_EXTENSIONS } from './lepoly.js';
 import { SKETCHFAB_FORMATS } from './sketchfab.js';
-import { buildDescription, fileNameFromUrl, formatBytes, safeName, shortHash, writeJsonAtomic } from './util.js';
+import { buildDescription, defaultOutDir, fileNameFromUrl, formatBytes, safeName, shortHash, writeJsonAtomic } from './util.js';
 import { optimizeGlb } from './optimize.js';
 import { explainLimit } from './plans.js';
 
@@ -61,7 +61,7 @@ const blankItem = (model) => ({
  * and the next one skips what is already in Lepoly.
  */
 export class Migrator extends EventEmitter {
-  constructor({ sketchfab, lepoly, outDir = './sketchfab-export', concurrency = 3 }) {
+  constructor({ sketchfab, lepoly, outDir = defaultOutDir(), concurrency = 3 }) {
     super();
     this.sketchfab = sketchfab;
     this.lepoly = lepoly;

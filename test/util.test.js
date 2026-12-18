@@ -69,3 +69,10 @@ test('normalizeModel reads archives, tags and thumbnails', () => {
   assert.equal(model.available, true);
   assert.equal(normalizeModel({ uid: 'u2', archives: {} }).available, false);
 });
+
+test('the export folder defaults to modelmover-export, but keeps a 1.0 sketchfab-export', async () => {
+  const { defaultOutDir } = await import('../src/util.js');
+  assert.equal(defaultOutDir(() => false), './modelmover-export');
+  assert.equal(defaultOutDir((p) => p === './sketchfab-export'), './sketchfab-export');
+  assert.equal(defaultOutDir(() => true), './modelmover-export');
+});

@@ -1,6 +1,14 @@
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { rename, writeFile, mkdir } from 'node:fs/promises';
 import { dirname, extname } from 'node:path';
+
+/** Where copies and records go by default. Before 1.1 it was ./sketchfab-export, so an existing one is kept and runs resume there. */
+export const DEFAULT_OUT_DIR = './modelmover-export';
+export const LEGACY_OUT_DIR = './sketchfab-export';
+export function defaultOutDir(exists = existsSync) {
+  return !exists(DEFAULT_OUT_DIR) && exists(LEGACY_OUT_DIR) ? LEGACY_OUT_DIR : DEFAULT_OUT_DIR;
+}
 
 export function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';

@@ -134,7 +134,7 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
       direction,
       h('div', { class: 'onboard-head' }, h('h1', { tabindex: '-1', text: title }), h('p', { class: 'lede', text: lede })),
       h('div', { class: 'provider-grid' }, cards),
-      direction === 'to' ? h('p', { class: 'hint' }, 'Not sure what travels? ', helpLink('what-moves', 'See what moves between each pair'), '.') : h('p', { class: 'hint' }, 'New here? ', helpLink('getting-started', 'How it works, in five steps'), '.'),
+      direction === 'to' ? h('p', { class: 'hint' }, 'Not sure what travels? ', helpLink('what-moves', 'See what moves between each pair'), '.') : h('p', { class: 'hint' }, 'New here? ', helpLink('getting-started', 'How it works, in six steps'), '.'),
     );
   }
 

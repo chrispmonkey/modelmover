@@ -6,7 +6,7 @@ import { createApp } from '../src/server.js';
 import { Sketchfab } from '../src/sketchfab.js';
 import { Lepoly } from '../src/lepoly.js';
 import { Migrator, FORMATS } from '../src/migrator.js';
-import { formatBytes } from '../src/util.js';
+import { defaultOutDir, formatBytes } from '../src/util.js';
 import { explainLimit, preflight } from '../src/plans.js';
 import { optimizerAvailable } from '../src/optimize.js';
 import { findThree } from '../src/viewer.js';
@@ -49,7 +49,7 @@ Moving
                             and confirm \`remove\`
   --wait                    At a daily limit, wait and carry on (default: stop)
   --concurrency <n>         Models in flight (default 3 for Sketchfab → Lepoly, 2 otherwise; at most 4)
-  --out <dir>               Where local copies and the records go (default ./sketchfab-export)
+  --out <dir>               Where local copies and the records go (default ./modelmover-export)
   --no-tags                 Don't add tags to descriptions
   --no-collections          Don't recreate collections
   --no-keep                 Sketchfab → Lepoly: don't keep a copy of each file on this computer
@@ -85,7 +85,7 @@ try {
     private: { type: 'boolean', default: false },
     format: { type: 'string' },
     models: { type: 'string' },
-    out: { type: 'string', default: './sketchfab-export' },
+    out: { type: 'string' },
     'no-keep': { type: 'boolean', default: false },
     'no-tags': { type: 'boolean', default: false },
     'no-collections': { type: 'boolean', default: false },
@@ -104,6 +104,7 @@ try {
   process.exit(2);
 }
 const { values: args, positionals } = parsed;
+args.out ??= defaultOutDir();
 
 const command = positionals[0] ?? 'app';
 const dim = (text) => (process.stdout.isTTY ? `\x1b[2m${text}\x1b[0m` : text);
