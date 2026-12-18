@@ -187,4 +187,4 @@ npm start     # the app
 
 ## License
 
-MIT. Not affiliated with Sketchfab, Epic Games or Lepoly.
+Apache License 2.0 (see [LICENSE](LICENSE)). Not affiliated with Sketchfab, Epic Games or Lepoly.
