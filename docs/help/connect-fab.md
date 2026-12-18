@@ -21,6 +21,18 @@ Every model file in the folder is found, with the textures beside it, the same w
 
 Most of a Fab library is other people's work. Fab's licenses let you use those assets in your own projects, but generally not share or sell the files themselves. Copying them to your own storage, such as a local folder, a private bucket or a private Lepoly library, is a backup. Uploading them to a public profile or another marketplace may break the license. Every model copied from Fab carries a note saying so.
 
+## Using it
+
+In the app, pick **Fab (export folder)** on **From** and type the folder in **Fab export folder**. Fab can't be picked on **To**.
+
+On the command line:
+
+```sh
+modelmover migrate --from fab --from-dir ~/FabExports --to local --to-dir ~/fab-backup --dry-run   # copying from Fab
+```
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`. A destination other than a folder needs its own key in the environment.
+
 ## If it doesn't work
 
 | The app says | What to do |

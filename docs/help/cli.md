@@ -15,6 +15,7 @@ npx github:chrispmonkey/modelmover <command> [options]
 | `migrate` | Copies models from the source to the destination |
 | `upgrade` | Sketchfab → Lepoly only: sends the held-back full-quality files |
 | `remove --models <ids> --yes` | Sketchfab → Lepoly only: deletes moved models from Lepoly |
+| `mcp` | Runs as an MCP server on stdin/stdout, for AI assistants ([guide](/help/mcp)) |
 
 ## Choosing the pair
 

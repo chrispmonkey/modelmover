@@ -31,6 +31,7 @@ export const ARTICLES = [
   { slug: 'connect-thingiverse', file: 'help/connect-thingiverse.md', group: 'Connecting' },
   { slug: 'connect-myminifactory', file: 'help/connect-myminifactory.md', group: 'Connecting' },
   { slug: 'keys', file: 'help/keys.md', group: 'Connecting', title: 'Keeping your keys' },
+  { slug: 'mcp', file: 'help/mcp.md', group: 'Connecting', title: 'From an AI assistant (MCP)' },
   { slug: 'what-moves', file: 'platforms.md', group: 'Moving', title: 'What moves between each pair' },
   { slug: 'limits-and-plans', file: 'help/limits-and-plans.md', group: 'Moving' },
   { slug: 'optimized-full-quality', file: 'help/optimized-full-quality.md', group: 'Moving' },

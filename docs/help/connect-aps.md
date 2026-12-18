@@ -20,9 +20,9 @@ The app signs in as the application itself (two-legged OAuth). It asks for the s
 
 ## The bucket
 
-In OSS, only the application that **owns** a bucket can list it or read and write its files. Use a bucket your application created, or let the app create one: tick **Create the bucket if it doesn't exist** (`--aps-create-bucket` on the command line). Bucket keys are shared by every APS application in the world, so a common name may already be taken. Put something of your own in it, such as `yourcompany-models`.
+In OSS, only the application that **owns** a bucket can list it or read and write its files. Use a bucket your application created, or let the app create one with `--aps-create-bucket` on the command line. The app's connect step has no field for it, so there the bucket must already exist. Bucket keys are shared by every APS application in the world, so a common name may already be taken. Put something of your own in it, such as `yourcompany-models`.
 
-A bucket the app creates keeps its files until they are deleted (the **persistent** policy). You can choose where it is stored: US (the default), EMEA, AUS, CAN, DEU, IND, JPN or GBR.
+A bucket the app creates keeps its files until they are deleted (the **persistent** policy). You can choose where it is stored with `--aps-region`: US (the default), EMEA, AUS, CAN, DEU, IND, JPN or GBR.
 
 A bucket with the **transient** policy deletes its files after 24 hours, and **temporary** after 30 days. The app warns you before copying into one.
 
@@ -39,12 +39,28 @@ Files are uploaded straight to Autodesk's storage through signed links, in parts
 - **Autodesk Construction Cloud, BIM 360, Fusion Team and Docs** projects and folders. Reaching them needs you to sign in as a user (three-legged OAuth), which the app doesn't do. Use a bucket that your application owns instead.
 - **Model Derivative.** The app copies files as they are. It doesn't translate them or make viewables, so they don't appear in the APS Viewer until you translate them yourself.
 
+## Using it
+
+In the app, pick **Autodesk Platform Services** on **From** or **To**, and fill in **Client ID**, **Client secret**, **Bucket key** and, if you want one, **Folder prefix**. In the app the bucket must already exist. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export APS_CLIENT_ID=… APS_CLIENT_SECRET=…
+modelmover migrate --from aps --aps-bucket yourcompany-models --to local --to-dir ~/aps-copy --dry-run   # copying from APS
+modelmover migrate --from lepoly --to aps --aps-bucket yourcompany-models --aps-create-bucket --aps-region EMEA --dry-run   # copying to APS
+```
+
+`--aps-prefix` keeps the models in one folder of the bucket. `--aps-create-bucket` and `--aps-region` are only on the command line.
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |
 | --- | --- |
 | "APS didn't accept this client id and secret" | Copy both again from the developer portal. If you changed the secret there, use the new one. |
-| "There is no bucket with this key" | Check the spelling, or tick **Create the bucket if it doesn't exist**. |
+| "There is no bucket with this key" | Check the spelling, or create it with `--aps-create-bucket` on the command line. |
 | "Only the application that owns this bucket can use it" | The bucket was created by another APS application. Use that application's id and secret, or another bucket. |
 | "That bucket key is already taken" | Bucket keys are shared across all of APS. Choose a more specific one. |
 | "APS refused the scopes this app needs" | Turn on the Data Management API for the application in the developer portal. |

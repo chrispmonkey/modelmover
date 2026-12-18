@@ -11,7 +11,21 @@ This app copies your 3D models from one place to another: Sketchfab, Lepoly, Sce
 5. **Pick models and move.** Choose models in the grid, press **Copy**, and watch each card. When it's done, **Verify** checks that everything arrived and lets you retry only the models that failed.
 6. **Verify.** The app checks that the counts match at the destination, lists anything that failed with **Retry failed only**, opens a sample in the 3D viewer, and exports the record as CSV.
 
-The newest platforms (CGTrader, Autodesk Platform Services, Hugging Face, Cesium ion, Meshy, Tripo, Rodin, Google Drive, Dropbox, Unity, Thingiverse and MyMiniFactory) haven't been tried against live accounts yet. With those, do a practice run, then copy one model and check it before the rest.
+Only Sketchfab and Lepoly have been tried with real accounts. The other platforms pass tests against fake servers built from their API documentation, so with those, do a practice run, then copy one model and check it before the rest.
+
+## The same steps for other pairs
+
+Every pair goes through the same six steps. Only the connect step changes, because each platform asks for its own key or folder. A few examples:
+
+- **A folder → Google Drive.** From: **Local folder**, and give the folder or a `.zip`. To: **Google Drive**, and paste the OAuth client id, the client secret and the refresh token, then type a folder such as `3D/Models` (it is made if it doesn't exist). Each model lands in its own folder with a `model.json`. See [a local folder](/help/connect-local) and [Google Drive](/help/connect-gdrive).
+- **Meshy generations → Lepoly.** From: **Meshy**, and paste the API key (`msy_…`). To: **Lepoly**, and paste a key with the edit or manage preset. When you pick models, choose the library or make a new one. Meshy keeps files for 3 days, so copy new models soon. See [Meshy](/help/connect-meshy) and [Lepoly](/help/connect-lepoly).
+- **Thingiverse → a backup on this computer.** From: **Thingiverse**, and paste the user access token from your browser's address bar. To: **Local folder**, and give a folder. Every file of each thing comes along, unpublished things included. See [Thingiverse](/help/connect-thingiverse) and [a local folder](/help/connect-local).
+- **Polycam → Cloudflare R2.** From: **Polycam**, and paste the API token (`poly_…`). To: **S3-compatible storage**, choose **Cloudflare R2**, then give the access key ID, the secret, the endpoint, the bucket and a prefix if you want one; the region is `auto`. Choose GLB or another format when you pick models. See [Polycam](/help/connect-polycam) and [S3-compatible storage](/help/connect-s3).
+- **Sketchfab → CGTrader drafts.** From: **Sketchfab**, and paste the API token. To: **CGTrader**, and give the access token, the category and subcategory slugs, the license and the price. Do a practice run, copy one model, check the draft on CGTrader, then copy the rest. See [Sketchfab](/help/connect-sketchfab) and [CGTrader](/help/connect-cgtrader).
+
+The other platforms work the same way: [Scenario](/help/connect-scenario), [echo3D](/help/connect-echo3d), [Fab](/help/connect-fab), [Autodesk Platform Services](/help/connect-aps), [Hugging Face](/help/connect-huggingface), [Cesium ion](/help/connect-cesium), [Tripo](/help/connect-tripo), [Hyper3D Rodin](/help/connect-rodin), [Dropbox](/help/connect-dropbox), [Unity Asset Manager](/help/connect-unity) and [MyMiniFactory](/help/connect-myminifactory). Each guide ends with what to do when the app refuses a key.
+
+A few settings have no field in the app and are only on [the command line](/help/cli): keeping Cesium ion models as glTF (`--cesium-gltf`), publishing new Thingiverse things and choosing their category (`--publish`, `--thingiverse-category`), creating an APS bucket (`--aps-create-bucket`, `--aps-region`), Meshy's refined previews (`--meshy-previews`), looking further back on Tripo and Rodin (`--tripo-days`, `--rodin-days`), and reading only some Unity collections (`--unity-collection`).
 
 ## It's a copy, not a move
 
@@ -25,7 +39,7 @@ You need [Node.js](https://nodejs.org) 20.6 or newer.
 npx github:chrispmonkey/modelmover
 ```
 
-Your browser opens at `http://localhost:4949`. With `SKETCHFAB_API_TOKEN` and `LEPOLY_API_KEY` set, the app connects both and opens straight on the models; you can change either side from the header. See [the CLI reference](/help/cli) to move models without the browser.
+Your browser opens at `http://localhost:4949`. Keys set in the environment, or in a `.env` file, are held for each platform's connect step, so you don't paste them again: leave the key fields empty to use them. With `SKETCHFAB_API_TOKEN` and `LEPOLY_API_KEY` both set, the app connects Sketchfab → Lepoly and opens straight on the models; you can change either side from the header. See [the CLI reference](/help/cli) to move models without the browser.
 
 ## Getting around
 

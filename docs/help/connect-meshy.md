@@ -18,6 +18,21 @@ The default format is **GLB**. Choose another with `--format`: `fbx`, `obj`, `us
 
 Meshy's API gives a task no name, so the model is named after the start of its prompt. The full prompt goes in the description. Meshy has no tags or collections.
 
+## Using it
+
+In the app, pick **Meshy** on **From** and paste the key in **API key**. Meshy can't be picked on **To**. Choose the format when you pick models. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export MESHY_API_KEY=msy_…
+modelmover migrate --from meshy --to lepoly --library meshy --dry-run   # copying from Meshy
+```
+
+Add `--meshy-previews` to also copy Text to 3D previews that you later refined. It is only on the command line.
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |

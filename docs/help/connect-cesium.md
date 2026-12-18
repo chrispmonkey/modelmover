@@ -26,7 +26,7 @@ The only format is `glb`.
 
 Each model becomes a new asset, made from your file with the **3D Model** source type. ion takes GLB, glTF, OBJ, FBX and COLLADA (DAE) files, or a zip of them. An OBJ goes with its MTL and textures, and a glTF goes with its `.bin` and textures. The files keep their names, so the model still finds its textures.
 
-By default, ion **tiles the model as 3D Tiles**, ready to stream on a globe. To keep it as a single glTF model instead, choose **Keep as glTF** in the app, or add `--cesium-gltf` on the command line. A glTF asset can also be copied out of ion again later.
+By default, ion **tiles the model as 3D Tiles**, ready to stream on a globe. To keep it as a single glTF model instead, add `--cesium-gltf` on the command line. The app has no field for it, so it always tiles. A glTF asset can also be copied out of ion again later.
 
 The app sets these fields on the new asset:
 
@@ -39,6 +39,20 @@ ion processes each upload, which can take from a minute to an hour for a large m
 New assets are private to your account. Share them with ion access tokens. Uploads count toward your ion storage quota. When the quota is full, ion refuses new assets until you free up space or upgrade your plan.
 
 ion doesn't place the model on the globe. Set its location in ion's location editor.
+
+## Using it
+
+In the app, pick **Cesium ion** on **From** or **To**, and paste the token in **Access token**. As a destination, models are tiled as 3D Tiles; keeping them as glTF is only on the command line. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export CESIUM_ION_TOKEN=…
+modelmover migrate --from cesium --to local --to-dir ~/ion-backup --dry-run                # copying from Cesium ion
+modelmover migrate --from local --from-dir ~/models --to cesium --cesium-gltf --dry-run   # copying to Cesium ion, kept as glTF
+```
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
 
 ## If it doesn't connect
 

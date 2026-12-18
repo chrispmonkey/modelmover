@@ -207,7 +207,7 @@ export const PROVIDERS = {
     id: 'polycam',
     name: 'Polycam',
     summary: 'The captures of a Polycam workspace (Enterprise API).',
-    asSource: 'Every capture with a mesh, exported as GLB (or OBJ, FBX, USDZ, STL)',
+    asSource: 'Every capture with a mesh, exported as GLB (or OBJ, FBX, USDZ, STL, DAE, PLY)',
     asDestination: 'Not possible: Polycam’s API can’t take finished models',
     capabilities: POLYCAM_CAPABILITIES,
     credentials: [

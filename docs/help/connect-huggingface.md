@@ -28,6 +28,22 @@ When a model is copied again, the app commits the new files and deletes the ones
 - Private repos count toward your storage: 100 GB on a free account. Public repos are free, within reason.
 - A folder holds at most 10,000 files.
 
+## Using it
+
+In the app, pick **Hugging Face** on **From** or **To**, and fill in **Access token**, **Repo (owner/name)**, **Repo type (dataset or model)** and, if you want them, **Folder in the repo** and **Branch**. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export HF_TOKEN=hf_…
+modelmover migrate --from huggingface --hf-repo ann/3d-models --to local --to-dir ~/hf-copy --dry-run   # copying from Hugging Face
+modelmover migrate --from local --from-dir ~/models --to huggingface --hf-repo ann/3d-models --dry-run   # copying to Hugging Face
+```
+
+Add `--hf-type model` for a model repo, `--hf-prefix` for a folder in it, and `--hf-branch` for a branch other than `main`.
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |

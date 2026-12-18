@@ -18,6 +18,21 @@ Give a folder; it's created if it doesn't exist. Each model gets a folder of its
 
 The destination must be outside the source folder, or the copies would be read as new models next time.
 
+## Using it
+
+In the app, pick **Local folder** on **From** or **To**, and type the path in **Folder (or .zip to read from)**.
+
+On the command line:
+
+```sh
+modelmover migrate --from local --from-dir ~/models --to lepoly --library imports --dry-run   # copying from a folder
+modelmover migrate --from sketchfab --to local --to-dir ~/sketchfab-backup --dry-run        # copying to a folder
+```
+
+`~` means your home folder. The other side needs its own key in the environment, here `LEPOLY_API_KEY` or `SKETCHFAB_API_TOKEN`.
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |

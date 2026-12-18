@@ -37,6 +37,22 @@ echo3D takes GLB, glTF, OBJ, FBX, USDZ, STL and DAE files, one file per model. A
 
 echo3D processes each upload. If processing takes longer than five minutes, the app finds the new entry by its file name and carries on.
 
+## Using it
+
+In the app, pick **echo3D** on **From** or **To**, and fill in **Collection API key**, **API client id** and **API client secret**. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export ECHO3D_API_KEY=… ECHO3D_CLIENT_ID=… ECHO3D_CLIENT_SECRET=…
+modelmover migrate --from echo3d --to local --to-dir ~/echo3d-backup --dry-run   # copying from echo3D (--format original, usdz)
+modelmover migrate --from sketchfab --to echo3d --dry-run                        # copying to echo3D
+```
+
+The command line takes one collection, so copy collection to collection through a local folder.
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |

@@ -20,6 +20,22 @@ Each model is uploaded as a new 3D asset in the project, with its name, descript
 
 Scenario has no field for licenses, categories or the author. Those go in one line at the end of the description, with a link to where the model came from.
 
+## Using it
+
+In the app, pick **Scenario** on **From** or **To**, and fill in **API key**, **API secret** and, if the key reaches several projects, **Project id**. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export SCENARIO_API_KEY=… SCENARIO_API_SECRET=…
+modelmover migrate --from scenario --scenario-project proj_… --to lepoly --library scenario --dry-run   # copying from Scenario
+modelmover migrate --from local --from-dir ~/models --to scenario --scenario-project proj_… --dry-run   # copying to Scenario
+```
+
+`SCENARIO_PROJECT_ID` works in place of `--scenario-project`. The command line takes one project, so copy project to project through a local folder.
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |

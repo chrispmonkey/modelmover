@@ -27,6 +27,22 @@ Choose the file to copy:
 
 Models arrive as **drafts** unless you tick **Publish once processed**. **Private** needs a Pro plan or higher; on other plans the app uploads a draft and says so. Sketchfab's upload size per file depends on your plan: see [limits and plans](/help/limits-and-plans).
 
+## Using it
+
+In the app, pick **Sketchfab** on **From** or **To**, and paste the token in **API token**. As a destination the connect step also has **Publish once processed** and **Private (Pro plans and up)**. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export SKETCHFAB_API_TOKEN=…
+modelmover migrate --from sketchfab --to local --to-dir ~/sketchfab-backup --dry-run   # copying from Sketchfab
+modelmover migrate --from lepoly --to sketchfab --dry-run                              # copying to Sketchfab (--publish, --private)
+```
+
+Sketchfab → Lepoly is the default pair, so `modelmover migrate --library <name>` needs no `--from` or `--to`, and it doesn't ask before copying.
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |

@@ -2,7 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+- The destination panel showed the word "null" for destinations with no extra options, such as a folder, a bucket or Google Drive.
+
 ### Added
+- `modelmover mcp`: an MCP server over stdio, with six tools (`list_platforms`, `list_models`, `plan_copy`, `start_copy`, `copy_status`, `stop_copy`). Keys come only from its environment and are redacted from anything it returns. See docs/help/mcp.md.
+- Screenshots of each step of the app, and a "how to use it" for every platform in the README and its guide.
 - A guide to keeping your keys, with or without a password manager: pasting them into the app, a `.env` file, environment variables, or 1Password, Bitwarden, Doppler, Infisical, the macOS Keychain or `pass`.
 - Keys in the environment now fill in the app's connect steps for every platform, not only S3.
 - The README has a section on connecting each platform, and every platform has a help guide in the app.

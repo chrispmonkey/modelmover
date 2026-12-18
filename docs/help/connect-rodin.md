@@ -18,6 +18,21 @@ Each model comes in the format you generated it in. When a task has a GLB, the G
 
 Rodin's documentation doesn't say whether models made on the Hyper3D website appear in the API's usage history. If yours don't, the app can't see them.
 
+## Using it
+
+In the app, pick **Hyper3D Rodin** on **From** and paste the key in **API key**. Rodin can't be picked on **To**. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export RODIN_API_KEY=…
+modelmover migrate --from rodin --to local --to-dir ~/rodin --dry-run   # copying from Rodin
+```
+
+`--rodin-days` is only on the command line.
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |

@@ -1117,14 +1117,15 @@ function buildTransferSlip() {
     },
   });
   els.slip.classList.toggle('is-open', state.slipOpen);
-  els.slip.replaceChildren(
+  // replaceChildren() would print a null child as the text "null", so leave empty ones out.
+  els.slip.replaceChildren(...[
     els.planStrip,
     h('section', { class: 'collapsible' }, h('p', { class: 'label-caps', text: 'Destination' }), destination, change),
     els.formatSection,
     also.length ? h('section', { class: 'collapsible' }, h('p', { class: 'label-caps', text: 'Also' }), h('div', { class: 'options' }, also)) : null,
     h('div', {}, els.notes, h('div', { class: 'summary' }, els.summaryCount, els.summarySize), h('div', { class: 'go-row' }, els.go), els.reason, copyNote(), h('p', { class: 'practice-line' }, els.practice, ' · nothing is uploaded'), els.moreToggle),
     els.manage,
-  );
+  ].filter(Boolean));
 }
 
 /** What would happen to the selection, without moving anything. */
@@ -1410,7 +1411,7 @@ function buildRunSlip() {
     h('div', { class: 'statline', role: 'status' }, els.statDot, els.statText),
     h('div', { class: 'actions' }, actions),
     ...(collections ? [collections] : []),
-    run.status === 'done' ? verifySection() : null,
+    ...(run.status === 'done' ? [verifySection()] : []),
     where,
     h('p', { class: 'copy-note' }, `Nothing on ${src()} is deleted, changed or unpublished.`),
   );

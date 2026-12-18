@@ -18,6 +18,20 @@ Polycam converts each capture when it is moved, which usually takes under a minu
 
 A capture keeps its name, description and tags. Polycam has no collections. Its link, `poly.cam/capture/…`, goes in the line at the end of the description.
 
+## Using it
+
+In the app, pick **Polycam** on **From** and paste the token in **API token**. Polycam can't be picked on **To**. Choose the format when you pick models. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export POLYCAM_API_TOKEN=poly_…
+modelmover list --from polycam
+modelmover migrate --from polycam --to local --to-dir ~/polycam-backup --format obj --dry-run   # copying from Polycam
+```
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |

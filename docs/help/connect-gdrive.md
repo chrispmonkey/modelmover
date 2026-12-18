@@ -34,6 +34,22 @@ Each model is a folder: its files, a thumbnail and a `model.json`. `model.json` 
 
 When a model is copied again, the app replaces the files in its folder and moves the ones the new copy no longer has to the trash.
 
+## Using it
+
+In the app, pick **Google Drive** on **From** or **To**, and fill in **OAuth client id**, **OAuth client secret**, **Refresh token** and **Folder path or link** (empty for the top of My Drive). Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export GDRIVE_CLIENT_ID=… GDRIVE_CLIENT_SECRET=… GDRIVE_REFRESH_TOKEN=…
+modelmover migrate --from gdrive --gdrive-folder 3D/Models --to lepoly --library drive --dry-run   # copying from Drive
+modelmover migrate --from local --from-dir ~/models --to gdrive --gdrive-folder 3D/Models --dry-run   # copying to Drive
+```
+
+`GDRIVE_FOLDER` works in place of `--gdrive-folder`. The command line takes one Drive folder, so copy folder to folder through a local folder.
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |

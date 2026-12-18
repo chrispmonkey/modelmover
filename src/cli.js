@@ -262,11 +262,16 @@ async function connected(side, id, config) {
 
 const where = (provider) => `${provider.name}${provider.scope ? ` (${provider.scope})` : ''}`;
 
+/** Connects one platform as a source (keys from `env`, the rest from `args`). */
+export async function connectSource(id, args, env = process.env) {
+  const config = sideConfig('source', id, args, env);
+  if ((id === 'local' || id === 'fab') && !(await stat(config.path).catch(() => null))) throw new UsageError(`There’s no folder or .zip at ${config.path}.`);
+  return connected('source', id, config);
+}
+
 /** `list` for any source but Sketchfab. */
 export async function runList(pair, args) {
-  const config = sideConfig('source', pair.from, args);
-  if ((pair.from === 'local' || pair.from === 'fab') && !(await stat(config.path).catch(() => null))) throw new UsageError(`There’s no folder or .zip at ${config.path}.`);
-  const source = await connected('source', pair.from, config);
+  const source = await connectSource(pair.from, args);
   const models = await source.listModels();
   let total = 0;
   for (const model of models) {
@@ -277,7 +282,7 @@ export async function runList(pair, args) {
   console.log(dim(`\n${models.length} models on ${where(source)}${total ? `, ${formatBytes(total)}` : ''}`));
 }
 
-async function lepolyLibrary(provider, wanted, dryRun) {
+async function lepolyLibrary(provider, wanted, dryRun, log = (text) => console.log(dim(text))) {
   const libraries = await provider.client.libraries();
   if (!wanted) {
     if (libraries.length === 1) return libraries[0];
@@ -287,7 +292,7 @@ async function lepolyLibrary(provider, wanted, dryRun) {
   const found = libraries.find((l) => l.id === wanted || l.slug === lower || l.name.toLowerCase() === lower);
   if (found) return found;
   if (dryRun) return { id: null, name: wanted, slug: lower };
-  console.log(dim(`Creating the library "${wanted}"…`));
+  log(`Creating the library "${wanted}"…`);
   return provider.client.createLibrary(wanted, 'Models copied with modelmover.');
 }
 
@@ -324,9 +329,12 @@ function printDryRun(report) {
   console.log(`\n${t.transfer} would be copied${t.bytes ? ` (${formatBytes(t.bytes)})` : ''}, ${t.skip} already there, ${t.fail} can’t go. Nothing was downloaded or uploaded.`);
 }
 
-/** `migrate` for any pair but Sketchfab → Lepoly. Resolves with the exit code. */
-export async function runTransfer(pair, args) {
-  const configs = await pairConfig(pair, args);
+/**
+ * Connects both sides of a pair and readies a Transfer, without moving anything. Shared by `migrate`
+ * and the MCP server. `env` holds the keys; `log` gets the few progress lines (never stdout for MCP).
+ */
+export async function prepareTransfer(pair, args, { env = process.env, log } = {}) {
+  const configs = await pairConfig(pair, args, env);
   const dryRun = args['dry-run'] === true;
   const concurrency = concurrencyOf(args.concurrency, 2);
 
@@ -337,7 +345,7 @@ export async function runTransfer(pair, args) {
     // The library is resolved before the plan is read, which needs it.
     const probe = await connected('destination', 'lepoly', { ...configs.destination, checkPlan: false });
     if (probe.account?.canUpload === false) throw new UsageError('This Lepoly key can only read. Create a key with the edit or manage preset to copy into Lepoly.');
-    library = await lepolyLibrary(probe, args.library, dryRun);
+    library = await lepolyLibrary(probe, args.library, dryRun, log);
     if (library.id) configs.destination.libraryId = library.id;
   }
   const destination = await connected('destination', pair.to, configs.destination);
@@ -347,6 +355,12 @@ export async function runTransfer(pair, args) {
   models = chooseModels(models, args.models);
   const transfer = new Transfer({ source, destination, stateDir: args.out, concurrency });
   const options = { format, mapCollections: args['no-collections'] !== true, includeTags: args['no-tags'] !== true, ...(pair.to === 'sketchfab' ? { publish: args.publish === true, private: args.private === true } : {}) };
+  return { source, destination, library, models, transfer, options, dryRun };
+}
+
+/** `migrate` for any pair but Sketchfab → Lepoly. Resolves with the exit code. */
+export async function runTransfer(pair, args) {
+  const { source, destination, library, models, transfer, options, dryRun } = await prepareTransfer(pair, args);
 
   console.log(`\n${bold(where(source))} → ${bold(library ? `${library.name} in ${destination.name}` : where(destination))}`);
   if (destination.plan?.name) console.log(dim(`${destination.name} ${destination.plan.name} plan.`));

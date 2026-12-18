@@ -39,6 +39,22 @@ Each model is a folder: its files, a thumbnail and a `model.json`. `model.json` 
 
 When a model is copied again, the app replaces the files in its folder and deletes the ones the new copy no longer has. Deleted files stay in Dropbox's **Deleted files** for a while and can be restored. Files over 128 MB are sent in parts.
 
+## Using it
+
+In the app, pick **Dropbox** on **From** or **To**. Fill in **Refresh token**, **App key** and **App secret**, or only **Access token** for a short run, and **Folder** (empty for the top). Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export DROPBOX_REFRESH_TOKEN=… DROPBOX_APP_KEY=… DROPBOX_APP_SECRET=…   # or DROPBOX_ACCESS_TOKEN=…
+modelmover migrate --from dropbox --dropbox-path /3D/Models --to local --to-dir ~/dropbox-copy --dry-run   # copying from Dropbox
+modelmover migrate --from meshy --to dropbox --dropbox-path /Meshy --dry-run                               # copying to Dropbox
+```
+
+`DROPBOX_PATH` works in place of `--dropbox-path`.
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |

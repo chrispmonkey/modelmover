@@ -34,6 +34,7 @@
     "sketchfab-to-lepoly",
     "modelmover"
   ],
+  "author": "Christopher Price",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

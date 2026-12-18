@@ -22,6 +22,7 @@ Usage
   modelmover                          Open the app in your browser (recommended)
   modelmover list                     List the source's models, their ids and sizes
   modelmover migrate                  Copy models from the source to the destination
+  modelmover mcp                      Run as an MCP server on stdin/stdout, for AI assistants
   modelmover upgrade                  Sketchfab → Lepoly: send the full-quality files of optimized models
   modelmover remove --models <id,…> --yes
                                       Sketchfab → Lepoly: delete those moved models from Lepoly
@@ -383,8 +384,13 @@ async function runRemove() {
 
 async function main() {
   if (args.help || command === 'help') return console.log(HELP);
+  if (command === 'mcp') {
+    // An MCP server on stdin/stdout, for AI assistants. Records go where --out (or MODELMOVER_OUT) says.
+    const { runMcpServer } = await import('../src/mcp.js');
+    return runMcpServer({ env: { ...process.env, ...(process.argv.some((a) => a === '--out' || a.startsWith('--out=')) ? { MODELMOVER_OUT: args.out } : {}) } });
+  }
   const commands = { app: runApp, list: runList, migrate: runMigrate, upgrade: runUpgrade, remove: runRemove };
-  if (!commands[command]) throw new UsageError(`Unknown command "${command}". Use app, list, migrate, upgrade or remove (--help shows them all).`);
+  if (!commands[command]) throw new UsageError(`Unknown command "${command}". Use app, list, migrate, upgrade, remove or mcp (--help shows them all).`);
   if (command === 'app') return runApp();
   const pair = pickPair(args);
   if (pair.legacy) return commands[command]();

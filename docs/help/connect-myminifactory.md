@@ -40,6 +40,20 @@ Each model becomes a **new private object**. To make it public, change it on MyM
 
 After the files are sent, the app checks MyMiniFactory's upload status and sends any file it calls failed once more.
 
+## Using it
+
+In the app, pick **MyMiniFactory** on **From** or **To**, and paste the token in **User access token**. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export MYMINIFACTORY_TOKEN=…
+modelmover migrate --from myminifactory --to local --to-dir ~/mmf-backup --dry-run   # copying from MyMiniFactory
+modelmover migrate --from thingiverse --to myminifactory --dry-run                  # copying to MyMiniFactory
+```
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |

@@ -26,15 +26,29 @@ Every thing you designed is copied, **unpublished ones included**, with:
 
 ## As a destination
 
-Each model becomes a **new, unpublished thing**. It stays private to you until you publish it on Thingiverse. To publish each thing once its files are attached, choose **Publish** in the app, or pass `--publish` on the command line.
+Each model becomes a **new, unpublished thing**. It stays private to you until you publish it on Thingiverse. To publish each thing once its files are attached, pass `--publish` on the command line. The app has no field for it.
 
 - **Files**: each file is attached on its own. A file kept in a sub-folder, such as `textures/wood.png`, is attached under its own name.
 - **Image**: the model's thumbnail becomes the thing's first image.
 - **Tags**: copied, up to 50.
-- **Category**: Thingiverse requires one. New things go in **Other**, and the model's own categories are listed in the description.
+- **Category**: Thingiverse requires one. New things go in **Other**, or the category named with `--thingiverse-category` on the command line, and the model's own categories are listed in the description.
 - **License**: Thingiverse offers CC Attribution, Attribution-ShareAlike, Attribution-NoDerivs, Attribution-NonCommercial-ShareAlike, Attribution-NonCommercial-NoDerivs, CC0, GPL, LGPL and BSD. A model with any of these keeps it. Any other license, including CC Attribution-NonCommercial, Sketchfab's Standard and Editorial licenses, or no license at all, becomes **CC Attribution-NonCommercial-NoDerivs**, the most restrictive one Thingiverse offers. The dry run warns you, and the original license is named in the description.
 
 If a file is refused partway through, the half-made thing is deleted, so running the copy again doesn't leave an empty thing behind.
+
+## Using it
+
+In the app, pick **Thingiverse** on **From** or **To**, and paste the token in **User access token**. New things stay unpublished and go in **Other**: publishing them and choosing another category are only on the command line. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export THINGIVERSE_TOKEN=…
+modelmover migrate --from thingiverse --to local --to-dir ~/thingiverse-backup --dry-run   # copying from Thingiverse
+modelmover migrate --from local --from-dir ~/prints --to thingiverse --thingiverse-category "3D Printing" --dry-run   # copying to Thingiverse (--publish)
+```
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
 
 ## If it doesn't connect
 

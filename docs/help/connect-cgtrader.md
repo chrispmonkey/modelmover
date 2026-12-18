@@ -35,7 +35,7 @@ CGTrader needs every model to have one category and one subcategory. All the mod
 On the command line:
 
 ```sh
-modelmover --from lepoly --to cgtrader \
+modelmover migrate --from lepoly --to cgtrader \
   --cgtrader-category furniture --cgtrader-subcategory chair \
   --dry-run
 ```
@@ -55,6 +55,22 @@ modelmover --from lepoly --to cgtrader \
 | Thumbnail | Uploaded as the draft's first image, when the source has one. Add more images on CGTrader. |
 | File | One file per model. A model made of several files, such as a glTF with separate textures, is sent as one zip. |
 | Collections, creation date | Not copied |
+
+## Using it
+
+In the app, pick **CGTrader** on **To** (it can't be picked on **From**), and fill in **Access token**, **Category slug**, **Subcategory slug**, **License (royalty_free, editorial or custom)** and **Price in USD (empty or 0 = free)**. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export CGTRADER_ACCESS_TOKEN=…
+modelmover migrate --from sketchfab --to cgtrader --cgtrader-category furniture --cgtrader-subcategory chair --dry-run
+modelmover migrate --from sketchfab --to cgtrader --cgtrader-category furniture --cgtrader-subcategory chair --models abc123
+```
+
+The second command copies one model, by id or exact name, so you can check it on CGTrader before the rest.
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
 
 ## If something goes wrong
 

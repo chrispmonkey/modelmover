@@ -164,7 +164,7 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
         fields.region.placeholder = variant.region || 'us-east-1';
         if (variant.id === 'r2' && !fields.region.value) fields.region.value = 'auto';
         if (variant.id === 'aws' && fields.endpoint.value.includes('r2.cloudflarestorage')) fields.endpoint.value = '';
-        variantNote.replaceChildren(variant.note, ' ', variant.link ? h('a', { href: variant.link.href, target: '_blank', rel: 'noreferrer', text: variant.link.label }) : null);
+        variantNote.replaceChildren(...[variant.note, ' ', variant.link ? h('a', { href: variant.link.href, target: '_blank', rel: 'noreferrer', text: variant.link.label }) : null].filter(Boolean));
       };
       variantPicker = h(
         'div',

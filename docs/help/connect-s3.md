@@ -28,6 +28,23 @@ Each model is a folder under the prefix: its files, a thumbnail and a `model.jso
 
 When a model is copied again, the app replaces the files in its folder and removes the ones the new copy no longer has. It doesn't touch anything else in the bucket.
 
+## Using it
+
+In the app, pick **S3-compatible storage** on **From** or **To**, choose the **Storage service** (it fills in what it can), then fill in **Access key ID**, **Secret access key**, **Endpoint (empty for AWS)**, **Region (auto for R2)**, **Bucket** and **Folder prefix (optional)**. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export S3_ACCESS_KEY_ID=… S3_SECRET_ACCESS_KEY=…
+modelmover migrate --from s3 --s3-bucket models --s3-region eu-west-1 --to local --to-dir ~/s3-copy --dry-run   # copying from AWS S3
+modelmover migrate --from local --from-dir ~/models --to s3 \
+  --s3-endpoint https://<ACCOUNT_ID>.r2.cloudflarestorage.com --s3-region auto --s3-bucket models --s3-prefix 3d/ --dry-run   # copying to R2
+```
+
+The command line takes one bucket, so to copy bucket to bucket use the app, or go through a local folder.
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |

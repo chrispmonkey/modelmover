@@ -16,6 +16,21 @@ Every successful task that made a model file moves: text to model, image to mode
 
 Each model comes in the format Tripo made it in, usually GLB, with Tripo's preview image as its thumbnail. Tripo's API returns no prompt or name for a past task, so a model is named after its kind, its day and the start of its id, for example *Tripo text to model 2026-12-17 1a2b3c4d*. Rename it in the destination if you like.
 
+## Using it
+
+In the app, pick **Tripo** on **From** and paste the key in **API key**. Tripo can't be picked on **To**. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export TRIPO_API_KEY=…
+modelmover migrate --from tripo --to local --to-dir ~/tripo --dry-run   # copying from Tripo
+```
+
+`--tripo-days` is only on the command line.
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |

@@ -28,6 +28,22 @@ Collections are matched by path in the project. A missing one is made, along wit
 
 Asset Manager has no field for licenses, categories or the author. Those go in one line at the end of the description, with a link to where the model came from. Unity makes its own preview when the asset has one 3D file.
 
+## Using it
+
+In the app, pick **Unity Asset Manager** on **From** or **To**, and fill in **Service account key id**, **Secret key**, **Organization id** and, if the account reaches several projects, **Project id**. Keys already in the environment are used when you leave their fields empty.
+
+On the command line:
+
+```sh
+export UNITY_KEY_ID=… UNITY_SECRET_KEY=… UNITY_ORGANIZATION_ID=…
+modelmover migrate --from unity --unity-project <id> --to local --to-dir ~/unity --dry-run              # copying from Unity
+modelmover migrate --from fab --from-dir ~/FabExports --to unity --unity-project <id> --dry-run       # copying to Unity
+```
+
+`--unity-collection` (reading only some collections) is only on the command line.
+
+Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
+
 ## If it doesn't connect
 
 | The app says | What to do |
