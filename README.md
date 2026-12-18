@@ -28,7 +28,7 @@ Pick the models in a browser and watch each one travel: downloaded, uploaded, pr
 
 ## Use it from an AI assistant (MCP)
 
-Model Mover also runs as an [MCP](https://modelcontextprotocol.io) server, so Claude, Cursor, VS Code and other assistants can list your models, run a practice run and copy them for you. You need [Node.js](https://nodejs.org) 20.6 or newer. The server is the command `modelmover mcp`, or `npx -y github:chrispmonkey/modelmover mcp` without installing.
+Model Mover also runs as an [MCP](https://modelcontextprotocol.io) server, so Claude, Cursor, VS Code and other assistants can list your models, run a practice run and copy them for you. You need [Node.js](https://nodejs.org) 22 or newer. The server is the command `modelmover mcp`, or `npx -y github:chrispmonkey/modelmover mcp` without installing.
 
 **Claude Code:**
 
@@ -70,7 +70,7 @@ Keys come only from the server's environment, never from the conversation, and t
 
 ## Quick start
 
-You need [Node.js](https://nodejs.org) 20.6 or newer.
+You need [Node.js](https://nodejs.org) 22 or newer.
 
 ```sh
 npx github:chrispmonkey/modelmover

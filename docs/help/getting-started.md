@@ -32,7 +32,7 @@ Nothing on the source is deleted, changed or unpublished. A model that has alrea
 
 ## Starting from the terminal
 
-You need [Node.js](https://nodejs.org) 20.6 or newer.
+You need [Node.js](https://nodejs.org) 22 or newer.
 
 ```sh
 npx github:chrispmonkey/modelmover

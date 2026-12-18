@@ -6,6 +6,7 @@
 - The destination panel showed the word "null" for destinations with no extra options, such as a folder, a bucket or Google Drive.
 
 ### Changed
+- Needs Node.js 22 or newer (was 20.6). Node 20 reached end of life in April 2026, and older releases could forward a key when a download is redirected to another host. The app now stops with a clear message on an older Node, and a test checks the key never follows a redirect.
 - A new first step, **Route**, replaces From and To: both sides on one screen, platforms grouped and searchable, only destinations that can receive models, **Ready** on platforms whose keys are set, popular routes, and a summary of what is copied and what arrives. Five steps instead of six.
 - Everything Model Mover writes now carries its own name: `model.json` says `modelmover/model@1` (files from v1.0 are still read), the state folder in a local folder is `.modelmover`, and the startup message says Model Mover.
 - The not-affiliated notice in the README, FAQ and NOTICE names every platform.

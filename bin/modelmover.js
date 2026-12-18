@@ -1,6 +1,13 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Christopher Price
+
+// Node 22 is the oldest maintained release. Older ones can also forward a key when a download is
+// redirected to another host, so stop early with a clear message instead.
+if (Number(process.versions.node.split('.')[0]) < 22) {
+  console.error(`Model Mover needs Node.js 22 or newer; this is ${process.version}. Get it at https://nodejs.org.`);
+  process.exit(1);
+}
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { parseArgs } from 'node:util';
