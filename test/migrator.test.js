@@ -94,8 +94,10 @@ test('moves models, single and multipart, writes the manifest, then skips them o
   try {
     const make = () =>
       new Migrator({ sketchfab: new Sketchfab('t', { base: `${base}/sf` }), lepoly: new Lepoly('k', { base: `${base}/lp` }), outDir, concurrency: 2 });
-    const first = await run(make(), [model('small'), model('big')], { libraryId: 'L', format: 'glb', keepFiles: true, mapCollections: false });
-    assert.equal(first.counts.done, 2);
+    const migrator = make();
+    const first = await run(migrator, [model('small'), model('big')], { libraryId: 'L', format: 'glb', keepFiles: true, mapCollections: false });
+    const report = JSON.stringify([...migrator.items.values()].map(({ uid, stage, error }) => ({ uid, stage, error })));
+    assert.equal(first.counts.done, 2, report);
     assert.deepEqual(received.single, [40]);
     assert.deepEqual(received.parts, [64, 64, 22]);
     assert.equal(received.completes, 1);
