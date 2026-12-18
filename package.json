@@ -1,10 +1,11 @@
 {
-  "name": "sketchfab-to-lepoly",
-  "version": "1.0.0",
-  "description": "Move your 3D models from Sketchfab to Lepoly: files, names, descriptions, tags and collections. Runs on your computer, zero dependencies.",
+  "name": "modelmover",
+  "version": "1.1.0",
+  "description": "Copy your 3D models between Sketchfab, Lepoly, local folders and S3-compatible storage. Runs on your computer; keys never leave it.",
   "type": "module",
   "bin": {
-    "sketchfab-to-lepoly": "bin/sketchfab-to-lepoly.js"
+    "modelmover": "bin/modelmover.js",
+    "sketchfab-to-lepoly": "bin/modelmover.js"
   },
   "files": [
     "bin",
@@ -14,8 +15,8 @@
     "docs/platforms.md"
   ],
   "scripts": {
-    "start": "node bin/sketchfab-to-lepoly.js",
-    "migrate": "node bin/sketchfab-to-lepoly.js migrate",
+    "start": "node bin/modelmover.js",
+    "migrate": "node bin/modelmover.js migrate",
     "test": "node --test test/*.test.js"
   },
   "engines": {
@@ -29,12 +30,14 @@
     "glb",
     "gltf",
     "export",
-    "asset-management"
+    "asset-management",
+    "sketchfab-to-lepoly",
+    "modelmover"
   ],
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/chrispmonkey/sketchfab-to-lepoly.git"
+    "url": "git+https://github.com/chrispmonkey/modelmover.git"
   },
   "optionalDependencies": {
     "@gltf-transform/core": "^4.5.1",

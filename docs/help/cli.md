@@ -3,7 +3,7 @@
 Everything the app does can run in a terminal, for scripts or very large moves.
 
 ```sh
-npx github:chrispmonkey/sketchfab-to-lepoly <command> [options]
+npx github:chrispmonkey/modelmover <command> [options]
 ```
 
 ## Commands
@@ -39,7 +39,7 @@ Credentials come from the environment, never from options, so they don't end up 
 | `LEPOLY_API_KEY` | Lepoly |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | S3-compatible storage |
 
-A `.env` file in the current folder is read too. With 1Password: `op run --env-file=.env.1password -- npx github:chrispmonkey/sketchfab-to-lepoly …`.
+A `.env` file in the current folder is read too. With 1Password: `op run --env-file=.env.1password -- npx github:chrispmonkey/modelmover …`.
 
 ## Moving
 
@@ -60,19 +60,19 @@ A `.env` file in the current folder is read too. With 1Password: `op run --env-f
 
 ```sh
 # Sketchfab → Lepoly, as before
-sketchfab-to-lepoly migrate --library my-assets
+modelmover migrate --library my-assets
 
 # Back up everything in Lepoly to a folder
-sketchfab-to-lepoly migrate --from lepoly --to local --to-dir ~/lepoly-backup --yes
+modelmover migrate --from lepoly --to local --to-dir ~/lepoly-backup --yes
 
 # What would a folder → R2 copy do?
-S3_ACCESS_KEY_ID=… S3_SECRET_ACCESS_KEY=… sketchfab-to-lepoly migrate \
+S3_ACCESS_KEY_ID=… S3_SECRET_ACCESS_KEY=… modelmover migrate \
   --from local --from-dir ~/models --to s3 \
   --s3-endpoint https://<ACCOUNT_ID>.r2.cloudflarestorage.com --s3-region auto \
   --s3-bucket models --s3-prefix sketchfab/ --dry-run
 
 # Sketchfab → S3, only two models
-sketchfab-to-lepoly migrate --to s3 --s3-bucket my-bucket --s3-region eu-west-1 --models abc123,def456 --yes
+modelmover migrate --to s3 --s3-bucket my-bucket --s3-region eu-west-1 --models abc123,def456 --yes
 ```
 
 Exit code is 0 when every model arrived, 1 when some failed or the move stopped, 2 for a mistake in the command.

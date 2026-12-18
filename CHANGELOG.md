@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.0
+
+The project is now called **Model Mover** (`modelmover`), since it copies between any of its platforms, not only from Sketchfab to Lepoly.
+
+### Changed
+- The repository moved to `chrispmonkey/modelmover`. Old links and git remotes redirect.
+- The command is `modelmover`. `sketchfab-to-lepoly` still works as an alias.
+- The app's header and page titles say Model Mover.
+- Uploads now report `modelmover` as their source to Sketchfab and Lepoly. Uploads made by 1.0 are still recognised as this tool's.
+- CSV downloads are named `modelmover-manifest.csv` and `modelmover-transfers.csv`.
+
+### Unchanged on purpose
+- The `model.json` format id (`sketchfab-to-lepoly/model@1`) and the `.sketchfab-to-lepoly` state folder. Copies made with 1.0 keep resuming and reading back as before.
+
 ## 1.0.0
 
 The first stable release. The tool now copies models between Sketchfab, Lepoly, local folders and S3-compatible storage (AWS S3, Cloudflare R2, Backblaze B2, MinIO). Sketchfab → Lepoly stays the default and the flagship.

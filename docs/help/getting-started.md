@@ -19,7 +19,7 @@ Nothing on the source is deleted, changed or unpublished. A model that has alrea
 You need [Node.js](https://nodejs.org) 20.6 or newer.
 
 ```sh
-npx github:chrispmonkey/sketchfab-to-lepoly
+npx github:chrispmonkey/modelmover
 ```
 
 Your browser opens at `http://localhost:4949`. With `SKETCHFAB_API_TOKEN` and `LEPOLY_API_KEY` set, the app connects both and opens straight on the models; you can change either side from the header. See [the CLI reference](/help/cli) to move models without the browser.

@@ -340,7 +340,7 @@ export class Migrator extends EventEmitter {
       }
       // An optimized model keeps its full-quality file here to send later, whatever keepFiles says.
       const keep = this.options.keepFiles || optimize;
-      const dir = keep ? this.modelDir(model) : join(tmpdir(), 'sketchfab-to-lepoly', item.uid);
+      const dir = keep ? this.modelDir(model) : join(tmpdir(), 'modelmover', item.uid);
       const filePath = join(dir, archive.fileName);
       const downloadedBytes = await this.download(item, archive, filePath);
       item.sizeBytes = downloadedBytes;

@@ -125,7 +125,7 @@ test('moves models, single and multipart, writes the manifest, then skips them o
     assert.deepEqual(received.parts, [64, 64, 22]);
     assert.equal(received.completes, 1);
     assert.match(received.assets[0].description, /Tags: t/);
-    assert.equal(received.assets[0].source, 'sketchfab-to-lepoly/1.0.0');
+    assert.equal(received.assets[0].source, 'modelmover/1.1.0');
 
     const manifest = JSON.parse(await readFile(join(outDir, 'manifest.json'), 'utf8'));
     assert.equal(manifest.items.small.viewerUrl, 'https://lepoly.test/asset-up-small_model.glb');

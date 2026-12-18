@@ -105,7 +105,7 @@ export async function mountHelpPage(root, slug) {
     current = to;
     const article = list.find((a) => a.slug === to);
     if (push) history.pushState({ help: to }, '', `/help/${to}${anchor ? `#${anchor}` : ''}`);
-    document.title = `${article.title} · Help · Sketchfab to Lepoly`;
+    document.title = `${article.title} · Help · Model Mover`;
     nav.replaceChildren(navEl(list, to, show));
     main.replaceChildren(articleEl(article, { onLink: show }));
     if (anchor) main.querySelector(`[id="${CSS.escape(anchor)}"]`)?.scrollIntoView({ block: 'start' });

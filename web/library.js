@@ -918,7 +918,7 @@ export function mountLibrary(root, ctx = {}) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', `/api/files?${new URLSearchParams(query)}`);
-      xhr.setRequestHeader('x-sketchfab-to-lepoly', '1');
+      xhr.setRequestHeader('x-modelmover', '1');
       xhr.setRequestHeader('content-type', 'application/octet-stream');
       xhr.upload.onprogress = (event) => event.lengthComputable && onProgress(event.loaded / event.total);
       xhr.upload.onload = () => onProgress(1, true);

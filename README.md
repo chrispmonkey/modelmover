@@ -1,4 +1,6 @@
-# Sketchfab → Lepoly
+# Model Mover
+
+*Formerly **sketchfab-to-lepoly**. The old name still works as a command, and old links redirect here.*
 
 Move your 3D models between [Sketchfab](https://sketchfab.com), [Lepoly](https://lepoly.com), local folders and S3-compatible storage (AWS S3, Cloudflare R2, Backblaze B2, MinIO). The files go with their names, descriptions, tags, licenses and collections. Sketchfab → Lepoly is the flagship pair and gets the most care, but any source can go to any destination.
 
@@ -17,7 +19,7 @@ Pick the models in a browser and watch each one travel: downloaded, uploaded, pr
 You need [Node.js](https://nodejs.org) 20.6 or newer.
 
 ```sh
-npx github:chrispmonkey/sketchfab-to-lepoly
+npx github:chrispmonkey/modelmover
 ```
 
 Your browser opens at `http://localhost:4949`. Pick where your models are and where they should go, connect both sides, check, pick models, and press **Copy**.
@@ -25,8 +27,8 @@ Your browser opens at `http://localhost:4949`. Pick where your models are and wh
 Or clone it:
 
 ```sh
-git clone https://github.com/chrispmonkey/sketchfab-to-lepoly.git
-cd sketchfab-to-lepoly
+git clone https://github.com/chrispmonkey/modelmover.git
+cd modelmover
 npm install   # optional: the 3D viewer and the optimizer
 npm start
 ```
@@ -83,22 +85,22 @@ Press `?` anywhere in the app, or open `http://localhost:4949/help`. The help is
 ```sh
 # Sketchfab → Lepoly, the default pair
 export SKETCHFAB_API_TOKEN=… LEPOLY_API_KEY=…
-sketchfab-to-lepoly list
-sketchfab-to-lepoly migrate --library my-assets --dry-run
-sketchfab-to-lepoly migrate --library my-assets --optimize --wait
-sketchfab-to-lepoly upgrade
+modelmover list
+modelmover migrate --library my-assets --dry-run
+modelmover migrate --library my-assets --optimize --wait
+modelmover upgrade
 
 # Back up a Lepoly space to a folder
-sketchfab-to-lepoly migrate --from lepoly --to local --to-dir ~/lepoly-backup --yes
+modelmover migrate --from lepoly --to local --to-dir ~/lepoly-backup --yes
 
 # A folder to Cloudflare R2: first see what would happen
 export S3_ACCESS_KEY_ID=… S3_SECRET_ACCESS_KEY=…
-sketchfab-to-lepoly migrate --from local --from-dir ~/models --to s3 \
+modelmover migrate --from local --from-dir ~/models --to s3 \
   --s3-endpoint https://<ACCOUNT_ID>.r2.cloudflarestorage.com --s3-region auto \
   --s3-bucket models --s3-prefix sketchfab/ --dry-run
 ```
 
-(`npx github:chrispmonkey/sketchfab-to-lepoly` in place of `sketchfab-to-lepoly` if it isn't installed.)
+(`npx github:chrispmonkey/modelmover` in place of `modelmover` if it isn't installed.)
 
 | Option | |
 | --- | --- |
@@ -124,7 +126,7 @@ LEPOLY_API_KEY="op://Private/Lepoly API key/credential"
 ```
 
 ```sh
-op run --env-file=.env.1password -- npx github:chrispmonkey/sketchfab-to-lepoly
+op run --env-file=.env.1password -- npx github:chrispmonkey/modelmover
 ```
 
 ## Security

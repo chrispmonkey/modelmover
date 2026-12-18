@@ -16,7 +16,7 @@ Optimizing uses optional packages ([glTF Transform](https://gltf-transform.dev),
 
 The full-quality file stays in the export folder, whatever "Keep a copy" says, and the manifest remembers it. When your plan has room:
 
-1. On the Move tab, choose **Send full quality**, or run `sketchfab-to-lepoly upgrade`.
+1. On the Move tab, choose **Send full quality**, or run `modelmover upgrade`.
 2. Each file is uploaded as a new version of the same asset, published and made current.
 3. The optimized version stays in the asset's history, so nothing is lost.
 

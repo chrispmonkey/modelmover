@@ -39,7 +39,7 @@ Folder destinations (Local, S3) keep everything in a `model.json` beside the fil
   "files": [{ "name": "chair.glb", "sizeBytes": 1048576, "role": "main" }],
   "thumbnail": "thumbnail.jpg",
   "transferredAt": "2026-12-17T10:00:00.000Z",
-  "transferredBy": "sketchfab-to-lepoly",
+  "transferredBy": "modelmover",
   "extra": {}
 }
 ```

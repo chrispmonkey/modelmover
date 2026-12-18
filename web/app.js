@@ -1383,12 +1383,12 @@ function buildRunSlip() {
 
   els.slip.classList.remove('is-open');
   const where = isTransfer()
-    ? h('p', { class: 'where' }, 'Record of what went where: ', h('span', { class: 'mono', text: `${run.outDir}/transfers.json` }), '. ', h('a', { href: '/api/transfer/records.csv', download: 'sketchfab-to-lepoly-transfers.csv', text: 'Download as CSV' }))
+    ? h('p', { class: 'where' }, 'Record of what went where: ', h('span', { class: 'mono', text: `${run.outDir}/transfers.json` }), '. ', h('a', { href: '/api/transfer/records.csv', download: 'modelmover-transfers.csv', text: 'Download as CSV' }))
     : h(
         'p',
         { class: 'where' },
         run.options?.keepFiles ? ['Files and manifest: ', h('span', { class: 'mono', text: run.outDir }), '. '] : ['Manifest: ', h('span', { class: 'mono', text: run.outDir }), '. '],
-        h('a', { href: '/api/manifest.csv', download: 'sketchfab-to-lepoly-manifest.csv', text: 'Download as CSV' }),
+        h('a', { href: '/api/manifest.csv', download: 'modelmover-manifest.csv', text: 'Download as CSV' }),
       );
   els.slip.replaceChildren(
     h('div', { class: 'statline', role: 'status' }, els.statDot, els.statText),

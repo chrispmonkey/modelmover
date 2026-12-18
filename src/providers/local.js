@@ -99,7 +99,7 @@ export class LocalProvider {
     this.name = 'Local folder';
     this.capabilities = { ...LOCAL_CAPABILITIES };
     this.path = resolve(config.path);
-    this.cacheDir = config.cacheDir ?? join(tmpdir(), 'sketchfab-to-lepoly', 'zips');
+    this.cacheDir = config.cacheDir ?? join(tmpdir(), 'modelmover', 'zips');
     this.root = this.path;
     this.scope = this.path;
     this.index = new Map(); // sourceId → { files: [{ path, name }], main, thumbnail }

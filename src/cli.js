@@ -107,7 +107,7 @@ export function chooseModels(models, wanted, idOf = (m) => m.sourceId) {
     if (found.length) chosen.push(...found);
     else missing.push(name);
   }
-  if (missing.length) throw new UsageError(`No model has the id or name ${missing.map((m) => `"${m}"`).join(', ')}. See them with: sketchfab-to-lepoly list`);
+  if (missing.length) throw new UsageError(`No model has the id or name ${missing.map((m) => `"${m}"`).join(', ')}. See them with: modelmover list`);
   return [...new Map(chosen.map((m) => [idOf(m), m])).values()];
 }
 
@@ -171,7 +171,7 @@ async function lepolyLibrary(provider, wanted, dryRun) {
   if (found) return found;
   if (dryRun) return { id: null, name: wanted, slug: lower };
   console.log(dim(`Creating the library "${wanted}"…`));
-  return provider.client.createLibrary(wanted, 'Models copied with sketchfab-to-lepoly.');
+  return provider.client.createLibrary(wanted, 'Models copied with modelmover.');
 }
 
 async function confirm(question) {

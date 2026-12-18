@@ -13,14 +13,15 @@ import { findThree } from '../src/viewer.js';
 import { UsageError, pickPair, runList as runPairList, runTransfer, chooseModels, concurrencyOf } from '../src/cli.js';
 
 const HELP = `
-sketchfab-to-lepoly: move your 3D models between Sketchfab, Lepoly, local folders and S3-compatible storage
+modelmover: copy your 3D models between Sketchfab, Lepoly, local folders and S3-compatible storage
+(The old command name, sketchfab-to-lepoly, still works.)
 
 Usage
-  sketchfab-to-lepoly                 Open the app in your browser (recommended)
-  sketchfab-to-lepoly list            List the source's models, their ids and sizes
-  sketchfab-to-lepoly migrate         Copy models from the source to the destination
-  sketchfab-to-lepoly upgrade         Sketchfab → Lepoly: send the full-quality files of optimized models
-  sketchfab-to-lepoly remove --models <id,…> --yes
+  modelmover                          Open the app in your browser (recommended)
+  modelmover list                     List the source's models, their ids and sizes
+  modelmover migrate                  Copy models from the source to the destination
+  modelmover upgrade                  Sketchfab → Lepoly: send the full-quality files of optimized models
+  modelmover remove --models <id,…> --yes
                                       Sketchfab → Lepoly: delete those moved models from Lepoly
 
 Choosing the pair (default: --from sketchfab --to lepoly)
@@ -234,7 +235,7 @@ async function runMigrate() {
   console.log(`\n${bold(`${c.done} moved`)}, ${c.skipped} already there, ${c.failed} failed.`);
   report(run);
   if (run.collections?.made?.length) console.log(dim(`Collections: ${run.collections.made.map((c) => (Number.isFinite(c.models ?? c.assets) ? `${c.name} (${c.models ?? c.assets})` : c.name)).join(', ')}`));
-  if (run.heldBack?.count) console.log(`Full quality waits for ${run.heldBack.count} models (${formatBytes(run.heldBack.bytes)}). Send it with: sketchfab-to-lepoly upgrade`);
+  if (run.heldBack?.count) console.log(`Full quality waits for ${run.heldBack.count} models (${formatBytes(run.heldBack.bytes)}). Send it with: modelmover upgrade`);
   console.log(dim(`Manifest: ${migrator.manifestPath}`));
   process.exitCode = c.failed || run.blocked ? 1 : 0;
 }

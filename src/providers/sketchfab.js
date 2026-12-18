@@ -14,7 +14,7 @@ import { ApiError, fetchWithRetry, sleep } from '../http.js';
 import { fileNameFromUrl, formatBytes } from '../util.js';
 import { downloadToFile, postMultipart, statusCode } from './transport.js';
 import { sketchfabLicense } from './licenses.js';
-import { APP_SOURCE, canonicalModel, descriptionWithFooter, row, sketchfabCategory, sketchfabTags, singleFile, summarize } from './metadata.js';
+import { APP_SOURCE, LEGACY_APP_SOURCE, canonicalModel, descriptionWithFooter, row, sketchfabCategory, sketchfabTags, singleFile, summarize } from './metadata.js';
 
 const BASE = 'https://api.sketchfab.com/v3';
 const MiB = 1024 ** 2;
@@ -325,7 +325,7 @@ export class SketchfabProvider {
     const { name } = this.mapFields(model).payload;
     const { data } = await this.call('GET', '/me/models?count=24&sort_by=-createdAt');
     const after = since ? Date.parse(since) - 60_000 : 0;
-    const match = (data?.results ?? []).find((m) => m.name === name && (!m.source || m.source === APP_SOURCE) && (!after || Date.parse(m.createdAt) >= after));
+    const match = (data?.results ?? []).find((m) => m.name === name && (!m.source || m.source === APP_SOURCE || m.source === LEGACY_APP_SOURCE) && (!after || Date.parse(m.createdAt) >= after));
     return match ? { id: match.uid, url: match.viewerUrl ?? `https://sketchfab.com/3d-models/${match.uid}`, pending: true } : null;
   }
 

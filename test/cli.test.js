@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { S3_KEYS, startFakes } from './fakes.js';
 import { UsageError, pickPair, sideConfig, pairConfig, chooseModels, chooseFormat, concurrencyOf } from '../src/cli.js';
 
-const BIN = fileURLToPath(new URL('../bin/sketchfab-to-lepoly.js', import.meta.url));
+const BIN = fileURLToPath(new URL('../bin/modelmover.js', import.meta.url));
 let fakes;
 let dir;
 let models;

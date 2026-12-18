@@ -130,7 +130,7 @@ test('deleting a moved model in the Lepoly tab lets the Move tab move it again',
 
 test('a file from the browser becomes a Lepoly asset', async () => {
   const bytes = Buffer.alloc(64, 7);
-  const res = await fetch(`${appUrl}/api/files?libraryId=L&fileName=chair.glb&name=Chair`, { method: 'POST', headers: { 'x-sketchfab-to-lepoly': '1', 'content-type': 'application/octet-stream' }, body: bytes });
+  const res = await fetch(`${appUrl}/api/files?libraryId=L&fileName=chair.glb&name=Chair`, { method: 'POST', headers: { 'x-modelmover': '1', 'content-type': 'application/octet-stream' }, body: bytes });
   assert.equal(res.status, 202);
   const body = await res.json();
   assert.equal(body.kind, 'asset');

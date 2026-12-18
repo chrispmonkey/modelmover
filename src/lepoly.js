@@ -56,7 +56,7 @@ export function putFileRange(url, filePath, start, end, onBytes = () => {}, { si
 }
 
 export class Lepoly {
-  constructor(key, { base = BASE, source = 'sketchfab-to-lepoly/1.0.0' } = {}) {
+  constructor(key, { base = BASE, source = 'modelmover/1.1.0' } = {}) {
     if (!key) throw new ApiError('Lepoly', 401, 'UNAUTHORIZED', 'A Lepoly API key is required.');
     this.key = key.trim();
     this.base = base;
@@ -222,7 +222,7 @@ export class Lepoly {
    */
   async plan(libraryId) {
     try {
-      const { data } = await this.call('POST', `/libraries/${libraryId}/uploads`, { body: { fileName: 'sketchfab-to-lepoly-plan-check.glb', sizeBytes: 3 * 1024 ** 3 } });
+      const { data } = await this.call('POST', `/libraries/${libraryId}/uploads`, { body: { fileName: 'modelmover-plan-check.glb', sizeBytes: 3 * 1024 ** 3 } });
       if (data?.id) await this.call('DELETE', `/uploads/${data.id}`).catch(() => {}); // a plan that takes 3 GiB: give the upload back
       return { ...planFromDetails({}), tier: null, name: 'Custom', unlimited: true };
     } catch (error) {

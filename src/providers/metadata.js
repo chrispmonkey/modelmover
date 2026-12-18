@@ -9,7 +9,9 @@ import { safeName, shortHash } from '../util.js';
 import { writeZip } from '../zip.js';
 import { ApiError } from '../http.js';
 
-export const APP_SOURCE = 'sketchfab-to-lepoly';
+export const APP_SOURCE = 'modelmover';
+/** What v1.0 called itself; uploads made by it are still recognised as ours. */
+export const LEGACY_APP_SOURCE = 'sketchfab-to-lepoly';
 export const SIDECAR_SCHEMA = 'sketchfab-to-lepoly/model@1';
 
 /** Extensions that are a 3D model on their own (a .zip is a packed model). */

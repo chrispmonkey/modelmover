@@ -646,7 +646,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     if (req.method === 'GET') return true;
     // JSON, or a file with our own header: both force a CORS preflight that we never answer.
     if (String(req.headers['content-type']).startsWith('application/json')) return true;
-    return req.headers['x-sketchfab-to-lepoly'] === '1';
+    return req.headers['x-modelmover'] === '1';
   }
 
   /** Streams a file from the browser to Lepoly: a new asset in a library, or a new version of an asset. */
@@ -960,7 +960,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
         const body = req.method === 'POST' ? await readBody(req) : undefined;
         if (url.pathname === '/api/manifest.csv' || url.pathname === '/api/transfer/records.csv') {
           const text = url.pathname === '/api/manifest.csv' ? (await route(body, url)).csv : await recordsCsv();
-          const name = url.pathname === '/api/manifest.csv' ? 'sketchfab-to-lepoly-manifest.csv' : 'sketchfab-to-lepoly-transfers.csv';
+          const name = url.pathname === '/api/manifest.csv' ? 'modelmover-manifest.csv' : 'modelmover-transfers.csv';
           res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="${name}"` });
           return res.end(scrub(text));
         }
