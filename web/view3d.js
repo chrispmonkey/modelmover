@@ -88,6 +88,8 @@ export function moveSources(model, item) {
       label: 'Sketchfab original',
       detail: entry?.heldBack ? 'Full quality, kept on this computer' : 'From this computer if it’s already downloaded',
       url: `/api/view/sketchfab/${model.uid}`,
+      // The model's Sketchfab viewer settings, so this side looks as it does on Sketchfab.
+      scene: `/api/view/sketchfab/${model.uid}/scene`,
     });
   }
   if (assetId) {

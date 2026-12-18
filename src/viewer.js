@@ -157,6 +157,7 @@ export async function openZipEntry(source) {
   const flags = head.readUInt16LE(6);
   const method = head.readUInt16LE(8);
   const packedSize = head.readUInt32LE(18);
+  const unpackedSize = head.readUInt32LE(22); // 0 or 0xffffffff when the zip only says it at the end
   const name = head.subarray(30, 30 + nameLength).toString(flags & 0x800 ? 'utf8' : 'latin1');
   if (flags & 0x1) throw bad('it is encrypted');
   let rest = head.subarray(30 + nameLength + extraLength);
@@ -188,7 +189,8 @@ export async function openZipEntry(source) {
       await chunks.return?.().catch(() => {});
     }
   })();
-  return { name, stream: out };
+  const size = !(flags & 0x8) && unpackedSize && unpackedSize !== 0xffffffff ? unpackedSize : null;
+  return { name, stream: out, size };
 }
 
 /** The real path of `file` if it is a file inside `root` (both resolved through links), else null. */
@@ -415,6 +417,7 @@ export function createViewerRoutes({ get }) {
       body = entry.stream;
       length = 0;
       headers['x-view-packed-bytes'] = String(Number(upstream.headers.get('content-length')) || link.sizeBytes || '');
+      if (entry.size) headers['x-view-expected-bytes'] = String(entry.size); // for the progress bar only
     }
     res.writeHead(200, {
       'content-type': VIEWABLE[extname(name).toLowerCase()] ?? VIEWABLE['.glb'],
@@ -426,13 +429,39 @@ export function createViewerRoutes({ get }) {
     body.pipe(res);
   }
 
+  const scenes = new Map(); // uid → { at, body }: a model's Sketchfab settings, kept for 10 minutes
+
+  /** Always answers 200: the viewer shows the default look, with a note, when settings can't be had. */
+  async function viewSketchfabScene(res, uid) {
+    let body = scenes.get(uid)?.at > Date.now() - 600_000 ? scenes.get(uid).body : null;
+    if (!body) {
+      const { session } = get();
+      if (!session.sketchfab) body = { options: null, reason: 'Sketchfab is not connected.' };
+      else {
+        try {
+          const options = await session.sketchfab.viewerOptions(uid, { signal: AbortSignal.timeout(8000) });
+          body = options ? { options } : { options: null, reason: 'none', none: true };
+        } catch (error) {
+          const why = error instanceof ApiError && error.status === 404 ? 'Sketchfab has no settings for this model.' : 'Sketchfab didn’t send this model’s settings.';
+          body = { options: null, reason: why, none: error instanceof ApiError && error.status === 404 };
+        }
+        scenes.set(uid, { at: Date.now(), body });
+      }
+    }
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(body));
+  }
+
   return async function handle(req, res, url) {
     if (!url.pathname.startsWith('/api/view/')) return false;
     try {
       if (req.method !== 'GET') throw new ApiError('app', 405, 'METHOD_NOT_ALLOWED', 'The viewer only reads.');
       const parts = url.pathname.slice('/api/view/'.length).split('/');
       const [kind, a, b] = parts;
-      if (['sketchfab', 'held-back', 'local'].includes(kind) && parts.length === 2) {
+      if (kind === 'sketchfab' && parts.length === 3 && b === 'scene') {
+        if (!SKETCHFAB_UID.test(a)) throw new ApiError('app', 400, 'BAD_ID', 'That is not a Sketchfab model id.');
+        await viewSketchfabScene(res, a.toLowerCase());
+      } else if (['sketchfab', 'held-back', 'local'].includes(kind) && parts.length === 2) {
         if (!SKETCHFAB_UID.test(a)) throw new ApiError('app', 400, 'BAD_ID', 'That is not a Sketchfab model id.');
         if (kind === 'sketchfab') await viewSketchfab(res, a.toLowerCase());
         else await viewManifestFile(res, a.toLowerCase(), kind);

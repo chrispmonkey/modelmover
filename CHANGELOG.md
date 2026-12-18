@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Fixed
+- The viewer's loading bar no longer starts over with each chunk received, and zipped Lepoly versions show how much is left.
+- The Sketchfab client only follows a next-page link on Sketchfab's own API host, since the token goes with it.
 - The destination panel showed the word "null" for destinations with no extra options, such as a folder, a bucket or Google Drive.
 
 ### Changed
@@ -12,6 +14,9 @@
 - The not-affiliated notice in the README, FAQ and NOTICE names every platform.
 
 ### Added
+- 3D viewer closer to Sketchfab's quality: ambient occlusion, SMAA edge smoothing, sharpen, bloom and vignette; saturation, contrast and brightness; environment strength and blur; three adjustable lights; three CC0 photo environments (Poly Haven); a Sketchfab-like preset; looks saved per model, with "Save as my default"; material tweaks by name. See docs/viewer-scene.md for the scene format.
+- Comparing a Sketchfab original with its copy shows the Sketchfab side with that model's own Sketchfab settings (lighting, effects, camera), with a switch back to the default look. If they can't be read, the default look is used and a note says so.
+- The help panel slides in and out; the header stays at the top while scrolling.
 - `modelmover mcp`: an MCP server over stdio, with six tools (`list_platforms`, `list_models`, `plan_copy`, `start_copy`, `copy_status`, `stop_copy`). Keys come only from its environment and are redacted from anything it returns. See docs/help/mcp.md.
 - Screenshots of each step of the app, and a "how to use it" for every platform in the README and its guide.
 - A guide to keeping your keys, with or without a password manager: pasting them into the app, a `.env` file, environment variables, or 1Password, Bitwarden, Doppler, Infisical, the macOS Keychain or `pass`.

@@ -632,3 +632,109 @@ p.vw-muted { margin: 8px 0 0; }
 @media (prefers-reduced-motion: reduce) {
   .vw-root, .vw-root *, .vw-pop { animation: none !important; transition: none !important; }
 }
+
+/* ---- scene: notes and labels over a pane, presets, lights ---- */
+
+/* Laid over one pane (left and width set by viewer.js) or the whole stage. */
+.vw-note,
+.vw-badge {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  padding: 0 12px;
+  pointer-events: none;
+  z-index: 3;
+}
+.vw-note { top: 72px; }
+.vw-note-wide { top: 12px; }
+.vw-badge { bottom: 76px; }
+.vw-note > span,
+.vw-badge > * { pointer-events: auto; }
+.vw-note {
+  gap: 0;
+  align-items: flex-start;
+}
+.vw-note > span {
+  max-width: 46ch;
+  padding: 8px 4px 8px 12px;
+  border-radius: var(--r-control) 0 0 var(--r-control);
+  background: var(--vw-glass);
+  color: var(--ink);
+  font-size: var(--t-meta);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.12);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.vw-note-x {
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  min-width: 32px;
+  border: 0;
+  border-radius: 0 var(--r-control) var(--r-control) 0;
+  background: var(--vw-glass);
+  color: var(--ink-2);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.12);
+  cursor: pointer;
+  pointer-events: auto;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.vw-note-x:hover { color: var(--ink); }
+.vw-badge { align-items: center; gap: 0; }
+.vw-badge-text,
+.vw-badge-btn {
+  min-height: 28px;
+  padding: 4px 10px;
+  background: var(--vw-glass);
+  font-size: var(--t-meta);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.12);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.vw-badge-text {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--r-control) 0 0 var(--r-control);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.vw-badge-btn {
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0 var(--r-control) var(--r-control) 0;
+  color: var(--ink-2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vw-badge-btn:hover { color: var(--ink); }
+.vw-note-x:focus-visible,
+.vw-badge-btn:focus-visible { outline: 2px solid var(--vw-measure); outline-offset: 1px; }
+
+.vw-field-end { display: inline-flex; align-items: center; gap: 6px; }
+.vw-reset-field {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: -4px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+.vw-reset-field:hover { background: var(--line); color: var(--ink); }
+.vw-reset-field:focus-visible { outline: 2px solid var(--vw-measure); outline-offset: 1px; }
+
+.vw-presets > p.vw-muted:first-child { margin-top: 0; }
+.vw-preset-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.vw-pane-note { color: var(--ink-2); }
+
+.vw-lights { display: grid; gap: 4px; }
+.vw-light { display: grid; gap: 8px; }
+.vw-light.is-on { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.vw-light.is-on:last-child { border-bottom: 0; }

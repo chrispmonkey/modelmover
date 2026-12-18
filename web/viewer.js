@@ -18,7 +18,16 @@ import { MeshoptDecoder } from '/vendor/three/examples/jsm/libs/meshopt_decoder.
 import { RoomEnvironment } from '/vendor/three/examples/jsm/environments/RoomEnvironment.js';
 import { HorizontalBlurShader } from '/vendor/three/examples/jsm/shaders/HorizontalBlurShader.js';
 import { VerticalBlurShader } from '/vendor/three/examples/jsm/shaders/VerticalBlurShader.js';
+import { HDRLoader } from '/vendor/three/examples/jsm/loaders/HDRLoader.js';
+import { EffectComposer } from '/vendor/three/examples/jsm/postprocessing/EffectComposer.js';
+import { Pass } from '/vendor/three/examples/jsm/postprocessing/Pass.js';
+import { GTAOPass } from '/vendor/three/examples/jsm/postprocessing/GTAOPass.js';
+import { UnrealBloomPass } from '/vendor/three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from '/vendor/three/examples/jsm/postprocessing/OutputPass.js';
+import { ShaderPass } from '/vendor/three/examples/jsm/postprocessing/ShaderPass.js';
+import { SMAAPass } from '/vendor/three/examples/jsm/postprocessing/SMAAPass.js';
 import { dropdown } from '/menu.js';
+import { DEFAULT_LIGHTS, SKETCHFAB_LIKE, fromSketchfabOptions, readScene } from '/sketchfab-scene.js';
 
 const LIBS = '/vendor/three/examples/jsm/libs';
 const PENDING_AFTER = 300;
@@ -139,17 +148,43 @@ class ViewError extends Error {
   }
 }
 
-// ---- settings: the look is remembered between models ---------------------------------------------
+// ---- settings: a look per model, your default for the rest --------------------------------------------
+//
+// The look (light, effects, colour, camera lens, background) is kept per model: what you change is saved
+// for that model alone, as the difference from where it started (your default, plus the model's own
+// imported scene if it has one). "Save as my default" makes the current look the start for every model.
+// Viewer preferences (grid, axes, comparison layout) are one setting for all models.
+
+const MODEL_STORE = 'sf2lp.viewer.models';
+const MODEL_LIMIT = 200; // models remembered; the least recently changed go first
 
 const DEFAULTS = {
   env: 'room',
   envRotation: 0,
+  envIntensity: 1,
+  envBlur: 0.35,
   exposure: 0, // EV
   toneMapping: 'neutral',
   background: 'neutral',
   bgColor: '#7a7570',
   shadow: true,
   shadowOpacity: 0.55,
+  lights: DEFAULT_LIGHTS,
+  ao: false,
+  aoIntensity: 0.5,
+  aoRadius: 0.2, // of the model's bounding radius
+  bloom: false,
+  bloomStrength: 0.5,
+  bloomRadius: 0.4,
+  bloomThreshold: 0.9,
+  sharpen: 0,
+  vignette: false,
+  vignetteAmount: 0.475,
+  vignetteHardness: 0.725,
+  smaa: true,
+  saturation: 1,
+  contrast: 0,
+  brightness: 0,
   grid: false,
   axes: false,
   bounds: false,
@@ -160,19 +195,79 @@ const DEFAULTS = {
   autoRotate: false,
   layout: 'split',
 };
-const REMEMBERED = ['env', 'envRotation', 'exposure', 'toneMapping', 'background', 'bgColor', 'shadow', 'shadowOpacity', 'grid', 'axes', 'fov', 'layout'];
-function loadSettings() {
+const LOOK = [
+  'env', 'envRotation', 'envIntensity', 'envBlur', 'exposure', 'toneMapping', 'background', 'bgColor', 'shadow', 'shadowOpacity', 'lights',
+  'ao', 'aoIntensity', 'aoRadius', 'bloom', 'bloomStrength', 'bloomRadius', 'bloomThreshold', 'sharpen', 'vignette', 'vignetteAmount', 'vignetteHardness', 'smaa',
+  'saturation', 'contrast', 'brightness', 'fov',
+];
+const PREFS = ['grid', 'axes', 'layout'];
+const EFFECT_KEYS = ['ao', 'aoIntensity', 'aoRadius', 'bloom', 'bloomStrength', 'bloomRadius', 'bloomThreshold', 'sharpen', 'vignette', 'vignetteAmount', 'vignetteHardness', 'smaa', 'saturation', 'contrast', 'brightness'];
+
+const copy = (value) => (value && typeof value === 'object' ? JSON.parse(JSON.stringify(value)) : value);
+const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+function readStore(key) {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORE) ?? '{}');
-    return { ...DEFAULTS, ...Object.fromEntries(REMEMBERED.filter((k) => k in saved).map((k) => [k, saved[k]])) };
+    const value = JSON.parse(localStorage.getItem(key) ?? '{}');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   } catch {
-    return { ...DEFAULTS };
+    return {};
   }
 }
-function saveSettings(settings) {
+function writeStore(key, value) {
   try {
-    localStorage.setItem(STORE, JSON.stringify(Object.fromEntries(REMEMBERED.map((k) => [k, settings[k]]))));
+    localStorage.setItem(key, JSON.stringify(value));
   } catch {}
+}
+/** Saved look values, kept only when they still make sense (an old or hand-edited store is skipped). */
+function cleanLook(saved, keys = LOOK) {
+  const out = {};
+  for (const key of keys) {
+    if (!(key in saved)) continue;
+    const value = saved[key];
+    if (key === 'lights') {
+      const ok = Array.isArray(value) && value.length === DEFAULT_LIGHTS.length && value.every((l) => l && typeof l === 'object' && typeof l.enabled === 'boolean' && typeof l.color === 'string' && [l.intensity, l.azimuth, l.elevation].every(Number.isFinite));
+      if (ok) out.lights = copy(value);
+    } else if (key === 'env' ? value in ENVIRONMENTS : typeof value === typeof DEFAULTS[key] && (typeof value !== 'number' || Number.isFinite(value))) out[key] = value;
+  }
+  return out;
+}
+/** Built-in defaults with your saved default look and preferences over them. */
+function loadBase() {
+  return { ...copy(DEFAULTS), ...cleanLook(readStore(STORE), [...LOOK, ...PREFS]) };
+}
+function savePrefs(settings) {
+  writeStore(STORE, { ...readStore(STORE), ...Object.fromEntries(PREFS.map((k) => [k, settings[k]])) });
+}
+function saveDefaultLook(settings) {
+  writeStore(STORE, { ...readStore(STORE), ...Object.fromEntries(LOOK.map((k) => [k, copy(settings[k])])) });
+}
+function loadModelLook(key) {
+  const entry = key ? readStore(MODEL_STORE)[key] : null;
+  return entry && typeof entry.look === 'object' ? cleanLook(entry.look) : {};
+}
+function saveModelLook(key, look) {
+  if (!key) return;
+  const all = readStore(MODEL_STORE);
+  if (Object.keys(look).length) all[key] = { look, at: Date.now() };
+  else delete all[key];
+  const keys = Object.keys(all);
+  if (keys.length > MODEL_LIMIT) for (const old of keys.sort((a, b) => (all[a].at ?? 0) - (all[b].at ?? 0)).slice(0, keys.length - MODEL_LIMIT)) delete all[old];
+  writeStore(MODEL_STORE, all);
+}
+/**
+ * Which model the viewer shows, for its saved look: the caller's own key when it gives one, else from
+ * the first file's address (/api/view/lepoly/<asset>/<version> is the asset, whichever version).
+ */
+function modelKeyOf(sources, given) {
+  if (typeof given === 'string' && given) return given;
+  const url = sources[0]?.url;
+  if (!url) return null;
+  const path = String(url).split(/[?#]/)[0];
+  const lepoly = path.match(/^\/api\/view\/lepoly\/([^/]+)/);
+  if (lepoly) return `lepoly:${lepoly[1]}`;
+  const sketchfab = path.match(/^\/api\/view\/sketchfab\/([^/]+)/);
+  if (sketchfab) return `sketchfab:${sketchfab[1]}`;
+  return path;
 }
 
 const TONE_MAPPINGS = {
@@ -267,8 +362,12 @@ function dome(scene, stops) {
 function shell(scene, color, power) {
   scene.add(new THREE.Mesh(new THREE.BoxGeometry(30, 18, 30), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(power), side: THREE.BackSide })));
 }
+// The hdri-* ones are photographs (CC0, from Poly Haven; see web/env/README.md), loaded when picked.
 const ENVIRONMENTS = {
   room: { label: 'Neutral room', hint: 'Even, soft light', build: () => new RoomEnvironment() },
+  'hdri-studio': { label: 'Photo studio', hint: 'HDRI, softboxes in a small studio', file: '/env/studio_small_09_1k.hdr' },
+  'hdri-overcast': { label: 'Overcast sky', hint: 'HDRI, open sky on a grey day', file: '/env/kloofendal_overcast_puresky_1k.hdr' },
+  'hdri-interior': { label: 'Warm interior', hint: 'HDRI, a sunlit room', file: '/env/lebombo_1k.hdr' },
   studio: {
     label: 'Studio softboxes',
     hint: 'Key, fill and rim',
@@ -483,6 +582,122 @@ class ContactShadow {
   }
 }
 
+// ---- post-processing: Sketchfab-style effects ------------------------------------------------------
+//
+// With every effect off the viewer draws straight to the canvas, as it always has (the fast path, with
+// the graphics card's own edge smoothing). With any on, it draws through three's EffectComposer, into
+// half-float targets so the light stays linear and unclipped until the end:
+//
+//   the views (one model, or two compared) → ambient occlusion (GTAO) → bloom
+//     → OutputPass: tone mapping and sRGB, once
+//     → the finish: sharpen, colour (saturation, contrast, brightness), the background, vignette
+//     → SMAA edge smoothing
+//
+// Colour is graded after tone mapping, on display values, as Sketchfab does; edge smoothing runs last,
+// on the final image, where SMAA expects it.
+//
+// Why SMAA and not TAA: TAA builds a smooth image over many frames from a jittered camera, so it needs
+// the camera to hold still and the viewer to keep drawing after every change; this viewer only draws
+// when something changes, and while orbiting TAA smears or flickers back to jagged. SMAA is one pass,
+// gives the same result moving or still, and screenshots need no warm-up frames.
+//
+// The scene is drawn with a clear, transparent background and the stage colour goes in under it at the
+// finish, so tone mapping and grading never shift the colour you picked, exactly as on the fast path.
+
+const FinishShader = {
+  name: 'ViewerFinishShader',
+  uniforms: {
+    tDiffuse: { value: null },
+    texel: { value: new THREE.Vector2(1, 1) },
+    sharpen: { value: 0 },
+    saturation: { value: 1 },
+    contrast: { value: 0 },
+    brightness: { value: 0 },
+    vignette: { value: 0 },
+    hardness: { value: 0.5 },
+    background: { value: new THREE.Color() },
+    backgroundAlpha: { value: 1 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform vec2 texel;
+    uniform float sharpen, saturation, contrast, brightness, vignette, hardness, backgroundAlpha;
+    uniform vec3 background;
+    varying vec2 vUv;
+
+    vec3 grade( vec3 c ) {
+      c += brightness;
+      c = ( c - 0.5 ) * ( 1.0 + contrast ) + 0.5;
+      float luma = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
+      return clamp( mix( vec3( luma ), c, saturation ), 0.0, 1.0 );
+    }
+
+    void main() {
+      vec4 c = texture2D( tDiffuse, vUv );
+      if ( sharpen > 0.0 ) {
+        vec4 around = texture2D( tDiffuse, vUv + vec2( texel.x, 0.0 ) ) + texture2D( tDiffuse, vUv - vec2( texel.x, 0.0 ) )
+          + texture2D( tDiffuse, vUv + vec2( 0.0, texel.y ) ) + texture2D( tDiffuse, vUv - vec2( 0.0, texel.y ) );
+        c = max( c + sharpen * ( 4.0 * c - around ), 0.0 );
+      }
+      // The image is premultiplied (the clear was transparent): grade the colour, not its coverage.
+      float a = clamp( c.a, 0.0, 1.0 );
+      vec3 rgb = c.rgb;
+      if ( a > 0.004 ) rgb = grade( c.rgb / a ) * a;
+      rgb += background * backgroundAlpha * ( 1.0 - a );
+      float alpha = a + backgroundAlpha * ( 1.0 - a );
+      if ( vignette > 0.0 ) {
+        float d = length( vUv - 0.5 ) * 1.41421356;
+        rgb *= 1.0 - vignette * smoothstep( mix( 0.1, 0.8, hardness ), mix( 1.6, 1.05, hardness ), d );
+      }
+      gl_FragColor = vec4( rgb, alpha );
+    }`,
+};
+
+/** The composer's first pass: the viewer's own drawing (one model or two), into the composer's buffer. */
+class ViewsPass extends Pass {
+  constructor(viewer) {
+    super();
+    this.viewer = viewer;
+    this.needsSwap = false;
+  }
+
+  render(renderer, writeBuffer, readBuffer) {
+    const viewer = this.viewer;
+    viewer.drawView(viewer.composedView, viewer.frameWidth, viewer.frameHeight, readBuffer);
+  }
+}
+
+/**
+ * GTAO that leaves the ground shadow out of its depth (it's a see-through plane, and would darken the
+ * floor around the model), and can run at a lower resolution for heavy models.
+ */
+class ViewerGTAO extends GTAOPass {
+  constructor(scene, camera, { scale = 1, hidden = () => [] } = {}) {
+    super(scene, camera, 1, 1);
+    this.scale = scale;
+    this.hidden = hidden;
+  }
+
+  setSize(width, height) {
+    super.setSize(Math.max(1, Math.round(width * (this.scale ?? 1))), Math.max(1, Math.round(height * (this.scale ?? 1))));
+  }
+
+  _overrideVisibility() {
+    super._overrideVisibility();
+    for (const object of this.hidden()) {
+      if (!object.visible) continue;
+      object.visible = false;
+      this._visibilityCache.push(object);
+    }
+  }
+}
+
 // ---- reading a model ------------------------------------------------------------------------------
 
 async function fetchModel(url, { signal, onProgress }) {
@@ -498,6 +713,9 @@ async function fetchModel(url, { signal, onProgress }) {
     throw new ViewError(data?.error?.code ?? `HTTP_${res.status}`, data?.error?.message ?? `The app answered ${res.status}.`);
   }
   const total = Number(res.headers.get('content-length')) || 0;
+  // Unpacked on the way through, a file has no length; the zip's own record of its size still lets
+  // the bar fill. It is only used for progress, never to size the buffer.
+  const expected = total || Number(res.headers.get('x-view-expected-bytes')) || 0;
   const reader = res.body.getReader();
   let received = 0;
   let buffer = total ? new Uint8Array(total) : null;
@@ -508,7 +726,7 @@ async function fetchModel(url, { signal, onProgress }) {
     if (buffer && received + value.length <= total) buffer.set(value, received);
     else chunks.push(value);
     received += value.length;
-    onProgress(received, total);
+    onProgress(received, expected);
   }
   if (!buffer || received !== total) {
     const all = new Uint8Array(received);
@@ -631,13 +849,22 @@ class Slot {
     this.helpers = new THREE.Scene();
     this.shadow = new ContactShadow();
     this.scene.add(this.shadow.group);
+    // Up to three directional lights over the environment; they cast no shadows (the ground shadow does).
+    this.lights = DEFAULT_LIGHTS.map(() => {
+      const light = new THREE.DirectionalLight(0xffffff, 0);
+      light.visible = false;
+      this.scene.add(light);
+      return light;
+    });
     this.source = null;
     this.model = null;
     this.gltf = null;
     this.info = null;
     this.mixer = null;
     this.action = null;
-    this.originals = new Map(); // mesh → its own material(s)
+    this.pristine = new Map(); // mesh → the file's own material(s)
+    this.originals = new Map(); // mesh → what Lit mode shows: the file's, or copies tweaked by a saved scene
+    this.tweaked = new Map(); // the file's material → its tweaked copy
     this.modeMaterials = new Map(); // material → { mode → material }
     this.highlighted = new Set();
     this.measures = [];
@@ -647,12 +874,26 @@ class Slot {
     this.state = 'empty'; // empty · loading · ready · error · stopped
     this.status = h('div', { class: 'vw-status', hidden: true, role: 'status' });
     this.caption = h('div', { class: `vw-caption vw-caption-${side}`, hidden: true });
+    // A pane's own scene (a Sketchfab model's settings): { read, active, label, camera }.
+    this.paneScene = null;
+    this.look = null; // the settings this pane is drawn with
+    this.clear = [new THREE.Color(0), 0];
+    this.note = h('div', { class: 'vw-note', hidden: true, role: 'status' });
+    this.badge = h('div', { class: 'vw-badge', hidden: true });
+  }
+
+  /** A small note over this pane, with a button to put it away. */
+  showNote(text) {
+    this.note.hidden = false;
+    this.note.replaceChildren(h('span', { text }), h('button', { type: 'button', class: 'vw-note-x', 'aria-label': 'Dismiss', title: 'Dismiss', onclick: () => (this.note.hidden = true) }, icon('close', 14)));
   }
 
   async load(source) {
     this.unload();
     this.source = source;
     this.state = 'loading';
+    // The file's own scene, if it has one, comes alongside the model and never holds it up.
+    if (source.scene) this.viewer.loadPaneScene(this, source);
     const controller = (this.controller = new AbortController());
     const shownAt = { t: 0 };
     const progress = { received: 0, total: 0, phase: 'download' };
@@ -689,7 +930,9 @@ class Slot {
       this.info = analyze(gltf, fetched);
       this.origin = fetched;
       this.model.traverse((o) => {
-        if (o.isMesh) this.originals.set(o, o.material);
+        if (!o.isMesh) return;
+        this.pristine.set(o, o.material);
+        this.originals.set(o, o.material);
       });
       this.scene.add(this.model);
       if (gltf.animations.length) {
@@ -725,20 +968,30 @@ class Slot {
     this.viewer.onSlotChanged(this);
   }
 
+  /**
+   * The loading card is built once per phase and then only updated, so the bar keeps its place (and a
+   * bar of unknown length keeps sliding) instead of starting over with every chunk that arrives.
+   */
   paintLoading({ received, total, phase }) {
     const name = this.source.label;
-    if (phase === 'parse') {
-      this.status.replaceChildren(h('p', { class: 'vw-status-title', text: `Reading ${name}…` }), h('p', { class: 'vw-status-meta num', text: `${bytes(received)} · decoding meshes and textures` }), h('div', { class: 'vw-bar is-working' }, h('i')));
-      return;
+    const known = Boolean(total) && phase !== 'parse';
+    const key = `${phase}:${known}`;
+    if (this.loadingCard?.key !== key || !this.status.contains(this.loadingCard.bar)) {
+      const title = h('p', { class: 'vw-status-title', text: phase === 'parse' ? `Reading ${name}…` : `Loading ${name}` });
+      const meta = h('p', { class: 'vw-status-meta num' });
+      const bar = h('div', { class: `vw-bar${known ? '' : ' is-working'}`, role: 'progressbar', 'aria-label': `Loading ${name}` }, h('i'));
+      const actions = phase === 'parse' ? [] : [h('div', { class: 'vw-status-actions' }, h('button', { type: 'button', class: 'btn btn-text', text: 'Cancel', onclick: () => this.cancel() }))];
+      this.status.replaceChildren(title, meta, bar, ...actions);
+      this.loadingCard = { key, meta, bar };
     }
-    const bar = h('div', { class: `vw-bar${total ? '' : ' is-working'}` }, h('i'));
-    if (total) bar.firstChild.style.transform = `scaleX(${Math.min(1, received / total)})`;
-    this.status.replaceChildren(
-      h('p', { class: 'vw-status-title', text: `Loading ${name}` }),
-      h('p', { class: 'vw-status-meta num', text: total ? `${bytes(received)} of ${bytes(total)}` : received ? `${bytes(received)} received` : 'Waiting for the file…' }),
-      bar,
-      h('div', { class: 'vw-status-actions' }, h('button', { type: 'button', class: 'btn btn-text', text: 'Cancel', onclick: () => this.cancel() })),
-    );
+    const { meta, bar } = this.loadingCard;
+    if (phase === 'parse') meta.textContent = `${bytes(received)} · decoding meshes and textures`;
+    else meta.textContent = total ? `${bytes(Math.min(received, total))} of ${bytes(total)}` : received ? `${bytes(received)} received` : 'Waiting for the file…';
+    if (known) {
+      const share = Math.min(1, received / total);
+      bar.firstChild.style.transform = `scaleX(${share})`;
+      bar.setAttribute('aria-valuenow', String(Math.round(share * 100)));
+    }
   }
 
   paintError(error) {
@@ -826,9 +1079,40 @@ class Slot {
   }
 
   applyMode(mode) {
-    for (const [mesh, original] of this.originals) {
-      mesh.material = mode === 'lit' ? original : Array.isArray(original) ? original.map((m) => this.modeMaterial(m, mode)) : this.modeMaterial(original, mode);
+    this.mode = mode;
+    for (const [mesh, lit] of this.originals) {
+      const original = this.pristine.get(mesh);
+      mesh.material = mode === 'lit' ? lit : Array.isArray(original) ? original.map((m) => this.modeMaterial(m, mode)) : this.modeMaterial(original, mode);
     }
+  }
+
+  /**
+   * Material changes from a saved scene, by material name: normal (or bump) strength, emissive
+   * intensity, double-sided. Each changed material is a copy, so the file's own materials (and any
+   * other model or view sharing them) stay as they were. Returns how many materials changed.
+   */
+  tweakMaterials(tweaks) {
+    for (const copy of this.tweaked.values()) copy.dispose(); // textures are the file's: kept
+    this.tweaked.clear();
+    const byName = new Map((tweaks ?? []).map((t) => [t.name, t]));
+    const tweak = (material) => {
+      const t = byName.get(material.name);
+      if (!t) return material;
+      if (this.tweaked.has(material)) return this.tweaked.get(material);
+      const made = material.clone();
+      if (t.bumpScale != null) {
+        if (made.normalMap && made.normalScale) made.normalScale.set((Math.sign(made.normalScale.x) || 1) * t.bumpScale, (Math.sign(made.normalScale.y) || 1) * t.bumpScale);
+        else if (made.bumpMap) made.bumpScale = t.bumpScale;
+      }
+      if (t.emissiveIntensity != null && 'emissiveIntensity' in made) made.emissiveIntensity = t.emissiveIntensity;
+      if (t.doubleSided != null) made.side = t.doubleSided ? THREE.DoubleSide : THREE.FrontSide;
+      this.tweaked.set(material, made);
+      return made;
+    };
+    for (const [mesh, original] of this.pristine) this.originals.set(mesh, Array.isArray(original) ? original.map(tweak) : tweak(original));
+    this.applyMode(this.mode ?? 'lit');
+    this.shadowDirty = true;
+    return this.tweaked.size;
   }
 
   // Helpers -----------------------------------------------------------------------------------------
@@ -947,6 +1231,11 @@ class Slot {
   unload() {
     this.controller?.abort();
     this.controller = null;
+    this.sceneController?.abort();
+    this.sceneController = null;
+    this.paneScene = null;
+    this.note.hidden = true;
+    this.badge.hidden = true;
     this.clearMeasures();
     this.highlight([]);
     if (this.model) {
@@ -957,11 +1246,14 @@ class Slot {
       for (const byMode of this.modeMaterials.values()) for (const m of byMode.values()) disposeMaterial(m, seen);
       // Generated textures are shared: keep them.
       seen.add(this.viewer.shared.matcap).add(this.viewer.shared.checker);
-      for (const original of this.originals.values()) for (const m of [].concat(original)) disposeMaterial(m, seen);
+      for (const original of this.pristine.values()) for (const m of [].concat(original)) disposeMaterial(m, seen);
+      for (const m of this.tweaked.values()) disposeMaterial(m, seen);
       disposeTree(this.model, seen);
     }
     this.modeMaterials.clear();
+    this.pristine.clear();
     this.originals.clear();
+    this.tweaked.clear();
     this.model = this.gltf = this.info = this.mixer = this.action = this.origin = null;
     this.state = 'empty';
     this.source = null;
@@ -975,6 +1267,7 @@ class Slot {
   dispose() {
     this.unload();
     this.shadow.dispose();
+    for (const light of this.lights) light.dispose();
   }
 }
 
@@ -1009,12 +1302,43 @@ export async function openViewer(options) {
   return current;
 }
 
+/**
+ * Applies a model's imported scene ("modelmover/scene@1", see docs/viewer-scene.md) as its starting
+ * look, in the viewer that is open (or the one given). `null` takes an applied scene away again.
+ * What you changed by hand for this model still wins over the scene.
+ *
+ * Never throws: a scene that can't be used leaves the normal look and a small note in the viewer.
+ * Returns { ok, ignored } — ignored lists the fields that were skipped — or { ok: false, error }.
+ * With { side: 'a' | 'b' } it goes to that pane alone (as a Sketchfab file's own settings do).
+ *
+ * The same can be passed when opening: openViewer({ ..., scene, modelKey }).
+ */
+export function applyModelScene(scene, { side = null, viewer = current } = {}) {
+  if (!viewer || viewer.closed) return { ok: false, error: 'No viewer is open.' };
+  if (side === 'a' || side === 'b') {
+    if (!viewer.renderer) return { ok: false, error: 'The viewer has no 3D view.' };
+    if (scene == null) {
+      const slot = viewer[side];
+      slot.paneScene = null;
+      viewer.refreshLooks();
+      viewer.applyMaterials(slot);
+      return { ok: true, ignored: [] };
+    }
+    return viewer.applyPaneScene(viewer[side], scene, { label: 'Own settings' });
+  }
+  return viewer.applyScene(scene);
+}
+
 class Viewer {
-  constructor({ title = 'Model', sources = [], initial, compare, returnFocus, instant = false }) {
+  constructor({ title = 'Model', sources = [], initial, compare, returnFocus, instant = false, scene = null, modelKey = null }) {
     this.title = title;
     this.sources = sources.filter((s) => s?.url);
     this.returnFocus = returnFocus ?? document.activeElement;
-    this.settings = loadSettings();
+    this.modelKey = modelKeyOf(this.sources, modelKey);
+    this.base = loadBase();
+    this.imported = null; // the model's own scene, read
+    this.modelLook = loadModelLook(this.modelKey);
+    this.settings = this.composeSettings();
     if (matchMedia('(max-width: 760px)').matches) this.settings.layout = 'split'; // two models side by side are too small on a phone
     this.split = 0.5;
     this.speed = 1;
@@ -1047,6 +1371,7 @@ class Viewer {
       this.stageMessage(`3D couldn’t start: ${error.message}`);
       return;
     }
+    if (scene != null) this.applyScene(scene);
     const first = this.sources.find((s) => s.id === (compare?.[0] ?? initial)) ?? this.sources[0];
     const second = compare && this.sources.find((s) => s.id === compare[1] && s !== first);
     if (!first) return this.stageMessage('There is nothing to show for this model.');
@@ -1076,6 +1401,7 @@ class Viewer {
     controls.addEventListener('change', () => (this.dirty = true));
     controls.addEventListener('start', () => {
       this.tween = null;
+      this.userMoved = true;
       this.root.classList.add('vw-dragging');
     });
     controls.addEventListener('end', () => this.root.classList.remove('vw-dragging'));
@@ -1094,7 +1420,9 @@ class Viewer {
     };
     this.a = new Slot(this, 'a');
     this.b = new Slot(this, 'b');
-    this.stage.append(this.a.status, this.b.status, this.a.caption, this.b.caption);
+    this.stage.append(this.a.status, this.b.status, this.a.caption, this.b.caption, this.a.badge, this.b.badge, this.a.note, this.b.note);
+    this.viewNote = h('div', { class: 'vw-note vw-note-wide', hidden: true, role: 'status' });
+    this.stage.append(this.viewNote);
 
     this.readTheme();
     this.applyLook();
@@ -1144,27 +1472,83 @@ class Viewer {
     }
   }
 
-  environment(key) {
-    if (!this.envCache.has(key)) {
-      const scene = (ENVIRONMENTS[key] ?? ENVIRONMENTS.room).build();
-      const target = this.pmrem.fromScene(scene, 0.04);
-      scene.traverse((o) => (o.geometry?.dispose(), o.material?.dispose?.()));
-      this.envCache.set(key, target);
+  /**
+   * The lighting environment for `key`, as a PMREM texture. Built-in ones are made on the spot; HDRIs
+   * load in the background, and until one arrives the pane keeps the light it had. Only environments a
+   * pane shows are kept; the rest are freed (see pruneEnvironments).
+   */
+  environment(key, slot) {
+    const spec = ENVIRONMENTS[key] ? key : 'room';
+    if (this.envCache.has(spec)) return { key: spec, texture: this.envCache.get(spec).texture };
+    if (ENVIRONMENTS[spec].file) {
+      this.loadEnvironment(spec);
+      if (slot.envKey && this.envCache.has(slot.envKey)) return { key: slot.envKey, texture: this.envCache.get(slot.envKey).texture };
+      return this.environment('room', slot);
     }
-    return this.envCache.get(key).texture;
+    const scene = ENVIRONMENTS[spec].build();
+    const target = this.pmrem.fromScene(scene, 0.04);
+    scene.traverse((o) => (o.geometry?.dispose(), o.material?.dispose?.()));
+    this.envCache.set(spec, target);
+    return { key: spec, texture: target.texture };
+  }
+
+  loadEnvironment(key) {
+    this.envLoading ??= new Set();
+    if (this.envLoading.has(key)) return;
+    this.envLoading.add(key);
+    const { file, label } = ENVIRONMENTS[key];
+    new HDRLoader()
+      .loadAsync(file)
+      .then((equirect) => {
+        if (this.closed || !this.renderer) return equirect.dispose();
+        const target = this.pmrem.fromEquirectangular(equirect);
+        equirect.dispose();
+        this.envCache.set(key, target);
+        this.applyLook();
+      })
+      .catch(() => !this.closed && this.flash(`Couldn’t load the ${label.toLowerCase()} light; keeping the one before.`))
+      .finally(() => this.envLoading?.delete(key));
+  }
+
+  /** Frees the environments no pane is lit by. */
+  pruneEnvironments() {
+    const used = new Set([this.a.envKey, this.b.envKey]);
+    for (const [key, target] of this.envCache) {
+      if (used.has(key)) continue;
+      target.dispose();
+      this.envCache.delete(key);
+    }
+  }
+
+  /**
+   * What each pane shows: the viewer's look, or that look with the pane's own scene over it (applyLook
+   * works that out), the lens, and the labels that say so.
+   */
+  refreshLooks() {
+    this.applyLook();
+    this.syncFov();
+    this.composerStale = true;
+    this.syncBadges();
+  }
+
+  /** The lens: the viewer's, or a single pane's own (two panes share one camera, so one lens). */
+  syncFov() {
+    if (!this.persp) return;
+    const fov = this.comparing() ? this.settings.fov : (this.a.look ?? this.settings).fov;
+    if (this.persp.fov === fov) return;
+    this.persp.fov = fov;
+    this.persp.updateProjectionMatrix();
+    this.dirty = true;
   }
 
   applyLook() {
-    const s = this.settings;
-    const r = this.renderer;
-    r.toneMapping = TONE_MAPPINGS[s.toneMapping]?.value ?? THREE.NeutralToneMapping;
-    r.toneMappingExposure = 2 ** s.exposure;
-    const env = this.environment(s.env);
-    this.gradient?.dispose();
-    this.gradient = null;
-    let background = null;
-    if (s.background === 'environment') background = env;
-    else if (s.background === 'gradient') {
+    if (!this.renderer) return;
+    const gradientWanted = [this.a, this.b].some((slot) => (slot.look ?? this.settings).background === 'gradient');
+    if (!gradientWanted || this.gradientTheme !== this.theme) {
+      this.gradient?.dispose();
+      this.gradient = null;
+    }
+    if (gradientWanted && !this.gradient) {
       const top = `#${this.theme.stageTop.getHexString(THREE.SRGBColorSpace)}`;
       const bottom = `#${this.theme.stageBottom.getHexString(THREE.SRGBColorSpace)}`;
       this.gradient = canvasTexture(256, (x, n) => {
@@ -1174,21 +1558,40 @@ class Viewer {
         x.fillStyle = g;
         x.fillRect(0, 0, n, n);
       });
-      background = this.gradient;
+      this.gradientTheme = this.theme;
     }
-    this.clear = s.background === 'transparent' ? [0x000000, 0] : s.background === 'color' ? [cssColor(s.bgColor), 1] : [this.theme.stage, 1];
-    const rotation = THREE.MathUtils.degToRad(s.envRotation);
     for (const slot of [this.a, this.b]) {
+      const pane = slot.paneScene;
+      const s = (slot.look = pane?.active ? { ...this.settings, ...copy(pane.read.settings) } : this.settings);
+      const env = this.environment(s.env, slot);
+      slot.envKey = env.key;
       const scene = slot.scene;
-      scene.environment = env;
-      scene.background = background;
-      scene.backgroundBlurriness = s.background === 'environment' ? 0.35 : 0;
+      scene.environment = env.texture;
+      scene.environmentIntensity = s.envIntensity;
+      scene.background = s.background === 'environment' ? env.texture : s.background === 'gradient' ? this.gradient : null;
+      scene.backgroundBlurriness = s.background === 'environment' ? s.envBlur : 0;
+      const rotation = THREE.MathUtils.degToRad(s.envRotation);
       scene.environmentRotation.set(0, rotation, 0);
       scene.backgroundRotation.set(0, rotation, 0);
+      slot.clear = s.background === 'transparent' ? [new THREE.Color(0), 0] : s.background === 'color' ? [cssColor(s.bgColor), 1] : [this.theme.stage, 1];
       slot.shadow.group.visible = s.shadow;
       slot.shadow.material.opacity = s.shadowOpacity;
+      s.lights.forEach((spec, i) => {
+        const light = slot.lights[i];
+        if (!light) return;
+        light.visible = spec.enabled && spec.intensity > 0;
+        light.color.set(spec.color);
+        light.intensity = spec.intensity;
+        // Only the direction matters: the light shines from here toward its target, at the origin.
+        const az = THREE.MathUtils.degToRad(spec.azimuth);
+        const el = THREE.MathUtils.degToRad(spec.elevation);
+        light.position.set(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
+      });
     }
-    this.stage.classList.toggle('is-transparent', s.background === 'transparent');
+    this.pruneEnvironments();
+    const transparent = [this.a, this.b].some((slot) => slot.source && slot.look.background === 'transparent');
+    this.stage.classList.toggle('is-transparent', transparent);
+    this.composerStale = true;
     this.dirty = true;
   }
 
@@ -1196,10 +1599,14 @@ class Viewer {
     if (!this.renderer) return;
     const width = Math.max(1, this.stage.clientWidth);
     const height = Math.max(1, this.stage.clientHeight);
-    // Very heavy models get a lighter pixel ratio so orbiting stays smooth.
+    // Very heavy models get a lighter pixel ratio so orbiting stays smooth, and lighter effects.
     const heavy = (this.a.info?.stats.triangles ?? 0) + (this.b.info?.stats.triangles ?? 0) > 3e6;
+    if (heavy !== this.heavy) this.composerStale = true;
+    this.heavy = heavy;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, heavy ? 1.5 : 2));
     this.renderer.setSize(width, height, false);
+    this.composer?.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer?.setSize(width, height);
     this.size = { width, height };
     this.layoutStatus();
     this.dirty = true;
@@ -1238,28 +1645,166 @@ class Viewer {
     }
   }
 
+  // ---- drawing -------------------------------------------------------------------------------------------
+
+  /** Whether a pane's look needs the post-processing chain, and which effects. */
+  effectsFor(view) {
+    const s = view.slot.look ?? this.settings;
+    const shaded = this.settings.mode === 'lit' || this.settings.mode === 'clay';
+    // Ambient occlusion reads the depth of the whole frame through the camera: right for one model, or
+    // for the split comparison (both panes see through the full frame); not for side by side.
+    const ao = shaded && s.ao && s.aoIntensity > 0 && !(this.comparing() && this.settings.layout === 'side');
+    const bloom = shaded && s.bloom && s.bloomStrength > 0;
+    const finish = shaded && (s.sharpen > 0 || (s.vignette && s.vignetteAmount > 0) || s.saturation !== 1 || s.contrast !== 0 || s.brightness !== 0);
+    const any = ao || bloom || finish;
+    return { any, ao, bloom, smaa: any && s.smaa };
+  }
+
+  /** Builds, rebuilds or frees the composer to fit what the panes need. */
+  syncComposer() {
+    this.composerStale = false;
+    const needs = this.views().map((view) => this.effectsFor(view));
+    const want = { ao: needs.some((n) => n.ao), bloom: needs.some((n) => n.bloom), smaa: needs.some((n) => n.smaa), any: needs.some((n) => n.any) };
+    const shape = want.any && `${want.ao}|${want.bloom}|${want.smaa}|${this.camera.isOrthographicCamera}|${this.heavy}`;
+    if (shape === this.composerShape) return;
+    this.disposeComposer();
+    this.composerShape = shape;
+    if (!shape) return;
+    const r = this.renderer;
+    const composer = new EffectComposer(r); // half-float targets, the canvas's size and pixel ratio
+    composer.setPixelRatio(r.getPixelRatio());
+    composer.setSize(this.size.width, this.size.height);
+    const passes = { views: new ViewsPass(this) };
+    composer.addPass(passes.views);
+    if (want.ao) {
+      this.aoHidden = [];
+      passes.ao = new ViewerGTAO(this.a.scene, this.camera, { scale: this.heavy ? 0.5 : 1, hidden: () => this.aoHidden });
+      passes.ao.updateGtaoMaterial({ samples: this.heavy ? 8 : 16 });
+      passes.ao.updatePdMaterial({ samples: this.heavy ? 8 : 16 });
+      composer.addPass(passes.ao);
+    }
+    if (want.bloom) composer.addPass((passes.bloom = new UnrealBloomPass(new THREE.Vector2(this.size.width, this.size.height), 0.5, 0.4, 0.9)));
+    composer.addPass((passes.output = new OutputPass()));
+    composer.addPass((passes.finish = new ShaderPass(FinishShader)));
+    if (want.smaa) composer.addPass((passes.smaa = new SMAAPass()));
+    this.composer = composer;
+    this.passes = passes;
+  }
+
+  disposeComposer() {
+    if (!this.composer) return;
+    for (const pass of Object.values(this.passes)) pass.dispose?.();
+    this.composer.dispose();
+    this.composer = this.passes = null;
+    this.composerShape = null;
+  }
+
+  /** Points the composer's passes at one pane: its scene, its look. No allocation: this runs per frame. */
+  setPasses(view, needs, width) {
+    const s = view.slot.look ?? this.settings;
+    const { ao, bloom, finish, smaa } = this.passes;
+    if (ao) {
+      ao.enabled = needs.ao;
+      ao.scene = view.slot.scene;
+      ao.camera = this.camera;
+      this.aoHidden[0] = view.slot.shadow.group;
+      // The radius is a share of the model's size, so the effect looks alike on a ring and on a house.
+      const radius = Math.max(1e-4, s.aoRadius * (this.radius ?? 1));
+      ao.updateGtaoMaterial({ radius, thickness: radius, distanceFallOff: 1, scale: 1 });
+      ao.blendIntensity = s.aoIntensity;
+    }
+    if (bloom) {
+      bloom.enabled = needs.bloom;
+      bloom.strength = s.bloomStrength;
+      bloom.radius = s.bloomRadius;
+      bloom.threshold = s.bloomThreshold;
+    }
+    if (smaa) smaa.enabled = needs.smaa;
+    const u = finish.uniforms;
+    const target = this.composer.readBuffer;
+    // Sharpening reaches the same distance on screen in a screenshot bigger than the view.
+    const reach = Math.max(1, target.width / Math.max(1, width * this.renderer.getPixelRatio())) * (this.shotScale ?? 1);
+    u.texel.value.set(reach / target.width, reach / target.height);
+    u.sharpen.value = s.sharpen;
+    u.saturation.value = s.saturation;
+    u.contrast.value = s.contrast;
+    u.brightness.value = s.brightness;
+    u.vignette.value = s.vignette ? s.vignetteAmount : 0;
+    u.hardness.value = s.vignetteHardness;
+    // The stage colour, as display (sRGB) values: the finish works after tone mapping.
+    u.background.value.copy(view.slot.clear[0]).convertLinearToSRGB();
+    u.backgroundAlpha.value = view.slot.clear[1];
+  }
+
   render(width = this.size.width, height = this.size.height) {
     const r = this.renderer;
+    if (this.composerStale) this.syncComposer();
     for (const slot of [this.a, this.b]) {
-      if (slot.model && slot.shadowDirty && this.settings.shadow) {
+      if (slot.model && slot.shadowDirty && (slot.look ?? this.settings).shadow) {
         slot.shadow.render(r, slot.scene);
         slot.shadowDirty = false;
       }
     }
+    this.frameWidth = width;
+    this.frameHeight = height;
+    r.setRenderTarget(null);
     r.setScissorTest(true);
-    r.setClearColor(this.clear[0], this.clear[1]);
     // The whole canvas first, so a gap between viewports is never stale.
     r.setViewport(0, 0, width, height);
     r.setScissor(0, 0, width, height);
+    r.setClearColor(this.a.clear[0], this.a.clear[1]);
     r.clear();
+    for (const view of this.views(width, height)) {
+      const s = view.slot.look ?? this.settings;
+      r.toneMapping = TONE_MAPPINGS[s.toneMapping]?.value ?? THREE.NeutralToneMapping;
+      r.toneMappingExposure = 2 ** s.exposure;
+      const needs = this.composer && view.slot.model ? this.effectsFor(view) : null;
+      if (!needs?.any) {
+        this.drawView(view, width, height, null);
+        continue;
+      }
+      // Through the effects: the chain draws this pane into its buffers, and its last pass onto the
+      // canvas, clipped to the pane.
+      this.setPasses(view, needs, width);
+      this.composedView = view;
+      r.setRenderTarget(null);
+      r.setViewport(0, 0, width, height);
+      r.setScissor(...view.scissor);
+      r.setScissorTest(true);
+      this.composer.render();
+    }
+    r.setRenderTarget(null);
+    r.setScissorTest(false);
+  }
+
+  /**
+   * Draws one pane: its model, the wireframe and highlight over it, and the helpers. Onto the canvas
+   * (target null), or into a composer buffer, whose rectangles are in its own pixels.
+   */
+  drawView(view = this.composedView, width = this.frameWidth, height = this.frameHeight, target = null) {
+    const r = this.renderer;
+    const { slot, viewport, scissor } = view;
     const cam = this.camera;
-    for (const { slot, viewport, scissor } of this.views(width, height)) {
-      const [vx, vy, vw, vh] = viewport;
-      this.setAspect(vw / vh);
-      r.setViewport(vx, vy, vw, vh);
-      r.setScissor(...scissor);
+    this.setAspect(viewport[2] / viewport[3]);
+    if (target) {
+      // The buffer is reused between panes: clear all of it, transparent (the finish adds the stage).
+      const k = target.width / width;
+      target.viewport.set(0, 0, target.width, target.height);
+      target.scissorTest = false;
+      r.setRenderTarget(target);
+      r.setClearColor(0x000000, 0);
       r.clear();
-      if (!slot.model) continue;
+      target.viewport.set(Math.round(viewport[0] * k), Math.round(viewport[1] * k), Math.round(viewport[2] * k), Math.round(viewport[3] * k));
+      target.scissor.set(Math.round(scissor[0] * k), Math.round(scissor[1] * k), Math.round(scissor[2] * k), Math.round(scissor[3] * k));
+      target.scissorTest = true;
+      r.setRenderTarget(target);
+    } else {
+      r.setViewport(...viewport);
+      r.setScissor(...scissor);
+      r.setClearColor(slot.clear[0], slot.clear[1]);
+      r.clear();
+    }
+    if (slot.model) {
       r.render(slot.scene, cam);
       const background = slot.scene.background;
       if (this.settings.wire && this.settings.mode !== 'wireframe') {
@@ -1268,7 +1813,7 @@ class Viewer {
         slot.scene.overrideMaterial = this.shared.wireOver;
         r.render(slot.scene, cam);
         slot.scene.overrideMaterial = null;
-        slot.shadow.group.visible = this.settings.shadow;
+        slot.shadow.group.visible = (slot.look ?? this.settings).shadow;
       }
       if (slot.highlighted.size) {
         slot.scene.background = null;
@@ -1281,7 +1826,12 @@ class Viewer {
       slot.scene.background = background;
       if (slot.helpers.children.length) r.render(slot.helpers, cam);
     }
-    r.setScissorTest(false);
+    if (target) {
+      // Leave the buffer whole for the passes after this one.
+      target.viewport.set(0, 0, target.width, target.height);
+      target.scissor.set(0, 0, target.width, target.height);
+      target.scissorTest = false;
+    }
   }
 
   loop(now) {
@@ -1419,6 +1969,7 @@ class Viewer {
     this.controls.object = this.camera;
     this.controls.update();
     this.tween = null;
+    this.composerStale = true;
     this.syncToolbar();
     this.dirty = true;
   }
@@ -1513,10 +2064,16 @@ class Viewer {
     const views = this.views();
     for (const { slot, scissor } of views) {
       const [sx, , sw] = scissor;
-      slot.status.style.left = `${(sx / width) * 100}%`;
-      slot.status.style.width = `${(sw / width) * 100}%`;
+      for (const el of [slot.status, slot.note, slot.badge]) {
+        el.style.left = `${(sx / width) * 100}%`;
+        el.style.width = `${(sw / width) * 100}%`;
+      }
     }
     const comparing = this.comparing();
+    if (!comparing) {
+      this.b.note.hidden = true;
+      this.b.badge.hidden = true;
+    }
     this.b.status.hidden ||= !comparing;
     this.a.caption.hidden = !comparing || !this.a.source;
     this.b.caption.hidden = !comparing || !this.b.source;
@@ -1526,14 +2083,221 @@ class Viewer {
     this.stage.classList.toggle('is-side', comparing && this.settings.layout === 'side');
   }
 
+  // ---- scenes: a model's saved look, a file's own settings --------------------------------------------
+
+  /** The look a model starts from: your default, with the model's imported scene over it. */
+  startLook() {
+    return { ...copy(this.base), ...copy(this.imported?.settings ?? {}) };
+  }
+
+  /** Settings from scratch: the start, then what you changed for this model; preferences as they are. */
+  composeSettings() {
+    const keep = this.settings ? Object.fromEntries(Object.keys(DEFAULTS).filter((k) => !LOOK.includes(k)).map((k) => [k, this.settings[k]])) : {};
+    return { ...this.startLook(), ...copy(this.modelLook), ...keep };
+  }
+
+  /** Saves what differs from the start, for this model; a little after the last change. */
+  saveLook({ now = false } = {}) {
+    clearTimeout(this.saveTimer);
+    const write = () => {
+      const start = this.startLook();
+      this.modelLook = Object.fromEntries(LOOK.filter((k) => !same(this.settings[k], start[k])).map((k) => [k, copy(this.settings[k])]));
+      saveModelLook(this.modelKey, this.modelLook);
+      this.saveTimer = null;
+    };
+    if (now) return write();
+    this.saveTimer = setTimeout(write, 300);
+  }
+
+  /** Swaps the whole settings object (a scene came or went, a reset) and redraws everything from it. */
+  replaceSettings(settings) {
+    this.settings = settings;
+    if (!this.renderer) return;
+    for (const slot of [this.a, this.b]) {
+      slot.applyMode(this.settings.mode);
+      slot.buildHelpers(this.settings, this.theme);
+    }
+    this.controls.autoRotate = this.settings.autoRotate;
+    this.refreshLooks();
+    this.syncToolbar();
+    this.renderPanel();
+  }
+
+  /** The viewer-wide imported scene: see applyModelScene. Never throws. */
+  applyScene(scene) {
+    this.viewNote.hidden = true;
+    try {
+      this.imported = scene == null ? null : readScene(scene);
+      this.replaceSettings(this.composeSettings());
+      if (this.renderer) for (const slot of [this.a, this.b]) if (slot.model) this.applyMaterials(slot);
+      if (this.imported?.camera?.position && this.a.model && !this.userMoved) this.startCamera();
+      return { ok: true, ignored: this.imported?.ignored ?? [] };
+    } catch (error) {
+      this.imported = null;
+      try {
+        this.replaceSettings(this.composeSettings());
+        for (const slot of [this.a, this.b]) if (slot.model) this.applyMaterials(slot);
+      } catch {}
+      this.showViewNote('Couldn’t apply this model’s saved scene; showing the default look.');
+      return { ok: false, error: String(error?.message ?? error) };
+    }
+  }
+
+  showViewNote(text) {
+    if (!this.viewNote) return;
+    this.viewNote.hidden = false;
+    this.viewNote.replaceChildren(h('span', { text }), h('button', { type: 'button', class: 'vw-note-x', 'aria-label': 'Dismiss', title: 'Dismiss', onclick: () => (this.viewNote.hidden = true) }, icon('close', 14)));
+  }
+
+  /**
+   * A file's own settings (source.scene: a URL answering { options, reason }), fetched beside the
+   * model. Applied to its pane only. Anything that goes wrong leaves the pane's normal look and says so
+   * on the pane; a model that simply has no settings says nothing.
+   */
+  async loadPaneScene(slot, source) {
+    const controller = (slot.sceneController = new AbortController());
+    let timedOut = false;
+    const timer = setTimeout(() => ((timedOut = true), controller.abort()), 8000);
+    const fail = (why) => {
+      if (slot.source !== source || this.closed) return;
+      slot.showNote(`Couldn’t load this model’s Sketchfab settings; showing the default look.${why ? ` ${String(why).trim().replace(/([^.!?])$/, '$1.')}` : ''}`);
+      this.layoutStatus();
+    };
+    let data;
+    try {
+      const res = await fetch(source.scene, { signal: controller.signal, headers: { accept: 'application/json' } });
+      data = await res.json();
+    } catch {
+      if (controller.signal.aborted && !timedOut) return; // the pane moved on
+      return fail(timedOut ? 'The app took too long to answer.' : null);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (slot.source !== source || this.closed) return;
+    if (!data || typeof data !== 'object') return fail(null);
+    if (data.options == null) {
+      const reason = typeof data.reason === 'string' ? data.reason : '';
+      // A model with no settings of its own is normal, not a failure.
+      if (data.none === true || !reason || /\b(has|have) no\b|\bno (saved |viewer |sketchfab )?settings\b|\bhas none\b|\bnone (were|was) (set|saved)\b/i.test(reason)) return;
+      return fail(reason);
+    }
+    let scene;
+    try {
+      scene = fromSketchfabOptions(data.options);
+    } catch {
+      return fail(null);
+    }
+    const result = this.applyPaneScene(slot, scene, { label: 'Sketchfab settings' });
+    if (!result.ok) fail(null);
+  }
+
+  /** Applies a scene@1 to one pane only (its look goes over the viewer's). Never throws. */
+  applyPaneScene(slot, scene, { label = 'Own settings' } = {}) {
+    try {
+      const read = readScene(scene);
+      slot.paneScene = { read, active: true, label };
+      this.refreshLooks();
+      if (slot.model) {
+        this.applyMaterials(slot);
+        if (slot === this.a && read.camera?.position && !this.userMoved) this.startCamera();
+      }
+      this.renderPanel();
+      return { ok: true, ignored: read.ignored };
+    } catch (error) {
+      slot.paneScene = null;
+      try {
+        this.refreshLooks();
+        if (slot.model) this.applyMaterials(slot);
+      } catch {}
+      return { ok: false, error: String(error?.message ?? error) };
+    }
+  }
+
+  /** Switches a pane between its own settings and the viewer's look. */
+  setPaneActive(slot, active) {
+    if (!slot.paneScene) return;
+    slot.paneScene.active = active;
+    try {
+      this.refreshLooks();
+      this.applyMaterials(slot);
+    } catch {
+      slot.showNote('Couldn’t switch this pane’s look.');
+    }
+    this.renderPanel();
+  }
+
+  /** The material changes a pane shows: the model's imported scene's, then the pane's own. */
+  applyMaterials(slot) {
+    try {
+      const own = slot.paneScene?.active ? slot.paneScene.read.materials : [];
+      slot.tweakMaterials([...(this.imported?.materials ?? []), ...own]);
+    } catch {
+      slot.tweakMaterials([]);
+      this.showViewNote('Couldn’t apply this model’s saved scene; showing the default look.');
+    }
+    this.dirty = true;
+  }
+
+  /**
+   * Starts the camera where a scene put it, if that makes sense for this model (a scene for another
+   * size or place of the model would put the camera inside it or far away): otherwise the usual framing.
+   */
+  startCamera() {
+    const pane = this.a.paneScene?.active ? this.a.paneScene.read.camera : null;
+    const cam = pane?.position ? pane : this.imported?.camera;
+    if (!cam?.position) return false;
+    const box = this.union();
+    if (box.isEmpty()) return false;
+    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    const r = Math.max(sphere.radius, 1e-4);
+    const position = new THREE.Vector3(...cam.position);
+    const target = new THREE.Vector3(...cam.target);
+    const distance = position.distanceTo(target);
+    if (target.distanceTo(sphere.center) > r * 3 || distance < r * 0.05 || distance > r * 60) return false;
+    this.fitClipping(Math.max(r, distance / 20));
+    this.moveTo({ position, target }, { instant: true });
+    this.home = { position, target, radius: r, zoom: 1 };
+    return true;
+  }
+
+  /** The label on a pane that shows its own settings, with the way back to the normal look. */
+  syncBadges() {
+    for (const slot of [this.a, this.b]) {
+      const pane = slot.paneScene;
+      slot.badge.hidden = !pane || !slot.source;
+      if (slot.badge.hidden) continue;
+      slot.badge.replaceChildren(
+        h('span', { class: 'vw-badge-text', text: pane.active ? pane.label : 'Default look' }),
+        h('button', {
+          type: 'button',
+          class: 'vw-badge-btn',
+          'aria-pressed': String(pane.active),
+          title: pane.active ? `Show this side with the viewer’s own look` : `Show this side with its ${pane.label}`,
+          text: pane.active ? 'Use default look' : `Use ${pane.label}`,
+          onclick: () => this.setPaneActive(slot, !pane.active),
+        }),
+      );
+    }
+    this.layoutStatus?.();
+  }
+
+  flash(text) {
+    if (this.measuring) return;
+    this.say(text);
+    clearTimeout(this.sayTimer);
+    this.sayTimer = setTimeout(() => !this.measuring && (this.hint.hidden = true), 2400);
+  }
+
   // ---- slots ------------------------------------------------------------------------------------------
 
   onSlotReady(slot) {
     if (this.closed) return;
     slot.applyMode(this.settings.mode);
+    this.applyMaterials(slot);
     slot.buildHelpers(this.settings, this.theme);
     const firstModel = !this.home;
     if (firstModel || slot === this.a) this.resetView({ instant: firstModel });
+    if (firstModel && slot === this.a) this.startCamera();
     else this.fitClipping(Math.max(this.radius ?? 0, this.framing(new THREE.Vector3(0, 0, 1))?.radius ?? 0));
     if (slot.mixer) {
       const name = this.clipName ?? slot.info.animations[0]?.name;
@@ -1550,6 +2314,7 @@ class Viewer {
 
   onSlotChanged() {
     if (this.closed) return;
+    this.refreshLooks();
     this.syncTop();
     this.syncToolbar();
     this.renderAnimationBar();
@@ -1598,21 +2363,53 @@ class Viewer {
 
   set(patch) {
     Object.assign(this.settings, patch);
-    saveSettings(this.settings);
+    const keys = Object.keys(patch);
+    if (keys.some((k) => LOOK.includes(k))) this.saveLook();
+    if (keys.some((k) => PREFS.includes(k))) savePrefs(this.settings);
     if ('mode' in patch) for (const slot of [this.a, this.b]) slot.applyMode(this.settings.mode);
     if (['grid', 'axes', 'bounds', 'dimensions'].some((k) => k in patch)) for (const slot of [this.a, this.b]) slot.buildHelpers(this.settings, this.theme);
-    if (['env', 'envRotation', 'exposure', 'toneMapping', 'background', 'bgColor', 'shadow', 'shadowOpacity'].some((k) => k in patch)) this.applyLook();
-    if ('fov' in patch) {
-      this.persp.fov = this.settings.fov;
-      this.persp.updateProjectionMatrix();
+    if (keys.some((k) => LOOK.includes(k))) this.refreshLooks();
+    if (keys.some((k) => EFFECT_KEYS.includes(k) || k === 'mode')) this.composerStale = true;
+    if ('autoRotate' in patch) {
+      this.controls.autoRotate = this.settings.autoRotate;
+      // Turning by itself only ever starts when asked; with reduced motion it goes slowly.
+      this.controls.autoRotateSpeed = reduceMotion() ? 0.4 : 1.2;
     }
-    if ('autoRotate' in patch) this.controls.autoRotate = this.settings.autoRotate;
     if ('layout' in patch) {
+      this.composerStale = true;
       this.resize();
       this.frame();
     }
     this.syncToolbar();
     this.dirty = true;
+  }
+
+  /** A whole look at once (a preset): settings for this model, like any change by hand. */
+  applyPreset(scene) {
+    const { settings } = readScene(scene);
+    this.set(settings);
+    this.renderPanel();
+  }
+
+  /** Makes the current look the starting look for every model, and this model's own look that. */
+  saveAsDefault() {
+    saveDefaultLook(this.settings);
+    this.base = loadBase();
+    this.saveLook({ now: true });
+    this.flash('Saved as your default look. Models you haven’t changed open with it.');
+    this.renderPanel();
+  }
+
+  /** Back to where this model starts: your default (and its imported scene, if it has one). */
+  resetLook({ builtIn = false } = {}) {
+    if (builtIn) {
+      this.set(Object.fromEntries(LOOK.map((k) => [k, copy(DEFAULTS[k])])));
+    } else {
+      this.modelLook = {};
+      saveModelLook(this.modelKey, {});
+      this.replaceSettings(this.composeSettings());
+    }
+    this.renderPanel();
   }
 
   // ---- DOM ------------------------------------------------------------------------------------------
@@ -2015,8 +2812,15 @@ class Viewer {
 
   lookPanel() {
     const s = this.settings;
-    const range = ({ label, min, max, step, value, format, onInput }) => {
+    const start = this.startLook(); // what each control resets to
+    const near = (a, b) => (typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 1e-6 : same(a, b));
+    const resetButton = (label, isDefault, onReset) =>
+      h('button', { type: 'button', class: 'vw-reset-field', 'aria-label': `Reset ${label}`, title: 'Reset', hidden: isDefault, onclick: onReset }, icon('reset', 14));
+    // A slider. get/put read and write the value (put saves it); base is where its reset goes.
+    const range = ({ label, min, max, step, get, put, base, format }) => {
+      const value = get();
       const out = h('output', { class: 'vw-out num', text: format(value) });
+      const reset = resetButton(label, near(value, base), () => (put(base), this.renderPanel()));
       const input = h('input', {
         type: 'range',
         class: 'vw-range',
@@ -2026,68 +2830,145 @@ class Viewer {
         value: String(value),
         'aria-label': label,
         oninput: () => {
-          out.textContent = format(Number(input.value));
-          onInput(Number(input.value));
+          const v = Number(input.value);
+          out.textContent = format(v);
+          reset.hidden = near(v, base);
+          put(v);
         },
       });
-      return h('div', { class: 'vw-field' }, h('div', { class: 'vw-field-head' }, h('span', { text: label }), out), input);
+      return h('div', { class: 'vw-field' }, h('div', { class: 'vw-field-head' }, h('span', { text: label }), h('span', { class: 'vw-field-end' }, reset, out)), input);
     };
-    const toggle = (label, key, hint) =>
+    const keyRange = (key, label, min, max, step, format) => range({ label, min, max, step, get: () => s[key], put: (v) => this.set({ [key]: v }), base: start[key], format });
+    const switchEl = ({ label, hint, get, put, rerender = false }) =>
       h(
         'button',
         {
           type: 'button',
           role: 'switch',
           class: 'vw-switch',
-          'aria-checked': String(Boolean(s[key])),
+          'aria-checked': String(Boolean(get())),
           onclick: (event) => {
-            this.set({ [key]: !s[key] });
-            event.currentTarget.setAttribute('aria-checked', String(Boolean(s[key])));
-            if (key === 'shadow') this.renderPanel();
+            put(!get());
+            event.currentTarget.setAttribute('aria-checked', String(Boolean(get())));
+            if (rerender) this.renderPanel();
           },
         },
         h('span', { class: 'vw-switch-words' }, h('span', { text: label }), hint && h('span', { class: 'vw-muted', text: hint })),
         h('span', { class: 'vw-switch-track', 'aria-hidden': 'true' }, h('i')),
       );
-    const pick = (label, value, options, onChange) => h('div', { class: 'vw-field' }, h('span', { class: 'vw-field-label', text: label }), dropdown({ label, value, options, onChange, size: 'small', className: 'vw-dd vw-dd-wide' }));
+    const toggle = (label, key, hint, rerender = false) => switchEl({ label, hint, get: () => s[key], put: (v) => this.set({ [key]: v }), rerender });
+    const pick = (label, key, options, after) =>
+      h(
+        'div',
+        { class: 'vw-field' },
+        h('div', { class: 'vw-field-head' }, h('span', { class: 'vw-field-label', text: label }), h('span', { class: 'vw-field-end' }, resetButton(label, same(s[key], start[key]), () => (this.set({ [key]: start[key] }), this.renderPanel())))),
+        dropdown({ label, value: s[key], options, onChange: (v) => (this.set({ [key]: v }), after?.()), size: 'small', className: 'vw-dd vw-dd-wide' }),
+      );
+    const signed = (digits, unit = '') => (v) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(digits)}${unit}`;
+    const percent = (v) => `${Math.round(v * 100)}%`;
+    const times = (v) => `${v.toFixed(2)}×`;
+    const degrees = (v) => `${Math.round(v)}°`;
+
+    // Lights: on or off, colour, strength, and where they come from.
+    const LIGHT_NAMES = ['Key light', 'Fill light', 'Rim light'];
+    const putLight = (i, field, value) => this.set({ lights: s.lights.map((l, j) => (j === i ? { ...l, [field]: value } : l)) });
+    const lightBlock = (light, i) => {
+      const name = LIGHT_NAMES[i];
+      const base = start.lights[i];
+      const colour = h('input', { type: 'color', class: 'vw-color', value: light.color, 'aria-label': `${name} colour`, oninput: (event) => putLight(i, 'color', event.target.value) });
+      return h(
+        'div',
+        { class: `vw-light${light.enabled ? ' is-on' : ''}` },
+        switchEl({ label: name, hint: light.enabled ? null : 'Off', get: () => s.lights[i].enabled, put: (v) => putLight(i, 'enabled', v), rerender: true }),
+        light.enabled && [
+          h('label', { class: 'vw-field vw-field-row' }, h('span', { text: 'Colour' }), h('span', { class: 'vw-field-end' }, resetButton(`${name} colour`, same(light.color, base.color), () => (putLight(i, 'color', base.color), this.renderPanel())), colour)),
+          range({ label: 'Strength', min: 0, max: 10, step: 0.05, get: () => s.lights[i].intensity, put: (v) => putLight(i, 'intensity', v), base: base.intensity, format: (v) => v.toFixed(2) }),
+          range({ label: 'From the side', min: -180, max: 180, step: 1, get: () => s.lights[i].azimuth, put: (v) => putLight(i, 'azimuth', v), base: base.azimuth, format: (v) => `${Math.round(v)}° ${Math.abs(v) < 1 ? 'front' : Math.abs(v) > 179 ? 'back' : v > 0 ? 'right' : 'left'}` }),
+          range({ label: 'Height', min: -90, max: 90, step: 1, get: () => s.lights[i].elevation, put: (v) => putLight(i, 'elevation', v), base: base.elevation, format: (v) => `${Math.round(v)}°` }),
+        ],
+      );
+    };
+
+    const comparing = this.comparing();
+    const sideBySide = comparing && s.layout === 'side';
+    const panes = [this.a, this.b].filter((slot) => slot.source && slot.paneScene?.active);
+    const heavy = this.heavy;
+    const hasOwn = Object.keys(this.modelLook ?? {}).length > 0;
+    const builtInDiffers = LOOK.some((k) => !same(start[k], DEFAULTS[k]));
+    const whereFrom = hasOwn
+      ? 'This model has its own look; changes here are kept for it.'
+      : this.imported
+        ? 'This model starts from its own saved scene.'
+        : builtInDiffers
+          ? 'Your default look. Changes here are kept for this model.'
+          : 'The standard look. Changes here are kept for this model.';
     const colour = h('input', { type: 'color', class: 'vw-color', value: s.bgColor, 'aria-label': 'Background colour', oninput: (event) => this.set({ bgColor: event.target.value }) });
     const gridNote = this.a.gridCell ? `Squares of ${length(this.a.gridCell)}` : null;
+
     return [
       h(
         'section',
-        { class: 'vw-section' },
-        h('h3', { text: 'Lighting' }),
-        pick('Environment', s.env, Object.entries(ENVIRONMENTS).map(([value, e]) => ({ value, label: e.label, hint: e.hint })), (env) => this.set({ env })),
-        range({ label: 'Rotate the light', min: 0, max: 360, step: 1, value: s.envRotation, format: (v) => `${v}°`, onInput: (v) => this.set({ envRotation: v }) }),
-        range({ label: 'Exposure', min: -3, max: 3, step: 0.1, value: s.exposure, format: (v) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(1)} EV`, onInput: (v) => this.set({ exposure: v }) }),
-        pick('Tone mapping', s.toneMapping, Object.entries(TONE_MAPPINGS).map(([value, t]) => ({ value, label: t.label, hint: t.hint })), (toneMapping) => this.set({ toneMapping })),
+        { class: 'vw-section vw-presets' },
+        h('p', { class: 'vw-muted', text: whereFrom }),
+        panes.length > 0 && h('p', { class: 'vw-muted vw-pane-note', text: `${comparing ? (panes[0] === this.a ? 'The left side' : 'The right side') + (panes.length > 1 ? ' and the right side show' : ' shows') : 'This file shows'} its ${panes[0].paneScene.label}, over the look set here. Use the label on the view to switch.` }),
+        h(
+          'div',
+          { class: 'vw-preset-row' },
+          h('button', { type: 'button', class: 'btn', title: 'Studio light, soft shadows in the corners, a little sharpening and stronger colour', text: 'Sketchfab-like', onclick: () => this.applyPreset(SKETCHFAB_LIKE) }),
+          h('button', { type: 'button', class: 'btn', text: 'Save as my default', onclick: () => this.saveAsDefault() }),
+          h('button', { type: 'button', class: 'btn btn-text', text: 'Reset', title: this.imported ? 'Back to this model’s saved scene' : 'Back to your default look', disabled: !hasOwn, onclick: () => this.resetLook() }),
+        ),
       ),
       h(
         'section',
         { class: 'vw-section' },
-        h('h3', { text: 'Background and ground' }),
-        pick('Background', s.background, Object.entries(BACKGROUNDS).map(([value, label]) => ({ value, label, hint: value === 'transparent' ? 'For screenshots' : null })), (background) => {
-          this.set({ background });
-          this.renderPanel();
-        }),
-        s.background === 'color' && h('label', { class: 'vw-field vw-field-row' }, h('span', { text: 'Colour' }), colour),
-        toggle('Ground shadow', 'shadow'),
-        s.shadow && range({ label: 'Shadow strength', min: 0, max: 1, step: 0.05, value: s.shadowOpacity, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => this.set({ shadowOpacity: v }) }),
+        h('h3', { text: 'Lighting' }),
+        pick('Environment', 'env', Object.entries(ENVIRONMENTS).map(([value, e]) => ({ value, label: e.label, hint: e.hint, separator: value === 'hdri-studio' }))),
+        keyRange('envIntensity', 'Environment strength', 0, 4, 0.05, times),
+        keyRange('envRotation', 'Rotate the light', 0, 360, 1, degrees),
+        h('div', { class: 'vw-lights' }, s.lights.map(lightBlock)),
+      ),
+      h(
+        'section',
+        { class: 'vw-section' },
+        h('h3', { text: 'Effects' }),
+        toggle('Ambient occlusion', 'ao', sideBySide ? 'Not shown side by side; use Split' : 'Soft shadow in creases and corners', true),
+        s.ao && [keyRange('aoIntensity', 'Strength', 0, 1, 0.05, percent), keyRange('aoRadius', 'Reach', 0.02, 1, 0.01, (v) => `${Math.round(v * 100)}% of the model`)],
+        heavy && s.ao && h('p', { class: 'vw-muted', text: 'A heavy model: occlusion is worked out at half resolution to keep it smooth.' }),
+        toggle('Bloom', 'bloom', 'Bright parts glow', true),
+        s.bloom && [keyRange('bloomStrength', 'Strength', 0, 3, 0.05, times), keyRange('bloomRadius', 'Spread', 0, 1, 0.05, percent), keyRange('bloomThreshold', 'From brightness', 0, 4, 0.05, (v) => v.toFixed(2))],
+        keyRange('sharpen', 'Sharpen', 0, 1, 0.05, percent),
+        toggle('Vignette', 'vignette', 'Darker corners', true),
+        s.vignette && [keyRange('vignetteAmount', 'Amount', 0, 1, 0.05, percent), keyRange('vignetteHardness', 'Hardness', 0, 1, 0.05, percent)],
+        toggle('Smooth edges (SMAA)', 'smaa', 'With effects on; without, the graphics card smooths edges'),
+      ),
+      h(
+        'section',
+        { class: 'vw-section' },
+        h('h3', { text: 'Colour' }),
+        keyRange('exposure', 'Exposure', -3, 3, 0.1, signed(1, ' EV')),
+        pick('Tone mapping', 'toneMapping', Object.entries(TONE_MAPPINGS).map(([value, t]) => ({ value, label: t.label, hint: t.hint }))),
+        keyRange('saturation', 'Saturation', 0, 2, 0.05, times),
+        keyRange('contrast', 'Contrast', -1, 1, 0.05, signed(2)),
+        keyRange('brightness', 'Brightness', -0.5, 0.5, 0.01, signed(2)),
+        h('p', { class: 'vw-muted', text: 'Applied after tone mapping, as on Sketchfab.' }),
       ),
       h(
         'section',
         { class: 'vw-section' },
         h('h3', { text: 'Camera' }),
-        range({
-          label: 'Field of view',
-          min: 10,
-          max: 90,
-          step: 1,
-          value: s.fov,
-          format: (v) => `${v}°`,
-          onInput: (v) => this.set({ fov: v }),
-        }),
+        keyRange('fov', 'Field of view', 10, 90, 1, degrees),
         h('p', { class: 'vw-muted', text: 'Narrow looks like a long lens, wide exaggerates depth. Orthographic (O) removes perspective altogether.' }),
+      ),
+      h(
+        'section',
+        { class: 'vw-section' },
+        h('h3', { text: 'Background' }),
+        pick('Background', 'background', Object.entries(BACKGROUNDS).map(([value, label]) => ({ value, label, hint: value === 'transparent' ? 'For screenshots' : null })), () => this.renderPanel()),
+        s.background === 'color' && h('label', { class: 'vw-field vw-field-row' }, h('span', { text: 'Colour' }), h('span', { class: 'vw-field-end' }, resetButton('Background colour', same(s.bgColor, start.bgColor), () => (this.set({ bgColor: start.bgColor }), this.renderPanel())), colour)),
+        s.background === 'environment' && keyRange('envBlur', 'Blur', 0, 1, 0.01, percent),
+        toggle('Ground shadow', 'shadow', null, true),
+        s.shadow && keyRange('shadowOpacity', 'Shadow strength', 0, 1, 0.05, percent),
       ),
       h(
         'section',
@@ -2098,7 +2979,7 @@ class Viewer {
         toggle('Bounding box', 'bounds'),
         toggle('Dimensions', 'dimensions', 'Width, height and depth of the box'),
       ),
-      h('button', { type: 'button', class: 'btn btn-text vw-reset-look', text: 'Reset the look', onclick: () => (this.set({ ...Object.fromEntries(REMEMBERED.filter((k) => k !== 'layout').map((k) => [k, DEFAULTS[k]])) }), this.renderPanel()) }),
+      builtInDiffers && h('button', { type: 'button', class: 'btn btn-text vw-reset-look', text: 'Use the standard look', title: 'The viewer’s built-in look, for this model', onclick: () => this.resetLook({ builtIn: true }) }),
     ];
   }
 
@@ -2390,7 +3271,7 @@ class Viewer {
       { value: 'square', label: 'Square · 2048 × 2048', w: 2048, h: 2048 },
     ].filter((s) => s.w <= max && s.h <= max);
     let chosen = sizes[1] ?? sizes[0];
-    let transparent = this.settings.background === 'transparent';
+    let transparent = this.a.look?.background === 'transparent';
     const size = dropdown({ label: 'Size', value: chosen.value, options: sizes, size: 'small', className: 'vw-dd vw-dd-wide', onChange: (v) => (chosen = sizes.find((s) => s.value === v)) });
     const box = h('input', { type: 'checkbox', id: 'vw-shot-alpha', checked: transparent, onchange: (e) => (transparent = e.target.checked) });
     const save = h('button', {
@@ -2419,20 +3300,32 @@ class Viewer {
   async screenshot({ width, height, transparent }) {
     const r = this.renderer;
     const pixelRatio = r.getPixelRatio();
-    const keep = { clear: this.clear, backgrounds: [this.a.scene.background, this.b.scene.background] };
+    const keep = { clears: [this.a.clear, this.b.clear], backgrounds: [this.a.scene.background, this.b.scene.background] };
     if (transparent) {
-      this.clear = [0x000000, 0];
+      this.a.clear = this.b.clear = [new THREE.Color(0), 0];
       this.a.scene.background = this.b.scene.background = null;
     }
+    // The same drawing as on screen, effects included, at the screenshot's size.
     r.setPixelRatio(1);
     r.setSize(width, height, false);
-    this.render(width, height);
-    const blob = await new Promise((resolve) => r.domElement.toBlob(resolve, 'image/png'));
-    this.clear = keep.clear;
-    [this.a.scene.background, this.b.scene.background] = keep.backgrounds;
-    r.setPixelRatio(pixelRatio);
-    r.setSize(this.size.width, this.size.height, false);
-    this.render();
+    if (this.composerStale) this.syncComposer();
+    this.composer?.setPixelRatio(1);
+    this.composer?.setSize(width, height);
+    this.shotScale = Math.max(1, width / (this.size.width * pixelRatio));
+    let blob = null;
+    try {
+      this.render(width, height);
+      blob = await new Promise((resolve) => r.domElement.toBlob(resolve, 'image/png'));
+    } finally {
+      this.shotScale = 1;
+      [this.a.clear, this.b.clear] = keep.clears;
+      [this.a.scene.background, this.b.scene.background] = keep.backgrounds;
+      r.setPixelRatio(pixelRatio);
+      r.setSize(this.size.width, this.size.height, false);
+      this.composer?.setPixelRatio(pixelRatio);
+      this.composer?.setSize(this.size.width, this.size.height);
+      this.render();
+    }
     if (!blob) return;
     const url = URL.createObjectURL(blob);
     const name = `${(this.title || 'model').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'model'}-${new Date().toISOString().slice(0, 10)}.png`;
@@ -2545,6 +3438,7 @@ class Viewer {
     this.closePopover({ returnFocus: false, instant: true });
     if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
     cancelAnimationFrame(this.raf);
+    if (this.saveTimer) this.saveLook({ now: true });
     for (const fn of this.cleanups) fn();
     this.a?.dispose();
     this.b?.dispose();
@@ -2552,6 +3446,7 @@ class Viewer {
       for (const target of this.envCache.values()) target.dispose();
       this.envCache.clear();
       this.gradient?.dispose();
+      this.disposeComposer();
       for (const key of ['matcap', 'checker']) this.shared[key].dispose();
       for (const key of ['wireOnly', 'wireOver', 'highlight']) this.shared[key].dispose();
       this.shared.dot.map.dispose();

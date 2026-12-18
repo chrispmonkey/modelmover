@@ -6,6 +6,7 @@
    ink for what has landed. */
 
 :root {
+  --bar-h: 56px; /* the header stays at the top; sticky things below it sit under it */
   color-scheme: light;
   --bg: oklch(0.968 0.004 80);
   --surface: oklch(0.993 0.002 80);
@@ -65,7 +66,7 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: calc(var(--bar-h) + 16px); }
 body {
   margin: 0;
   background: var(--bg);
@@ -89,9 +90,16 @@ a { color: inherit; }
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  height: 56px;
+  height: var(--bar-h);
   padding: 0 24px;
   border-bottom: 1px solid var(--line);
+  /* Stays put while the page scrolls, so the tabs and account menus are always in reach. */
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: color-mix(in oklab, var(--bg) 88%, transparent);
+  -webkit-backdrop-filter: saturate(1.4) blur(12px);
+  backdrop-filter: saturate(1.4) blur(12px);
 }
 .brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 600; }
 .brand-mark { display: inline-grid; grid-template-columns: repeat(3, 6px); gap: 2px; }
@@ -250,7 +258,7 @@ a { color: inherit; }
 
 .toolbar {
   position: sticky;
-  top: 0;
+  top: var(--bar-h);
   z-index: 2;
   display: flex;
   flex-wrap: wrap;
@@ -375,7 +383,7 @@ a { color: inherit; }
 
 .slip {
   position: sticky;
-  top: 24px;
+  top: calc(var(--bar-h) + 24px);
   align-self: start;
   display: grid;
   gap: 24px;
@@ -799,7 +807,7 @@ button, .btn, .tab, .chip, .dd { white-space: nowrap; }
 .check { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 32px; align-items: start; }
 .check-body { display: grid; gap: 28px; min-width: 0; }
 .check-body h2, .practice h2 { margin: 0 0 10px; font-size: var(--t-body); font-weight: 600; }
-.check-side { position: sticky; top: 24px; display: grid; gap: 12px; padding: 20px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); }
+.check-side { position: sticky; top: calc(var(--bar-h) + 24px); display: grid; gap: 12px; padding: 20px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); }
 .tally-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .stat { display: grid; gap: 2px; padding: 14px 16px; border-radius: var(--r-control); background: var(--fill); min-width: 0; }
 .stat b { font-size: var(--t-title); font-weight: 600; line-height: 1.1; }
@@ -858,7 +866,7 @@ button, .btn, .tab, .chip, .dd { white-space: nowrap; }
 /* ---- help (web/help.js): a page at /help, and a panel over the app ------------------------------- */
 
 .help-page { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 48px; max-width: 1120px; margin: 0 auto; padding: 40px 24px 80px; }
-.help-side { position: sticky; top: 24px; align-self: start; display: grid; gap: 16px; max-height: calc(100vh - 48px); overflow-y: auto; }
+.help-side { position: sticky; top: calc(var(--bar-h) + 24px); align-self: start; display: grid; gap: 16px; max-height: calc(100vh - var(--bar-h) - 48px); overflow-y: auto; }
 .help-side h1 { margin: 0; font-size: var(--t-title); font-weight: 600; }
 .help-nav { display: grid; gap: 16px; }
 .help-nav .label-caps { margin: 0 0 4px; }
@@ -888,6 +896,17 @@ button, .btn, .tab, .chip, .dd { white-space: nowrap; }
 }
 .help-panel:not([open]) { display: none; }
 .help-panel::backdrop { background: oklch(0.2 0 0 / 0.3); }
+/* Slides in from the right on a soft ease-out, leaves a little faster than it came; the backdrop fades with it. */
+.help-panel { transform: translateX(100%); box-shadow: -24px 0 48px oklch(0.2 0 0 / 0); transition: transform 320ms cubic-bezier(0.32, 0.72, 0, 1), box-shadow 320ms ease-out; }
+.help-panel.is-open { transform: none; box-shadow: -24px 0 48px oklch(0.2 0 0 / 0.12); }
+.help-panel.is-closing { transition-duration: 220ms; transition-timing-function: cubic-bezier(0.4, 0, 1, 1); }
+.help-panel::backdrop { opacity: 0; transition: opacity 320ms ease-out; }
+.help-panel.is-open::backdrop { opacity: 1; }
+.help-panel.is-closing::backdrop { transition-duration: 220ms; }
+@media (prefers-reduced-motion: reduce) {
+  .help-panel { transform: none; opacity: 0; transition: opacity 150ms linear; }
+  .help-panel.is-open { opacity: 1; }
+}
 .help-panel-head { display: flex; align-items: center; gap: 16px; padding: 16px 20px 8px; }
 .help-panel-head h2 { margin: 0 auto 0 0; font-size: var(--t-title); font-weight: 600; }
 .help-panel > .input { width: auto; margin: 0 20px 8px; }

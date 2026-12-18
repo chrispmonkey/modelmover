@@ -69,12 +69,29 @@ export class Sketchfab {
     return response.json();
   }
 
+  /**
+   * A model's 3D settings from Sketchfab's editor (lighting, effects, camera, materials), or null when
+   * it has none. This is the endpoint Sketchfab's own viewer reads; it isn't part of the documented
+   * API and may change, so callers must treat any failure as "no settings".
+   */
+  async viewerOptions(uid, { signal, web = 'https://sketchfab.com' } = {}) {
+    const response = await fetchWithRetry(
+      'Sketchfab',
+      `${web}/i/models/${encodeURIComponent(uid)}/options`,
+      { headers: { authorization: `Token ${this.token}`, accept: 'application/json' } },
+      { parseError, signal, attempts: 2 },
+    );
+    const options = await response.json();
+    return options && typeof options === 'object' && !Array.isArray(options) ? options : null;
+  }
+
   async *paginate(path, { signal } = {}) {
     let url = path;
     while (url) {
       const page = await this.get(url, { signal });
       yield* page.results ?? [];
-      url = page.next;
+      // Only follow a next page on the API's own host: the token goes with every request.
+      url = page.next && new URL(page.next, this.base).origin === new URL(this.base).origin ? page.next : null;
     }
   }
 
