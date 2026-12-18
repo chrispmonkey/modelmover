@@ -604,3 +604,27 @@ dialog.confirm p { margin: 0 0 12px; color: var(--ink-2); }
 .card .status > * { flex: none; }
 .card .status > .why, .card .status > span:first-child:not(.tag) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .card .status .btn-text { min-height: 0; padding: 0; }
+
+/* ---- buttons stay on one line ------------------------------------------------------------------
+   A label never wraps inside a button; when space runs out the header trades labels for icons. */
+button, .btn, .tab, .chip, .dd { white-space: nowrap; }
+.btn, .tab { flex-shrink: 0; }
+.bar { flex-wrap: nowrap; min-width: 0; }
+.brand { min-width: 0; flex-shrink: 1; }
+.brand > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.accounts { flex-shrink: 0; }
+.tab, .bar-action { display: inline-flex; align-items: center; gap: 6px; }
+.tab svg, .bar-action svg { flex: none; }
+.tab svg { display: none; }
+.bar-action svg { display: none; }
+@media (max-width: 640px) {
+  .bar { padding: 0 16px; gap: 8px; }
+  .brand small { display: none; }
+  .tab svg, .bar-action svg { display: block; }
+  .tab-label, .bar-label {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .tab, .bar-action { justify-content: center; min-width: 44px; min-height: 44px; padding: 0 12px; }
+  .accounts { gap: 4px; }
+}
+@media (max-width: 380px) { .brand > span:last-child { display: none; } }

@@ -55,6 +55,9 @@ const svg = (markup) => {
   return template.content.firstChild;
 };
 const ICON_CHECK = '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3 7.4 5.7 10 11 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_MOVE = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 5h9m0 0L8.5 2.5M11 5 8.5 7.5M14 11H5m0 0 2.5-2.5M5 11l2.5 2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_LIBRARY = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="9" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="2" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="9" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/></svg>';
+const ICON_DISCONNECT = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6M10.5 11 13.5 8l-3-3M13.5 8H6.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ICON_SEARCH = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.75" stroke="currentColor" stroke-width="1.5"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
 
 function bytes(n) {
@@ -83,11 +86,13 @@ async function api(path, body) {
 
 /** Shows a pending state only if the wait passes 300ms, then holds it at least 500ms. */
 async function withPending(button, label, work) {
-  const original = button.textContent;
+  const original = [...button.childNodes]; // icons and labels, not only text
   button.disabled = true;
   let shownAt = 0;
   const timer = setTimeout(() => {
-    button.textContent = label;
+    const words = button.querySelector('.tab-label, .bar-label');
+    if (words) words.textContent = label;
+    else button.textContent = label;
     shownAt = performance.now();
   }, 300);
   try {
@@ -96,7 +101,8 @@ async function withPending(button, label, work) {
     clearTimeout(timer);
     if (shownAt) await new Promise((r) => setTimeout(r, Math.max(0, 500 - (performance.now() - shownAt))));
     if (button.isConnected) {
-      button.textContent = original;
+      button.replaceChildren(...original);
+      if (button.querySelector('.bar-label')) button.querySelector('.bar-label').textContent = button.getAttribute('aria-label');
       button.disabled = false;
     }
   }
@@ -165,22 +171,23 @@ function renderAccounts() {
   accountsEl.replaceChildren();
   const s = state.session;
   if (!s?.connected) return;
-  const tab = (view, label) =>
-    h('button', {
-      class: 'tab',
-      type: 'button',
-      'aria-pressed': String(state.view === view),
-      text: label,
-      onclick: () => switchView(view),
-    });
-  els.tabs = h('nav', { class: 'tabs', 'aria-label': 'View' }, tab('move', 'Move'), tab('library', 'Lepoly library'));
+  // Icon + label; below 640 px only the icon shows (the label stays for screen readers and tooltips).
+  const tab = (view, label, icon) =>
+    h(
+      'button',
+      { class: 'tab', type: 'button', 'aria-pressed': String(state.view === view), title: label, 'data-view': view, onclick: () => switchView(view) },
+      svg(icon),
+      h('span', { class: 'tab-label', text: label }),
+    );
+  els.tabs = h('nav', { class: 'tabs', 'aria-label': 'View' }, tab('move', 'Move', ICON_MOVE), tab('library', 'Lepoly library', ICON_LIBRARY));
   accountsEl.append(
     els.tabs,
     h('span', { class: 'route' }, h('b', { text: s.sketchfab.username }), ' on Sketchfab → ', h('b', { text: s.lepoly.space?.name ?? 'Lepoly' })),
     h('button', {
-      class: 'btn btn-text',
+      class: 'btn btn-text bar-action',
       type: 'button',
-      text: 'Disconnect',
+      title: 'Disconnect',
+      'aria-label': 'Disconnect',
       onclick: async (event) => {
         try {
           await withPending(event.currentTarget, 'Disconnecting…', () => api('/api/disconnect', {}));
@@ -189,14 +196,14 @@ function renderAccounts() {
           alertInline(error.message);
         }
       },
-    }),
+    }, svg(ICON_DISCONNECT), h('span', { class: 'bar-label', text: 'Disconnect' })),
   );
 }
 
 async function switchView(view) {
   if (state.view === view) return;
   state.view = view;
-  for (const button of els.tabs?.children ?? []) button.setAttribute('aria-pressed', String(button.textContent === (view === 'move' ? 'Move' : 'Lepoly library')));
+  for (const button of els.tabs?.children ?? []) button.setAttribute('aria-pressed', String(button.dataset.view === view));
   if (view === 'move') {
     state.models = null;
     return enterCatalog();
