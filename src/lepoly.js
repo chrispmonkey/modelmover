@@ -2,6 +2,7 @@ import { createReadStream } from 'node:fs';
 import { request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
 import { ApiError, fetchWithRetry, sleep } from './http.js';
+import { planFromDetails } from './plans.js';
 
 const BASE = 'https://api.lepoly.com/v1';
 
@@ -211,6 +212,58 @@ export class Lepoly {
       }
       if (Date.now() > deadline) throw new ApiError('Lepoly', 0, 'PROCESSING_TIMEOUT', 'Lepoly is still processing this file. It may finish on its own; check the asset in Lepoly.');
       await sleep(Math.max(2, Number(headers.get('retry-after')) || retryAfter) * 1000, signal);
+    }
+  }
+
+  /**
+   * The space's plan. The API has no route for it, but announcing a file is checked against the plan
+   * before any byte moves and does not count as a model: announce one larger than any plan takes and
+   * read the refusal. Resolves with planFromDetails(), or { tier: null } when nothing refused it.
+   */
+  async plan(libraryId) {
+    try {
+      const { data } = await this.call('POST', `/libraries/${libraryId}/uploads`, { body: { fileName: 'sketchfab-to-lepoly-plan-check.glb', sizeBytes: 3 * 1024 ** 3 } });
+      if (data?.id) await this.call('DELETE', `/uploads/${data.id}`).catch(() => {}); // a plan that takes 3 GiB: give the upload back
+      return { ...planFromDetails({}), tier: null, name: 'Custom', unlimited: true };
+    } catch (error) {
+      if (error.details?.tier || String(error.code).startsWith('PLAN_')) return planFromDetails({ ...error.details, code: error.code });
+      throw error;
+    }
+  }
+
+  /** Announces a file for a new version of an asset. */
+  async stageVersion(assetId, { fileName, sizeBytes, idempotencyKey }) {
+    const { data } = await this.call('POST', `/assets/${assetId}/uploads`, {
+      body: { fileName, sizeBytes },
+      headers: idempotencyKey ? { 'idempotency-key': idempotencyKey } : {},
+    });
+    return data;
+  }
+
+  /** Creates a version (a draft) from an upload. Returns { version, location, retryAfter }. */
+  async createVersion(assetId, { uploadId, note, idempotencyKey }) {
+    const { headers, data } = await this.call('POST', `/assets/${assetId}/versions`, {
+      body: { uploadId, ...(note ? { note } : {}), source: this.source },
+      headers: idempotencyKey ? { 'idempotency-key': idempotencyKey } : {},
+    });
+    const version = data.version ?? data;
+    return { version, location: headers.get('location') ?? `/v1/assets/${assetId}/versions/${version.id}`, retryAfter: Number(headers.get('retry-after')) || 5 };
+  }
+
+  async publishVersion(assetId, versionId) {
+    return (await this.call('POST', `/assets/${assetId}/versions/${versionId}/publish`)).data;
+  }
+
+  async makeCurrent(assetId, versionId) {
+    return (await this.call('POST', `/assets/${assetId}/versions/${versionId}/make-current`)).data;
+  }
+
+  /** Deletes an asset and all its versions. Already gone counts as done. */
+  async deleteAsset(assetId) {
+    try {
+      await this.call('DELETE', `/assets/${assetId}`);
+    } catch (error) {
+      if (error.status !== 404) throw error;
     }
   }
 

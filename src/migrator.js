@@ -8,7 +8,9 @@ import { pipeline } from 'node:stream/promises';
 import { ApiError, sleep } from './http.js';
 import { BLOCKING_CODES, LEPOLY_EXTENSIONS } from './lepoly.js';
 import { SKETCHFAB_FORMATS } from './sketchfab.js';
-import { buildDescription, fileNameFromUrl, safeName, shortHash, writeJsonAtomic } from './util.js';
+import { buildDescription, fileNameFromUrl, formatBytes, safeName, shortHash, writeJsonAtomic } from './util.js';
+import { optimizeGlb } from './optimize.js';
+import { explainLimit } from './plans.js';
 
 export const FORMATS = {
   glb: { label: 'GLB', detail: 'One file with its textures inside.' },
@@ -35,6 +37,7 @@ const blankItem = (model) => ({
   uid: model.uid,
   name: model.name,
   thumbnail: model.thumbnail,
+  task: 'move', // move · upgrade (send the full-quality file as a new version)
   stage: 'queued', // queued · downloading · uploading · processing · done · failed · skipped
   progress: 0, // 0..1 inside the current stage
   sizeBytes: null,
@@ -46,6 +49,8 @@ const blankItem = (model) => ({
   error: null,
   assetId: null,
   viewerUrl: null,
+  quality: null, // full · optimized
+  optimized: null, // { fromBytes, toBytes, trianglesBefore, trianglesAfter }
 });
 
 /**
@@ -77,16 +82,35 @@ export class Migrator extends EventEmitter {
     this.collectionsResult = null;
     this.startedAt = null;
     this.finishedAt = null;
+    this.manifestLoaded = false;
+    this.manifestWrite = Promise.resolve();
+    this.autoResumeTimer = null;
+  }
+
+  get busy() {
+    return ['running', 'pausing', 'organizing'].includes(this.status);
   }
 
   async loadManifest() {
+    // While models are in flight, memory is ahead of the disk: never trade it for an older copy.
+    if (this.manifestLoaded && (this.activeWorkers || this.watchers.size)) return this.manifest;
     try {
       this.manifest = JSON.parse(await readFile(this.manifestPath, 'utf8'));
       this.manifest.items ??= {};
     } catch {
       this.manifest = { version: 1, items: {} };
     }
+    this.manifestLoaded = true;
     return this.manifest;
+  }
+
+  /** Writes the manifest; writes queue one behind the other. Never rejects. */
+  saveManifest() {
+    this.manifestWrite = this.manifestWrite
+      .then(() => writeJsonAtomic(this.manifestPath, this.manifest))
+      .then(() => (this.manifestError = null))
+      .catch((error) => (this.manifestError = error.message));
+    return this.manifestWrite;
   }
 
   /** The manifest entry of a model already moved into this library, if any. */
@@ -141,10 +165,26 @@ export class Migrator extends EventEmitter {
       totalBytes,
       downloadedBytes,
       uploadedBytes,
+      task: this.options?.task ?? 'move',
+      heldBack: this.heldBack(),
+      manifestError: this.manifestError ?? null,
       startedAt: this.startedAt,
       finishedAt: this.finishedAt,
       collections: this.collectionsResult,
     };
+  }
+
+  /** Models in Lepoly as an optimized copy whose full-quality file waits on this computer. */
+  heldBack() {
+    let count = 0;
+    let bytes = 0;
+    for (const entry of Object.values(this.manifest.items)) {
+      if (entry.heldBack && !entry.upgradedAt) {
+        count++;
+        bytes += entry.heldBack.sizeBytes ?? 0;
+      }
+    }
+    return { count, bytes };
   }
 
   snapshot() {
@@ -160,12 +200,13 @@ export class Migrator extends EventEmitter {
 
   /**
    * Starts moving `models` (normalized Sketchfab models) into `libraryId`.
-   * options: { libraryId, format, keepFiles, includeTags, mapCollections }
+   * options: { libraryId, format, keepFiles, includeTags, mapCollections, quality: 'full' | 'optimized', plan }
    */
   async start(models, options) {
-    if (['running', 'pausing', 'organizing'].includes(this.status)) throw new Error('A move is already running.');
+    if (this.busy) throw new Error('A move is already running.');
     await this.loadManifest();
-    this.options = { format: 'glb', keepFiles: true, includeTags: true, mapCollections: true, ...options };
+    this.clearAutoResume();
+    this.options = { task: 'move', format: 'glb', keepFiles: true, includeTags: true, mapCollections: true, quality: 'full', plan: null, ...options };
     if (!this.options.libraryId) throw new Error('Choose a Lepoly library first.');
     this.items.clear();
     this.models.clear();
@@ -192,13 +233,21 @@ export class Migrator extends EventEmitter {
   resume() {
     if (!this.options) return;
     if (this.status === 'running') return;
+    this.clearAutoResume();
     this.blocked = null;
     this.setStatus('running');
     const workers = Math.max(1, this.concurrency) - this.activeWorkers;
     for (let i = 0; i < workers; i++) this.worker();
   }
 
+  clearAutoResume() {
+    clearTimeout(this.autoResumeTimer);
+    this.autoResumeTimer = null;
+  }
+
   pause() {
+    this.clearAutoResume();
+    if (this.status === 'blocked') return this.setStatus('paused');
     if (this.status !== 'running') return;
     this.setStatus(this.activeWorkers ? 'pausing' : 'paused');
   }
@@ -226,8 +275,9 @@ export class Migrator extends EventEmitter {
       while (this.status === 'running') {
         const item = this.nextQueued();
         if (!item) break;
+        const task = item.task;
         item.stage = 'downloading'; // claim it before any await
-        await this.moveOne(item);
+        await (task === 'upgrade' ? this.upgradeOne(item) : this.moveOne(item));
       }
     } finally {
       this.activeWorkers--;
@@ -273,25 +323,51 @@ export class Migrator extends EventEmitter {
       item.stage = 'downloading';
       item.progress = 0;
       this.touch(item);
+      const optimize = this.options.quality === 'optimized';
       const links = await this.sketchfab.downloadLinks(item.uid);
-      const archive = chooseArchive(links, this.options.format);
+      const archive = chooseArchive(links, optimize ? 'glb' : this.options.format);
       if (!archive) throw new ApiError('Sketchfab', 404, 'NO_ARCHIVE', 'Sketchfab has no downloadable file Lepoly accepts for this model.');
       item.format = archive.format;
       item.fileName = archive.fileName;
       if (archive.fellBack) item.note = `No ${FORMATS[this.options.format]?.label ?? this.options.format} on Sketchfab, sent ${FORMATS[archive.format].label} instead.`;
-      const dir = this.options.keepFiles ? this.modelDir(model) : join(tmpdir(), 'sketchfab-to-lepoly', item.uid);
+      const maxUpload = this.options.plan?.maxUploadBytes;
+      if (maxUpload && archive.size > maxUpload && !(optimize && archive.format === 'glb')) {
+        throw this.tooLarge(archive.size); // no point downloading what Lepoly will refuse
+      }
+      // An optimized model keeps its full-quality file here to send later, whatever keepFiles says.
+      const keep = this.options.keepFiles || optimize;
+      const dir = keep ? this.modelDir(model) : join(tmpdir(), 'sketchfab-to-lepoly', item.uid);
       const filePath = join(dir, archive.fileName);
-      const sizeBytes = await this.download(item, archive, filePath);
-      item.sizeBytes = sizeBytes;
-      if (this.options.keepFiles) await this.saveSidecars(model, dir);
+      const downloadedBytes = await this.download(item, archive, filePath);
+      item.sizeBytes = downloadedBytes;
+      if (keep) await this.saveSidecars(model, dir);
+
+      // 1b. Optimize: a smaller copy to send now; the original waits on disk.
+      let send = { path: filePath, fileName: archive.fileName, sizeBytes: downloadedBytes };
+      item.quality = 'full';
+      if (optimize && archive.format === 'glb') {
+        item.note = 'Optimizing…';
+        this.touch(item);
+        const fileName = archive.fileName.replace(/\.glb$/i, '') + '.optimized.glb';
+        const result = await optimizeGlb(filePath, join(dir, fileName));
+        send = { path: join(dir, fileName), fileName, sizeBytes: result.outputBytes };
+        item.quality = 'optimized';
+        item.optimized = { fromBytes: result.inputBytes, toBytes: result.outputBytes, trianglesBefore: result.trianglesBefore, trianglesAfter: result.trianglesAfter };
+        item.note = `Optimized: ${formatBytes(result.inputBytes)} → ${formatBytes(result.outputBytes)}. Full quality waits on this computer.`;
+        item.sizeBytes = send.sizeBytes;
+      } else if (optimize) {
+        item.note = `No GLB on Sketchfab to optimize; sent the ${FORMATS[archive.format].label} at full quality.`;
+      }
+      if (maxUpload && send.sizeBytes > maxUpload) throw this.tooLarge(send.sizeBytes);
+      const sizeBytes = send.sizeBytes;
 
       // 2. Upload to Lepoly.
       item.stage = 'uploading';
       item.progress = 0;
       this.touch(item);
-      const keyBase = `sf2lp-${item.uid}-${libraryId}-${archive.format}-${sizeBytes}`;
-      const upload = await this.lepoly.stage(libraryId, { fileName: archive.fileName, sizeBytes, idempotencyKey: `${keyBase}-stage` });
-      await this.lepoly.sendFile(upload, filePath, (n) => {
+      const keyBase = `sf2lp-${item.uid}-${libraryId}-${archive.format}${item.quality === 'optimized' ? '-opt' : ''}-${sizeBytes}`;
+      const upload = await this.lepoly.stage(libraryId, { fileName: send.fileName, sizeBytes, idempotencyKey: `${keyBase}-stage` });
+      await this.lepoly.sendFile(upload, send.path, (n) => {
         item.uploadedBytes = Math.max(0, item.uploadedBytes + n);
         item.progress = sizeBytes ? Math.min(1, item.uploadedBytes / sizeBytes) : 1;
         this.touch(item);
@@ -301,7 +377,10 @@ export class Migrator extends EventEmitter {
         uploadId: upload.id,
         name: model.name.slice(0, 200),
         description: buildDescription(model, { includeTags: this.options.includeTags }),
-        note: `Imported from Sketchfab (${model.uid}).`,
+        note:
+          item.quality === 'optimized'
+            ? `Imported from Sketchfab (${model.uid}), optimized: textures up to 2048 px, ${item.optimized.trianglesAfter.toLocaleString('en')} of ${item.optimized.trianglesBefore.toLocaleString('en')} triangles. The full-quality file can follow as a new version.`
+            : `Imported from Sketchfab (${model.uid}).`,
       };
       const created = await this.lepoly.createAsset(libraryId, { ...body, idempotencyKey: `${keyBase}-asset-${shortHash(JSON.stringify(body))}` });
       item.assetId = created.asset.id;
@@ -310,7 +389,8 @@ export class Migrator extends EventEmitter {
       item.stage = 'processing';
       item.progress = 0;
       this.touch(item);
-      const watcher = this.watchProcessing(item, created, { filePath, dir, archive, sizeBytes }).finally(() => this.watchers.delete(watcher));
+      const heldBack = item.quality === 'optimized' ? { file: filePath, fileName: archive.fileName, sizeBytes: downloadedBytes, format: archive.format } : null;
+      const watcher = this.watchProcessing(item, created, { filePath: send.path, dir, archive, sizeBytes, keep, heldBack }).finally(() => this.watchers.delete(watcher));
       this.watchers.add(watcher);
     } catch (error) {
       this.fail(item, error);
@@ -360,7 +440,14 @@ export class Migrator extends EventEmitter {
     }
   }
 
-  async watchProcessing(item, created, { filePath, dir, archive, sizeBytes }) {
+  tooLarge(sizeBytes) {
+    const plan = this.options.plan ?? {};
+    return new ApiError('Lepoly', 403, 'PLAN_UPLOAD_TOO_LARGE', `This file is ${formatBytes(sizeBytes)}; the ${plan.name ?? 'current'} plan takes files up to ${formatBytes(plan.maxUploadBytes)}.`, {
+      details: { tier: plan.tier, upgradeTo: plan.upgradeTo, limit: { name: 'maxUploadBytes', value: plan.maxUploadBytes } },
+    });
+  }
+
+  async watchProcessing(item, created, { filePath, dir, archive, sizeBytes, keep, heldBack }) {
     try {
       let ticks = 0;
       const version = await this.lepoly.waitForVersion(created.location, {
@@ -384,15 +471,19 @@ export class Migrator extends EventEmitter {
         assetId: created.asset.id,
         versionId: version.id,
         viewerUrl,
+        thumbnail: item.thumbnail ?? null,
         format: archive.format,
         fileName: archive.fileName,
         sizeBytes,
-        localFile: this.options.keepFiles ? filePath : null,
+        quality: item.quality ?? 'full',
+        optimized: item.optimized ?? null,
+        heldBack: heldBack ?? null,
+        localFile: keep ? filePath : null,
         migratedAt: new Date().toISOString(),
       };
-      await writeJsonAtomic(this.manifestPath, this.manifest);
+      await this.saveManifest();
       this.touch(item);
-      if (!this.options.keepFiles) await rm(dir, { recursive: true, force: true });
+      if (!keep) await rm(dir, { recursive: true, force: true }).catch(() => {});
     } catch (error) {
       this.fail(item, error);
     }
@@ -405,7 +496,19 @@ export class Migrator extends EventEmitter {
       // The plan or the key is the problem, not this model: put it back and stop the queue.
       Object.assign(item, { stage: 'queued', progress: 0, downloadedBytes: 0, uploadedBytes: 0 });
       this.touch(item);
-      this.blocked = { code: apiError.code, message: apiError.message, details: apiError.details ?? null, service: apiError.service };
+      const explained = explainLimit(apiError);
+      this.blocked = { code: apiError.code, message: apiError.message, details: apiError.details ?? null, service: apiError.service, explained, autoResumeAt: null };
+      if (explained?.waits && !this.autoResumeTimer) {
+        // The limit lifts by itself: try again later. A queued model's upload is already in Lepoly
+        // (same idempotency key), so a retry costs one request, not a second upload.
+        const delay = apiError.code === 'API_QUOTA_EXCEEDED' ? msUntilUtcMidnight() + 60_000 : 60 * 60 * 1000;
+        this.blocked.autoResumeAt = new Date(Date.now() + delay).toISOString();
+        this.autoResumeTimer = setTimeout(() => {
+          this.autoResumeTimer = null;
+          if (this.status === 'blocked') this.resume();
+        }, delay);
+        this.autoResumeTimer.unref?.();
+      }
       this.setStatus('blocked'); // workers stop taking models; the ones in flight finish
       return;
     }
@@ -416,9 +519,137 @@ export class Migrator extends EventEmitter {
         code: apiError?.code ?? 'ERROR',
         message: apiError?.message ?? error?.message ?? String(error),
         requestId: apiError?.requestId ?? null,
+        explained: apiError ? explainLimit(apiError) : null,
       },
     });
     this.touch(item);
+  }
+
+  // ---- full quality, later -----------------------------------------------------------------------
+
+  /** Sends the held-back full-quality files as a new version of their assets (all, or `uids`). */
+  async startUpgrade(uids, { plan = null } = {}) {
+    if (this.busy) throw new ApiError('app', 409, 'BUSY', 'Wait for the current move to finish, or pause it.');
+    this.manifestLoaded = false;
+    await this.loadManifest();
+    const wanted = uids?.length ? new Set(uids) : null;
+    const entries = Object.entries(this.manifest.items).filter(([uid, entry]) => entry.heldBack && !entry.upgradedAt && (!wanted || wanted.has(uid)));
+    if (!entries.length) throw new ApiError('app', 400, 'NOTHING_HELD_BACK', 'No full-quality files are waiting to be sent.');
+    this.clearAutoResume();
+    this.options = { task: 'upgrade', libraryId: entries[0][1].libraryId, keepFiles: true, mapCollections: false, plan };
+    this.items.clear();
+    this.models.clear();
+    this.blocked = null;
+    this.collectionsResult = null;
+    this.startedAt = new Date().toISOString();
+    this.finishedAt = null;
+    for (const [uid, entry] of entries) {
+      this.models.set(uid, { uid, name: entry.name, available: true, archives: { [entry.heldBack.format]: { size: entry.heldBack.sizeBytes } } });
+      const item = blankItem({ uid, name: entry.name, thumbnail: entry.thumbnail });
+      Object.assign(item, { task: 'upgrade', sizeBytes: entry.heldBack.sizeBytes, assetId: entry.assetId, viewerUrl: entry.viewerUrl, quality: 'optimized', format: entry.heldBack.format });
+      this.items.set(uid, item);
+    }
+    this.resume();
+    return this.snapshot();
+  }
+
+  async upgradeOne(item) {
+    const entry = this.manifest.items[item.uid];
+    const held = entry?.heldBack;
+    try {
+      if (!held) throw new ApiError('app', 404, 'NOTHING_HELD_BACK', 'This model has no full-quality file waiting.');
+      const size = await stat(held.file).then((s) => s.size, () => null);
+      if (size === null) throw new ApiError('app', 404, 'FILE_MISSING', `The full-quality file is no longer at ${held.file}.`);
+      const maxUpload = this.options.plan?.maxUploadBytes;
+      if (maxUpload && size > maxUpload) throw this.tooLarge(size);
+      // It is already on this computer: the download segment is complete.
+      Object.assign(item, { downloadedBytes: size, sizeBytes: size, stage: 'uploading', progress: 0, uploadedBytes: 0, note: null });
+      this.touch(item);
+      const keyBase = `sf2lp-${item.uid}-${entry.assetId}-full-${size}`;
+      const upload = await this.lepoly.stageVersion(entry.assetId, { fileName: held.fileName, sizeBytes: size, idempotencyKey: `${keyBase}-stage` });
+      await this.lepoly.sendFile(upload, held.file, (n) => {
+        item.uploadedBytes = Math.max(0, item.uploadedBytes + n);
+        item.progress = Math.min(1, item.uploadedBytes / size);
+        this.touch(item);
+      });
+      item.uploadedBytes = size;
+      let created;
+      try {
+        created = await this.lepoly.createVersion(entry.assetId, { uploadId: upload.id, note: 'Full quality, from Sketchfab.', idempotencyKey: `${keyBase}-version` });
+      } catch (error) {
+        if (error.code !== 'UPLOAD_ALREADY_USED' || !error.details?.versionId) throw error;
+        created = { version: { id: error.details.versionId }, location: `/v1/assets/${entry.assetId}/versions/${error.details.versionId}`, retryAfter: 5 };
+      }
+      Object.assign(item, { stage: 'processing', progress: 0 });
+      this.touch(item);
+      const watcher = this.watchUpgrade(item, entry, created).finally(() => this.watchers.delete(watcher));
+      this.watchers.add(watcher);
+    } catch (error) {
+      this.fail(item, error);
+    }
+  }
+
+  async watchUpgrade(item, entry, created) {
+    try {
+      let ticks = 0;
+      const version = await this.lepoly.waitForVersion(created.location, {
+        retryAfter: created.retryAfter,
+        onTick: (v) => {
+          item.progress = v.processing === 'ready' ? 0.95 : Math.min(0.9, 1 - 0.85 ** ++ticks);
+          this.touch(item);
+        },
+      });
+      // A new version arrives as a draft: publish it and show it.
+      await this.lepoly.publishVersion(entry.assetId, version.id);
+      await this.lepoly.makeCurrent(entry.assetId, version.id).catch((error) => {
+        if (error.code !== 'VERSION_IS_CURRENT') throw error;
+      });
+      Object.assign(entry, { quality: 'full', optimizedVersionId: entry.versionId, versionId: version.id, upgradedAt: new Date().toISOString(), sizeBytes: entry.heldBack.sizeBytes });
+      Object.assign(item, { stage: 'done', progress: 1, quality: 'full', note: 'Full quality is now the current version. The optimized one stays in its history.' });
+      await this.saveManifest();
+      this.touch(item);
+    } catch (error) {
+      this.fail(item, error);
+    }
+  }
+
+  // ---- removing ------------------------------------------------------------------------------
+
+  /**
+   * Deletes the Lepoly assets of moved models and forgets them, so they can be moved again.
+   * Local copies stay. Resolves with { removed: [uid], failed: [{ uid, code, message }] }.
+   */
+  /** Drops the manifest entries of an asset deleted elsewhere (the Lepoly tab), so the model can move again. */
+  async forgetAsset(assetId) {
+    await this.loadManifest();
+    const uids = Object.keys(this.manifest.items).filter((uid) => this.manifest.items[uid].assetId === assetId);
+    if (!uids.length) return [];
+    for (const uid of uids) delete this.manifest.items[uid];
+    await this.saveManifest();
+    return uids;
+  }
+
+  async removeFromLepoly(uids) {
+    if (this.busy) throw new ApiError('app', 409, 'BUSY', 'Pause the move before removing models.');
+    this.manifestLoaded = false;
+    await this.loadManifest();
+    const removed = [];
+    const failed = [];
+    for (const uid of uids) {
+      const entry = this.manifest.items[uid];
+      if (!entry) continue;
+      try {
+        await this.lepoly.deleteAsset(entry.assetId);
+        delete this.manifest.items[uid];
+        removed.push(uid);
+        if (this.items.delete(uid)) this.models.delete(uid);
+      } catch (error) {
+        failed.push({ uid, code: error.code ?? 'ERROR', message: error.message, explained: explainLimit(error) });
+      }
+    }
+    await this.saveManifest();
+    this.emit('run', this.summary());
+    return { removed, failed };
   }
 
   // ---- collections ----------------------------------------------------------------------------
@@ -445,4 +676,9 @@ export class Migrator extends EventEmitter {
     }
     this.collectionsResult = { made };
   }
+}
+
+function msUntilUtcMidnight() {
+  const now = new Date();
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now.getTime();
 }

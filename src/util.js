@@ -5,8 +5,9 @@ import { dirname, extname } from 'node:path';
 export function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1000)));
-  const value = bytes / 1000 ** i;
+  // Binary units, as Lepoly's plans count them (its "500 MB" is 500 × 1024² bytes).
+  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  const value = bytes / 1024 ** i;
   return `${value >= 100 || i === 0 ? Math.round(value) : value.toFixed(1)} ${units[i]}`;
 }
 
@@ -36,9 +37,11 @@ export function fileNameFromUrl(url, fallback) {
 }
 
 /** Writes JSON atomically, so a crash never leaves a half-written manifest. */
+let tmpCount = 0;
+
 export async function writeJsonAtomic(path, value) {
   await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
+  const tmp = `${path}.${process.pid}.${++tmpCount}.tmp`; // unique, so two writes in flight never share a file
   await writeFile(tmp, JSON.stringify(value, null, 2));
   await rename(tmp, path);
 }

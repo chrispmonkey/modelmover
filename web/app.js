@@ -12,8 +12,16 @@ const state = {
   collectionsCount: null,
   selected: new Set(),
   query: '',
-  filter: 'all',
-  options: { libraryId: null, format: 'glb', keepFiles: true, includeTags: true, mapCollections: true },
+  filter: 'all', // run mode: all · moving · waiting · landed · failed
+  have: 'all', // select mode: all · new · moved
+  size: 'any', // any · small · medium · large · over
+  sort: 'newest',
+  lastPicked: null,
+  shiftPick: false,
+  plan: null,
+  preflight: [],
+  view: 'move', // move · library
+  options: { libraryId: null, format: 'glb', keepFiles: true, includeTags: true, mapCollections: true, quality: 'full' },
   run: null,
   items: new Map(),
   creatingLibrary: false,
@@ -50,8 +58,9 @@ const ICON_SEARCH = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none"
 function bytes(n) {
   if (!Number.isFinite(n) || n <= 0) return '0 MB';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1000)));
-  const v = n / 1000 ** i;
+  // Binary units, as Lepoly's plans count them (its "500 MB" is 500 × 1024² bytes).
+  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  const v = n / 1024 ** i;
   return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
 }
 const plural = (n, one, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
@@ -64,6 +73,7 @@ async function api(path, body) {
   if (!res.ok) {
     const error = new Error(data?.error?.message ?? `Request failed (${res.status}).`);
     error.code = data?.error?.code;
+    error.explained = data?.error?.explained ?? null;
     throw error;
   }
   return data;
@@ -97,6 +107,55 @@ const mode = () => {
 };
 const formatSize = (model, format = state.options.format) => model.archives?.[format]?.size ?? model.archives?.glb?.size ?? 0;
 const lepolyHome = () => (state.session?.lepoly?.space?.slug ? `https://lepoly.com/app/${state.session.lepoly.space.slug}` : 'https://lepoly.com');
+const MB = 1024 ** 2;
+const SIZE_BUCKETS = {
+  any: { label: 'Any size', test: () => true },
+  small: { label: 'Under 10 MB', test: (n) => n < 10 * MB },
+  medium: { label: '10 – 50 MB', test: (n) => n >= 10 * MB && n <= 50 * MB },
+  large: { label: 'Over 50 MB', test: (n) => n > 50 * MB },
+  over: { label: 'Over the plan’s file limit', test: (n) => Boolean(state.plan?.maxUploadBytes) && n > state.plan.maxUploadBytes },
+};
+const SORTS = {
+  newest: ['Newest first', (a, b) => String(b.createdAt).localeCompare(String(a.createdAt))],
+  oldest: ['Oldest first', (a, b) => String(a.createdAt).localeCompare(String(b.createdAt))],
+  largest: ['Largest first', (a, b) => formatSize(b) - formatSize(a)],
+  smallest: ['Smallest first', (a, b) => formatSize(a) - formatSize(b)],
+  name: ['Name, A to Z', (a, b) => a.name.localeCompare(b.name)],
+};
+const timeOf = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+/** Explains a limit, with what to do and an upgrade link: the same block for every plan refusal. */
+function explainedEl(explained, fallback) {
+  if (!explained) return h('p', { text: fallback });
+  return h(
+    'div',
+    { class: 'explained' },
+    h('p', { class: 'title', text: explained.title }),
+    h('p', { text: `${explained.detail} ${explained.action}` }),
+    explained.upgrade ? h('a', { href: explained.upgrade.url, target: '_blank', rel: 'noreferrer', text: `Compare plans: ${explained.upgrade.name} and up` }) : null,
+  );
+}
+
+/** A modal confirmation for anything that can't be undone. Resolves true only on the named action. */
+function confirmDialog({ title, body, action }) {
+  return new Promise((resolve) => {
+    const cancel = h('button', { class: 'btn', type: 'button', text: 'Cancel', autofocus: true, onclick: () => dialog.close('cancel') });
+    const dialog = h(
+      'dialog',
+      { class: 'confirm', 'aria-labelledby': 'confirm-title' },
+      h('h2', { id: 'confirm-title', text: title }),
+      body,
+      h('div', { class: 'confirm-actions' }, cancel, h('button', { class: 'btn btn-danger', type: 'button', text: action, onclick: () => dialog.close('ok') })),
+    );
+    dialog.addEventListener('close', () => {
+      resolve(dialog.returnValue === 'ok');
+      dialog.remove();
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    cancel.focus();
+  });
+}
 
 // ---- accounts in the bar ------------------------------------------------------------------------
 
@@ -104,7 +163,17 @@ function renderAccounts() {
   accountsEl.replaceChildren();
   const s = state.session;
   if (!s?.connected) return;
+  const tab = (view, label) =>
+    h('button', {
+      class: 'tab',
+      type: 'button',
+      'aria-pressed': String(state.view === view),
+      text: label,
+      onclick: () => switchView(view),
+    });
+  els.tabs = h('nav', { class: 'tabs', 'aria-label': 'View' }, tab('move', 'Move'), tab('library', 'Lepoly library'));
   accountsEl.append(
+    els.tabs,
     h('span', { class: 'route' }, h('b', { text: s.sketchfab.username }), ' on Sketchfab → ', h('b', { text: s.lepoly.space?.name ?? 'Lepoly' })),
     h('button', {
       class: 'btn btn-text',
@@ -120,6 +189,25 @@ function renderAccounts() {
       },
     }),
   );
+}
+
+async function switchView(view) {
+  if (state.view === view) return;
+  state.view = view;
+  for (const button of els.tabs?.children ?? []) button.setAttribute('aria-pressed', String(button.textContent === (view === 'move' ? 'Move' : 'Lepoly library')));
+  if (view === 'move') {
+    state.models = null;
+    return enterCatalog();
+  }
+  events?.close();
+  app.replaceChildren(h('p', { class: 'sub', text: 'Opening your Lepoly library…' }));
+  try {
+    const { mountLibrary } = await import('/library.js');
+    app.replaceChildren();
+    mountLibrary(app, { session: state.session, pricingUrl: state.session.pricingUrl, plan: state.plan });
+  } catch (error) {
+    app.replaceChildren(h('p', { class: 'error-text', text: `The library view didn’t load: ${error.message}` }));
+  }
 }
 
 function alertInline(message) {
@@ -270,8 +358,14 @@ async function enterCatalog() {
   }, 300);
   connectEvents();
   try {
-    const [models, libraries, snapshot] = await Promise.all([api('/api/models'), api('/api/libraries'), api('/api/migration')]);
+    const [models, libraries, snapshot, plan] = await Promise.all([
+      api('/api/models'),
+      api('/api/libraries'),
+      api('/api/migration'),
+      api('/api/plan').catch(() => null),
+    ]);
     state.models = models;
+    state.plan = plan;
     state.libraries = libraries;
     state.options.libraryId ??= libraries[0]?.id ?? null;
     if (snapshot) applySnapshot(snapshot);
@@ -283,6 +377,7 @@ async function enterCatalog() {
   }
   buildCards();
   renderAll();
+  refreshPreflight();
   api('/api/collections')
     .then(({ count }) => {
       state.collectionsCount = count;
@@ -372,6 +467,25 @@ function renderHead() {
     if (migrated) parts.push(migrated === 1 ? '1 is already in Lepoly and starts unchecked.' : `${migrated} are already in Lepoly and start unchecked.`);
     if (missing) parts.push(missing === 1 ? '1 has no file Sketchfab will let you download.' : `${missing} have no file Sketchfab will let you download.`);
     els.sub.textContent = parts.join(' ');
+    const stop = state.preflight.find((note) => note.level === 'stop');
+    if (stop) {
+      els.notice.hidden = false;
+      els.notice.replaceChildren(
+        h(
+          'div',
+          { class: 'explained' },
+          h('p', { class: 'title', text: 'Your Lepoly space is read-only' }),
+          h('p', { text: stop.text }),
+          h(
+            'div',
+            { class: 'notice-actions' },
+            h('a', { class: 'btn', href: state.session.pricingUrl, target: '_blank', rel: 'noreferrer', text: 'Compare plans' }),
+            migrated ? h('button', { class: 'btn', type: 'button', text: `Show the ${plural(migrated, 'model')} in Lepoly`, onclick: () => ((state.have = 'moved'), setAll(false, true), renderToolbar(), applyFilter()) }) : null,
+            h('button', { class: 'btn btn-text', type: 'button', text: 'Check again', onclick: (event) => checkPlanAgain(event.currentTarget) }),
+          ),
+        ),
+      );
+    }
     return;
   }
 
@@ -381,7 +495,12 @@ function renderHead() {
   const libraryName = state.libraries?.find((l) => l.id === run.options?.libraryId)?.name ?? 'your library';
 
   if (m === 'done' && c.failed === 0) {
-    els.h1.textContent = landed === 1 ? '1 model is in Lepoly' : `${landed.toLocaleString()} models are in Lepoly`;
+    els.h1.textContent =
+      run.task === 'upgrade'
+        ? `Full quality is in for ${plural(landed, 'model')}`
+        : landed === 1
+          ? '1 model is in Lepoly'
+          : `${landed.toLocaleString()} models are in Lepoly`;
     const kept = [`names`, `descriptions`, run.options?.includeTags && 'tags', run.collections?.made?.length && 'collections'].filter(Boolean);
     els.sub.textContent = `In ${libraryName}, with their ${kept.slice(0, -1).join(', ')} and ${kept.at(-1)}.${run.options?.keepFiles ? ' A copy of every file is on this computer.' : ''}`;
   } else {
@@ -391,13 +510,20 @@ function renderHead() {
     else if (run.status === 'pausing') els.sub.textContent = 'Pausing once the models in flight land.';
     else if (run.status === 'paused') els.sub.textContent = 'Paused. Nothing is half-sent; Resume picks up with the next model.';
     else if (run.status === 'organizing') els.sub.textContent = 'Recreating your Sketchfab collections in Lepoly.';
-    else if (run.status === 'blocked') els.sub.textContent = 'Stopped before the next model. Everything that landed is safe in Lepoly.';
+    else if (run.status === 'blocked') els.sub.textContent = 'Stopped before the next model. Everything that landed is safe in Lepoly, and nothing that waits is lost.';
   }
 
   if (run.blocked) {
     els.notice.hidden = false;
+    const blocked = run.blocked;
     els.notice.replaceChildren(
-      h('div', {}, h('p', { text: `${run.blocked.service ?? 'Lepoly'} stopped new uploads: ${run.blocked.message}` }), h('p', { class: 'code mono', text: run.blocked.code })),
+      h(
+        'div',
+        {},
+        explainedEl(blocked.explained, `${blocked.service ?? 'Lepoly'} stopped new uploads: ${blocked.message}`),
+        blocked.autoResumeAt && run.status === 'blocked' ? h('p', { class: 'meta', text: `Trying again by itself at ${timeOf(blocked.autoResumeAt)}.` }) : null,
+        h('p', { class: 'code mono', text: blocked.code }),
+      ),
     );
   }
 
@@ -464,12 +590,30 @@ function renderToolbar(rebuild = false) {
     const searchWrap = h('div', { class: 'search' }, svg(ICON_SEARCH), search, h('kbd', { text: '/' }));
     if (key === 'select') {
       els.selCount = h('span', { class: 'count num' });
+      els.selectShown = h('button', { class: 'btn btn-text', type: 'button', onclick: () => setAll(true) });
+      els.haveChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Show' });
+      const sizeSelect = h(
+        'select',
+        { class: 'select select-small', 'aria-label': 'File size', onchange: (event) => ((state.size = event.target.value), renderToolbar(), applyFilter()) },
+        Object.entries(SIZE_BUCKETS).map(([id, bucket]) => h('option', { value: id, selected: state.size === id, text: bucket.label })),
+      );
+      els.overOption = sizeSelect.querySelector('option[value="over"]');
+      const sortSelect = h(
+        'select',
+        { class: 'select select-small', 'aria-label': 'Sort', onchange: (event) => ((state.sort = event.target.value), sortCards()) },
+        Object.entries(SORTS).map(([id, [label]]) => h('option', { value: id, selected: state.sort === id, text: label })),
+      );
       els.toolbar.replaceChildren(
-        searchWrap,
-        h('button', { class: 'btn btn-text', type: 'button', text: 'Select all', onclick: () => setAll(true) }),
-        h('button', { class: 'btn btn-text', type: 'button', text: 'Select none', onclick: () => setAll(false) }),
-        h('span', { class: 'spacer' }),
-        els.selCount,
+        h('div', { class: 'toolbar-row' }, searchWrap, els.haveChips, sizeSelect, sortSelect),
+        h(
+          'div',
+          { class: 'toolbar-row' },
+          els.selectShown,
+          h('button', { class: 'btn btn-text', type: 'button', text: 'Select none', onclick: () => setAll(false, true) }),
+          h('span', { class: 'hint', text: 'Shift-click selects a range.' }),
+          h('span', { class: 'spacer' }),
+          els.selCount,
+        ),
       );
     } else {
       els.chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Show' });
@@ -479,6 +623,29 @@ function renderToolbar(rebuild = false) {
   if (key === 'select') {
     const { count } = selectionStats();
     els.selCount.textContent = `${count.toLocaleString()} selected`;
+    const moved = (state.models ?? []).filter((model) => model.migrated).length;
+    const haves = [
+      ['all', 'All', state.models?.length ?? 0],
+      ['new', 'Not moved', (state.models?.length ?? 0) - moved],
+      ['moved', 'In Lepoly', moved],
+    ];
+    if (els.haveChips.children.length !== haves.length) {
+      els.haveChips.replaceChildren(
+        ...haves.map(([id, label]) => h('button', { class: 'chip', type: 'button', onclick: () => ((state.have = id), renderToolbar(), applyFilter()) }, label, h('span', { class: 'n' }))),
+      );
+    }
+    haves.forEach(([id, , n], i) => {
+      const chip = els.haveChips.children[i];
+      chip.setAttribute('aria-pressed', String(state.have === id));
+      chip.lastChild.textContent = n.toLocaleString();
+    });
+    els.overOption.hidden = !state.plan?.maxUploadBytes;
+    if (els.overOption.hidden) els.overOption.textContent = SIZE_BUCKETS.over.label;
+    else els.overOption.textContent = `Over ${bytes(state.plan.maxUploadBytes)} (plan limit)`;
+    const shown = visibleModels().filter((model) => model.available).length;
+    const filtered = state.query || state.have !== 'all' || state.size !== 'any';
+    els.selectShown.textContent = filtered ? `Select the ${shown.toLocaleString()} shown` : 'Select all';
+    els.selectShown.disabled = !shown;
     return;
   }
   const c = state.run.counts;
@@ -506,18 +673,53 @@ function renderToolbar(rebuild = false) {
   });
 }
 
-function setAll(on) {
-  for (const model of state.models ?? []) {
+function setAll(on, everything = false) {
+  if (everything && !on) state.selected.clear();
+  for (const model of everything ? [] : visibleModels()) {
     if (!model.available) continue;
-    if (state.query && !matches(model)) continue; // "Select all" acts on what's visible
-    on ? state.selected.add(model.uid) : state.selected.delete(model.uid);
+    on ? state.selected.add(model.uid) : state.selected.delete(model.uid); // acts on what's shown
   }
+  afterSelection();
+}
+
+function afterSelection() {
   for (const uid of cards.keys()) updateCard(uid);
   renderToolbar();
   renderSlip();
+  refreshPreflight();
 }
 
 const matches = (model) => !state.query || model.name.toLowerCase().includes(state.query.trim().toLowerCase());
+const matchesSelect = (model) =>
+  matches(model) &&
+  (state.have === 'all' || (state.have === 'moved') === Boolean(model.migrated)) &&
+  SIZE_BUCKETS[state.size].test(formatSize(model));
+const visibleModels = () => (state.models ?? []).filter(matchesSelect);
+
+function sortCards() {
+  const order = [...(state.models ?? [])].sort(SORTS[state.sort][1]);
+  for (const model of order) {
+    const card = cards.get(model.uid);
+    if (card) els.grid.append(card.el); // moves it: same nodes, new order
+  }
+}
+
+let preflightTimer = 0;
+/** Asks the server what the plan says about this selection; debounced while people click around. */
+function refreshPreflight() {
+  clearTimeout(preflightTimer);
+  preflightTimer = setTimeout(async () => {
+    if (mode() !== 'select' || !state.models) return;
+    try {
+      const { plan, notes } = await api('/api/preflight', { uids: [...state.selected], format: state.options.format, quality: state.options.quality });
+      state.plan = plan ?? state.plan;
+      state.preflight = notes;
+      renderHead();
+      renderSlip();
+      renderToolbar();
+    } catch {}
+  }, 250);
+}
 
 function applyFilter() {
   const m = mode();
@@ -526,7 +728,7 @@ function applyFilter() {
     const card = cards.get(model.uid);
     if (!card) continue;
     const item = state.items.get(model.uid);
-    let show = matches(model);
+    let show = m === 'select' ? matchesSelect(model) : matches(model);
     if (m !== 'select') {
       if (!item) show = false;
       else if (state.filter === 'moving') show &&= ['downloading', 'uploading', 'processing'].includes(item.stage);
@@ -538,7 +740,7 @@ function applyFilter() {
     if (show) visible++;
   }
   els.empty.hidden = visible > 0 || !state.models?.length;
-  els.empty.textContent = state.query ? `No model’s name contains “${state.query}”.` : 'Nothing here right now.';
+  els.empty.textContent = state.query ? `No model’s name contains “${state.query}”.` : m === 'select' ? 'No model matches these filters.' : 'Nothing here right now.';
 }
 
 // ---- cards -------------------------------------------------------------------------------------
@@ -556,10 +758,23 @@ function buildCards() {
       class: 'visually-hidden',
       'aria-label': `Move ${model.name}`,
       onchange: (event) => {
-        event.target.checked ? state.selected.add(model.uid) : state.selected.delete(model.uid);
-        updateCard(model.uid);
-        renderToolbar();
-        renderSlip();
+        const on = event.target.checked;
+        const previous = state.lastPicked;
+        if (state.shiftPick && previous && previous !== model.uid) {
+          // Shift-click: everything shown between the last pick and this one follows this one.
+          const shown = [...els.grid.children].map((el) => el.dataset.uid).filter((uid) => uid && !cards.get(uid).el.hidden);
+          const [a, b] = [shown.indexOf(previous), shown.indexOf(model.uid)].sort((x, y) => x - y);
+          if (a >= 0) {
+            for (const uid of shown.slice(a, b + 1)) {
+              if (!cards.get(uid).model.available) continue;
+              on ? state.selected.add(uid) : state.selected.delete(uid);
+            }
+          }
+        }
+        on ? state.selected.add(model.uid) : state.selected.delete(model.uid);
+        state.lastPicked = model.uid;
+        state.shiftPick = false;
+        afterSelection();
       },
     });
     const img = model.thumbnail ? h('img', { src: model.thumbnail, alt: '', loading: 'lazy', decoding: 'async', width: 480, height: 270 }) : null;
@@ -568,11 +783,13 @@ function buildCards() {
     const meta = h('span', { class: 'meta' });
     const relay = relayEl();
     const status = h('span', { class: 'status' });
-    const el = h('label', { class: 'card' }, input, h('span', { class: 'thumb' }, img, pick), h('span', { class: 'body' }, name, meta, relay, status));
+    const el = h('label', { class: 'card', 'data-uid': model.uid }, input, h('span', { class: 'thumb' }, img, pick), h('span', { class: 'body' }, name, meta, relay, status));
+    el.addEventListener('click', (event) => (state.shiftPick = event.shiftKey), true); // seen before the checkbox changes
     cards.set(model.uid, { el, input, meta, relay, status, model });
     els.grid.append(el);
     updateCard(model.uid);
   }
+  sortCards();
 }
 
 const STAGE_WORD = { download: 'Stopped downloading', upload: 'Stopped uploading', process: 'Lepoly couldn’t process it' };
@@ -598,7 +815,13 @@ function updateCard(uid) {
   const metaParts = [bytes(size)];
   if (model.faceCount) metaParts.push(`${compact(model.faceCount)} faces`);
   meta.replaceChildren(metaParts.join(' · '));
-  if (selecting && model.migrated) meta.prepend(h('span', { class: 'tag', text: 'In Lepoly' }), ' · ');
+  if (selecting && model.migrated) {
+    const quality = model.migrated.quality === 'optimized' && !model.migrated.upgradedAt ? 'In Lepoly, optimized' : 'In Lepoly';
+    meta.prepend(h('span', { class: 'tag', text: quality }), ' · ');
+  }
+  if (selecting && state.plan?.maxUploadBytes && size > state.plan.maxUploadBytes && !model.migrated) {
+    meta.append(' · ', h('span', { class: 'tag tag-warn', title: `The ${state.plan.name} plan takes files up to ${bytes(state.plan.maxUploadBytes)}.`, text: 'Over plan limit' }));
+  }
   if (!model.available) meta.replaceChildren(h('span', { text: 'No download on Sketchfab' }));
 
   relay.hidden = selecting;
@@ -627,6 +850,10 @@ function updateCard(uid) {
       break;
     case 'done':
     case 'skipped':
+      if (item.optimized) {
+        const saved = Math.round((1 - item.optimized.toBytes / item.optimized.fromBytes) * 100);
+        formatTag?.replaceChildren(`Optimized −${saved}%`);
+      }
       status.replaceChildren(
         item.viewerUrl
           ? h('a', { href: item.viewerUrl, target: '_blank', rel: 'noreferrer', text: item.stage === 'skipped' ? 'Already in Lepoly' : 'Open in Lepoly' })
@@ -635,7 +862,8 @@ function updateCard(uid) {
       );
       break;
     case 'failed': {
-      const why = `${STAGE_WORD[item.error?.stage] ?? 'Stopped'}: ${item.error?.message ?? 'unknown error'}`;
+      const explained = item.error?.explained;
+      const why = explained ? `${explained.title}. ${explained.detail}` : `${STAGE_WORD[item.error?.stage] ?? 'Stopped'}: ${item.error?.message ?? 'unknown error'}`;
       status.title = [why, item.error?.code, item.error?.requestId && `request ${item.error.requestId}`].filter(Boolean).join(' · ');
       status.replaceChildren(
         h('span', { class: 'why', text: why }),
@@ -663,7 +891,10 @@ function renderSlip(force = false) {
   if (!state.models) return;
   const m = mode();
   const run = state.run;
-  const key = m === 'select' ? `select:${state.creatingLibrary}:${state.collectionsCount}:${state.libraries?.length}` : `${m}:${run.status}:${run.counts.failed > 0}:${Boolean(run.collections)}`;
+  const key =
+    m === 'select'
+      ? `select:${state.creatingLibrary}:${state.collectionsCount}:${state.libraries?.length}:${state.plan?.tier}:${state.plan?.overPlan}:${state.session.optimizer}`
+      : `${m}:${run.status}:${run.counts.failed > 0}:${Boolean(run.collections)}:${run.task}:${run.heldBack?.count ?? 0}`;
   if (force || key !== els.slipKey) {
     els.slipKey = key;
     if (m === 'select') buildSelectSlip();
@@ -758,6 +989,32 @@ function buildSelectSlip() {
     });
   });
 
+  const optimizer = state.session.optimizer;
+  const qualityOptions = [
+    option({
+      type: 'radio',
+      name: 'quality',
+      value: 'full',
+      checked: state.options.quality === 'full',
+      title: 'Full quality',
+      detail: 'Every file exactly as Sketchfab has it.',
+      onchange: () => setQuality('full'),
+    }),
+    option({
+      type: 'radio',
+      name: 'quality',
+      value: 'optimized',
+      checked: state.options.quality === 'optimized',
+      title: 'Optimized now, full quality later',
+      badge: 'Fits more',
+      detail: optimizer
+        ? 'A lighter GLB: textures up to 2048 px, meshes simplified within 0.05% of their shape, seams kept. The full-quality files stay on this computer; send them as a new version whenever your plan has room.'
+        : 'Needs the optional optimizer. In the app folder, run npm install, then restart.',
+      onchange: () => setQuality('optimized'),
+    }),
+  ];
+  if (!optimizer) qualityOptions[1].querySelector('input').disabled = true;
+
   const collectionsDetail =
     state.collectionsCount === null ? 'Counting your collections…' : `${plural(state.collectionsCount, 'collection')} on Sketchfab, recreated in the library.`;
   const also = [
@@ -786,6 +1043,10 @@ function buildSelectSlip() {
       : null,
   ];
 
+  els.planStrip = h('div', { class: 'plan-strip' });
+  els.notes = h('div', { class: 'notes', 'aria-live': 'polite' });
+  els.manage = h('div', { class: 'manage' });
+
   els.summaryCount = h('span', { class: 'num' });
   els.summarySize = h('b', { class: 'num' });
   els.go = h('button', { class: 'btn btn-primary btn-wide', type: 'button', onclick: startRun });
@@ -803,24 +1064,162 @@ function buildSelectSlip() {
   });
 
   els.slip.classList.toggle('is-open', state.slipOpen);
+  els.formatSection = h('section', { class: 'collapsible', role: 'radiogroup', 'aria-label': 'Format' }, h('p', { class: 'label-caps', text: 'Format' }), h('div', { class: 'options' }, formatOptions));
   els.slip.replaceChildren(
+    els.planStrip,
     h('section', { class: 'collapsible' }, h('p', { class: 'label-caps', text: 'Destination' }), librarySelect, newLibrary),
-    h('section', { class: 'collapsible', role: 'radiogroup', 'aria-label': 'Format' }, h('p', { class: 'label-caps', text: 'Format' }), h('div', { class: 'options' }, formatOptions)),
+    h('section', { class: 'collapsible', role: 'radiogroup', 'aria-label': 'Quality' }, h('p', { class: 'label-caps', text: 'Quality' }), h('div', { class: 'options' }, qualityOptions)),
+    els.formatSection,
     h('section', { class: 'collapsible' }, h('p', { class: 'label-caps', text: 'Also' }), h('div', { class: 'options' }, also)),
-    h('div', {}, h('div', { class: 'summary' }, els.summaryCount, els.summarySize), h('div', { style: { 'margin-top': '12px' } }, els.go), els.reason, els.moreToggle),
+    h('div', {}, els.notes, h('div', { class: 'summary' }, els.summaryCount, els.summarySize), h('div', { style: { 'margin-top': '12px' } }, els.go), els.reason, els.moreToggle),
+    els.manage,
   );
 }
 
+function setQuality(quality) {
+  state.options.quality = quality;
+  if (quality === 'optimized') state.options.format = 'glb';
+  for (const uid of cards.keys()) updateCard(uid);
+  renderSlip(true);
+  refreshPreflight();
+}
+
+function renderPlanStrip() {
+  const plan = state.plan;
+  if (!plan) {
+    els.planStrip.replaceChildren();
+    return;
+  }
+  const limits = [
+    plan.storageBytes && `${bytes(plan.storageBytes)} storage`,
+    plan.maxUploadBytes && `${bytes(plan.maxUploadBytes)} per file`,
+    plan.modelsPerDay && `${plan.modelsPerDay} models a day`,
+  ].filter(Boolean);
+  els.planStrip.replaceChildren(
+    h('p', {}, h('b', { text: `Lepoly ${plan.name} plan` }), limits.length ? ` · ${limits.join(' · ')}` : ''),
+    h('a', { href: state.session.pricingUrl, target: '_blank', rel: 'noreferrer', text: 'Compare plans' }),
+  );
+}
+
+async function checkPlanAgain(button) {
+  try {
+    state.plan = await withPending(button, 'Checking…', () => api('/api/plan?refresh=1'));
+    renderSlip(true);
+    refreshPreflight();
+    if (state.run?.status === 'blocked' && !state.plan?.overPlan) await api('/api/migration/resume', {});
+  } catch (error) {
+    alertInline(error.message);
+  }
+}
+
+function renderManage() {
+  const pickedMoved = (state.models ?? []).filter((model) => state.selected.has(model.uid) && model.migrated);
+  const waiting = (state.models ?? []).filter((model) => model.migrated?.heldBack && !model.migrated.upgradedAt);
+  const parts = [];
+  if (waiting.length) {
+    const size = waiting.reduce((sum, model) => sum + (model.migrated.heldBack.sizeBytes ?? 0), 0);
+    parts.push(
+      h(
+        'div',
+        { class: 'manage-row' },
+        h('p', {}, h('b', { text: `Full quality waits for ${plural(waiting.length, 'model')}` }), ` · ${bytes(size)} on this computer. It goes up as a new version of each asset; the optimized one stays in its history.`),
+        h('button', { class: 'btn', type: 'button', text: 'Send full quality', onclick: (event) => sendFullQuality(event.currentTarget) }),
+      ),
+    );
+  }
+  if (pickedMoved.length) {
+    parts.push(
+      h(
+        'div',
+        { class: 'manage-row' },
+        h('p', { text: `${plural(pickedMoved.length, 'selected model is', 'selected models are')} already in Lepoly.` }),
+        h('button', { class: 'btn btn-danger-text', type: 'button', text: `Remove ${plural(pickedMoved.length, 'model')} from Lepoly`, onclick: (event) => removeFromLepoly(pickedMoved, event.currentTarget) }),
+      ),
+    );
+  }
+  els.manage.replaceChildren(...parts);
+  els.manage.hidden = !parts.length;
+}
+
+async function sendFullQuality(button) {
+  try {
+    const snapshot = await withPending(button, 'Starting…', () => api('/api/migration/upgrade', {}));
+    state.filter = 'all';
+    applySnapshot(snapshot);
+    for (const uid of cards.keys()) updateCard(uid);
+    renderAll();
+    window.scrollTo({ top: 0 });
+  } catch (error) {
+    alertInline(error.message);
+  }
+}
+
+async function removeFromLepoly(models, button) {
+  const names = models.slice(0, 5).map((model) => model.name);
+  const ok = await confirmDialog({
+    title: `Remove ${plural(models.length, 'model')} from Lepoly?`,
+    body: h(
+      'div',
+      {},
+      h('p', { text: 'Their Lepoly assets are deleted, with every version, and leave their collections. This can’t be undone. Sketchfab and the copies on this computer are not touched, so you can move them again.' }),
+      h('ul', { class: 'confirm-list' }, names.map((name) => h('li', { text: name })), models.length > 5 ? h('li', { text: `and ${models.length - 5} more` }) : null),
+    ),
+    action: `Remove ${plural(models.length, 'model')}`,
+  });
+  if (!ok) return;
+  try {
+    const { removed, failed } = await withPending(button, 'Removing…', () => api('/api/migration/remove', { uids: models.map((model) => model.uid), confirm: true }));
+    state.models = await api('/api/models');
+    for (const uid of removed) state.selected.delete(uid);
+    buildCards();
+    renderAll();
+    state.plan = await api('/api/plan?refresh=1').catch(() => state.plan);
+    renderSlip(true);
+    refreshPreflight();
+    if (failed.length) alertInline(`${plural(failed.length, 'model')} couldn’t be removed: ${failed[0].message}`);
+  } catch (error) {
+    alertInline(error.message);
+  }
+}
+
 function updateSelectSlip() {
-  const { count, size } = selectionStats();
+  const { count: picked } = selectionStats();
+  const toMove = (state.models ?? []).filter((model) => state.selected.has(model.uid) && !model.migrated);
+  const count = toMove.length;
+  const size = toMove.reduce((sum, model) => sum + formatSize(model), 0);
+  renderPlanStrip();
+  renderManage();
+  els.formatSection.classList.toggle('is-disabled', state.options.quality === 'optimized');
+  for (const input of els.formatSection.querySelectorAll('input')) input.disabled = state.options.quality === 'optimized';
+  const stop = state.preflight.find((note) => note.level === 'stop');
+  els.notes.replaceChildren(
+    ...state.preflight.filter((note) => note.level !== 'stop').map((note) =>
+      h(
+        'div',
+        { class: `note note-${note.level}` },
+        h('p', { text: note.text }),
+        note.level === 'stop' ? h('button', { class: 'btn btn-text', type: 'button', text: 'Check again', onclick: (event) => checkPlanAgain(event.currentTarget) }) : null,
+      ),
+    ),
+  );
   for (const [format, el] of Object.entries(els.formatSizes ?? {})) {
     const total = (state.models ?? []).filter((m) => state.selected.has(m.uid)).reduce((sum, m) => sum + formatSize(m, format), 0);
     el.textContent = count ? bytes(total) : '';
   }
-  els.summaryCount.textContent = `${plural(count, 'model')} selected`;
-  els.summarySize.textContent = bytes(size);
+  els.summaryCount.textContent = `${plural(count, 'model')} to move`;
+  els.summarySize.textContent = state.options.quality === 'optimized' ? `${bytes(size)} before optimizing` : bytes(size);
   els.go.textContent = count ? `Move ${plural(count, 'model')} to Lepoly` : 'Move to Lepoly';
-  const reason = !state.models?.length ? 'There’s nothing to move.' : !count ? 'Select at least one model.' : !state.options.libraryId ? 'Choose or create a Lepoly library.' : '';
+  const reason = !state.models?.length
+    ? 'There’s nothing to move.'
+    : !count
+      ? picked
+        ? 'The selected models are already in Lepoly.'
+        : 'Select at least one model.'
+      : !state.options.libraryId
+        ? 'Choose or create a Lepoly library.'
+        : stop
+          ? 'Lepoly won’t accept new models until the space has room.'
+          : '';
   els.go.disabled = Boolean(reason) || state.pending;
   els.reason.hidden = !reason;
   els.reason.textContent = reason;
@@ -830,14 +1229,15 @@ async function startRun(event) {
   const uids = [...state.selected];
   state.pending = true;
   try {
-    const snapshot = await withPending(event.currentTarget, 'Starting…', () => api('/api/migration', { uids, ...state.options }));
+    const uidsToMove = uids.filter((uid) => !state.models.find((model) => model.uid === uid)?.migrated);
+    const snapshot = await withPending(event.currentTarget, 'Starting…', () => api('/api/migration', { ...state.options, uids: uidsToMove }));
     state.filter = 'all';
     applySnapshot(snapshot);
     for (const uid of cards.keys()) updateCard(uid);
     renderAll();
     window.scrollTo({ top: 0 });
   } catch (error) {
-    alertInline(error.message);
+    alertInline(error.explained ? `${error.explained.title}. ${error.explained.detail}` : error.message);
   } finally {
     state.pending = false;
     if (mode() === 'select') renderSlip();
@@ -859,6 +1259,21 @@ function buildRunSlip() {
   const actions = [];
   if (run.status === 'running') actions.push(control('Pause', '/api/migration/pause'));
   if (run.status === 'paused' || run.status === 'blocked') actions.push(control('Resume', '/api/migration/resume', true));
+  if (run.status === 'blocked') {
+    if (run.blocked?.explained?.upgrade) actions.push(h('a', { class: 'btn', href: run.blocked.explained.upgrade.url, target: '_blank', rel: 'noreferrer', text: `Compare plans` }));
+    actions.push(control('Pause', '/api/migration/pause'));
+  }
+  if ((run.status === 'done' || run.status === 'paused') && run.heldBack?.count) {
+    actions.push(
+      h('button', {
+        class: 'btn',
+        type: 'button',
+        text: `Send full quality for ${plural(run.heldBack.count, 'model')}`,
+        title: `${bytes(run.heldBack.bytes)} waiting on this computer`,
+        onclick: (event) => sendFullQuality(event.currentTarget),
+      }),
+    );
+  }
   if (run.status === 'done') {
     actions.push(h('a', { class: 'btn btn-primary btn-wide', href: lepolyHome(), target: '_blank', rel: 'noreferrer', text: 'Open Lepoly' }));
   }
@@ -920,7 +1335,7 @@ function updateRunSlip() {
     running: inFlight ? `Moving ${plural(inFlight, 'model')}` : 'Moving',
     pausing: 'Pausing',
     paused: 'Paused',
-    blocked: 'Stopped by Lepoly',
+    blocked: run.blocked?.autoResumeAt ? `Waiting for Lepoly until ${timeOf(run.blocked.autoResumeAt)}` : 'Stopped by Lepoly',
     organizing: 'Sorting into collections',
     done: c.failed ? 'Finished, with failures' : 'Finished',
   }[run.status];
@@ -966,7 +1381,7 @@ function connectEvents() {
 }
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === '/' && document.activeElement?.tagName !== 'INPUT' && els.search?.isConnected) {
+  if (event.key === '/' && state.view !== 'library' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) && els.search?.isConnected) {
     event.preventDefault();
     els.search.focus();
   }

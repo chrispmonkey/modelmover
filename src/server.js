@@ -1,22 +1,58 @@
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { pipeline } from 'node:stream/promises';
 import { extname, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Sketchfab } from './sketchfab.js';
 import { Lepoly } from './lepoly.js';
 import { Migrator, FORMATS } from './migrator.js';
 import { ApiError } from './http.js';
+import { explainLimit, preflight, PRICING_URL } from './plans.js';
+import { optimizerAvailable } from './optimize.js';
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 const WRITE_SCOPES = ['asset.create'];
 
+// Every route of the Lepoly API (v1), so the app can do anything the API can. The browser reaches them
+// through /api/lepoly/… on this machine; the key never leaves this process. Anything else is refused.
+const ID = '[A-Za-z0-9_-]{1,128}';
+const LEPOLY_ROUTES = [
+  ['GET', '/key'],
+  ['GET', '/libraries'], ['POST', '/libraries'],
+  ['GET', '/libraries/:id'], ['DELETE', '/libraries/:id'],
+  ['GET', '/libraries/:id/assets'],
+  ['GET', '/libraries/:id/collections'], ['POST', '/libraries/:id/collections'],
+  ['GET', '/libraries/:id/collections/:id'], ['PATCH', '/libraries/:id/collections/:id'], ['DELETE', '/libraries/:id/collections/:id'],
+  ['GET', '/libraries/:id/collections/:id/assets'], ['POST', '/libraries/:id/collections/:id/assets'],
+  ['PUT', '/libraries/:id/collections/:id/assets/:id'], ['DELETE', '/libraries/:id/collections/:id/assets/:id'],
+  ['GET', '/collections/:id'], ['PATCH', '/collections/:id'], ['DELETE', '/collections/:id'],
+  ['GET', '/collections/:id/assets'], ['POST', '/collections/:id/assets'],
+  ['PUT', '/collections/:id/assets/:id'], ['DELETE', '/collections/:id/assets/:id'],
+  ['GET', '/assets/:id'], ['PATCH', '/assets/:id'], ['DELETE', '/assets/:id'],
+  ['GET', '/assets/:id/versions'],
+  ['GET', '/assets/:id/versions/:id'], ['DELETE', '/assets/:id/versions/:id'],
+  ['POST', '/assets/:id/versions/:id/publish'], ['POST', '/assets/:id/versions/:id/make-current'],
+  ['GET', '/assets/:id/versions/:id/download'],
+  ['POST', '/assets/:id/versions/:id/exports'], ['GET', '/assets/:id/versions/:id/exports/:id'],
+  ['DELETE', '/uploads/:id'],
+  ['GET', '/search'],
+  // Files go through /api/files (the bytes need this process to reach storage); creating from an upload
+  // stays here for completeness.
+  ['POST', '/libraries/:id/assets'], ['POST', '/assets/:id/versions'],
+].map(([method, path]) => ({ method, pattern: new RegExp(`^${path.replace(/:id/g, ID)}$`) }));
+
+export const allowedLepolyRoute = (method, path) => LEPOLY_ROUTES.some((route) => route.method === method && route.pattern.test(path));
+
 /**
  * The local app: serves the interface and a small JSON API on 127.0.0.1.
  * Keys live in this process's memory only; they are sent to Sketchfab and Lepoly and nowhere else.
  */
-export function createApp({ outDir, concurrency, env = process.env } = {}) {
-  const session = { sketchfab: null, lepoly: null, me: null, key: null, models: null, collectionsCount: null };
+// `bases` points the clients at other API roots; only the tests use it.
+export function createApp({ outDir, concurrency, env = process.env, bases = {} } = {}) {
+  const session = { sketchfab: null, lepoly: null, me: null, key: null, models: null, collectionsCount: null, plan: null };
   let migrator = null;
   const listeners = new Set();
 
@@ -28,13 +64,24 @@ export function createApp({ outDir, concurrency, env = process.env } = {}) {
   function bindMigrator() {
     migrator = new Migrator({ sketchfab: session.sketchfab, lepoly: session.lepoly, outDir, concurrency });
     migrator.on('items', (items) => broadcast('items', items));
-    migrator.on('run', (run) => broadcast('run', run));
+    migrator.on('run', (run) => {
+      if (run.status === 'blocked') session.plan = null; // the plan may have changed under us: look again next time
+      broadcast('run', run);
+    });
+  }
+
+  async function plan(libraryId, refresh) {
+    if (session.plan && !refresh) return session.plan;
+    const target = libraryId ?? (await session.lepoly.libraries())[0]?.id;
+    if (!target) return null; // no library yet: nothing to announce into
+    session.plan = await session.lepoly.plan(target);
+    return session.plan;
   }
 
   async function connect({ sketchfabToken, lepolyKey }) {
     const errors = {};
-    const sketchfab = sketchfabToken ? new Sketchfab(sketchfabToken) : null;
-    const lepoly = lepolyKey ? new Lepoly(lepolyKey) : null;
+    const sketchfab = sketchfabToken ? new Sketchfab(sketchfabToken, bases.sketchfab ? { base: bases.sketchfab } : undefined) : null;
+    const lepoly = lepolyKey ? new Lepoly(lepolyKey, bases.lepoly ? { base: bases.lepoly } : undefined) : null;
     const [me, key] = await Promise.all([
       sketchfab ? sketchfab.me().catch((error) => ((errors.sketchfab = message(error, 'sketchfab')), null)) : ((errors.sketchfab = 'Paste your Sketchfab API token.'), null),
       lepoly ? lepoly.keyInfo().catch((error) => ((errors.lepoly = message(error, 'lepoly')), null)) : ((errors.lepoly = 'Paste your Lepoly API key.'), null),
@@ -43,7 +90,7 @@ export function createApp({ outDir, concurrency, env = process.env } = {}) {
       errors.lepoly = 'This Lepoly key can only read. Create a key with the edit or manage preset.';
     }
     if (Object.keys(errors).length) return { ok: false, errors };
-    Object.assign(session, { sketchfab, lepoly, me, key, models: null, collectionsCount: null });
+    Object.assign(session, { sketchfab, lepoly, me, key, models: null, collectionsCount: null, plan: null });
     bindMigrator();
     await migrator.loadManifest();
     return { ok: true, session: publicSession() };
@@ -58,9 +105,11 @@ export function createApp({ outDir, concurrency, env = process.env } = {}) {
     return {
       connected: Boolean(session.sketchfab && session.lepoly),
       sketchfab: session.me,
-      lepoly: session.key ? { name: session.key.name, space: session.key.space, preset: session.key.preset, expiresAt: session.key.expiresAt } : null,
+      lepoly: session.key ? { name: session.key.name, space: session.key.space, preset: session.key.preset, scopes: session.key.scopes, expiresAt: session.key.expiresAt } : null,
       outDir: migrator?.outDir ?? null,
       formats: FORMATS,
+      optimizer: optimizerAvailable(),
+      pricingUrl: PRICING_URL,
     };
   }
 
@@ -93,8 +142,34 @@ export function createApp({ outDir, concurrency, env = process.env } = {}) {
     if (!allowedHosts.has(req.headers.host)) return false; // DNS rebinding
     const origin = req.headers.origin;
     if (origin && !allowedHosts.has(origin.replace(/^https?:\/\//, ''))) return false;
-    if (req.method !== 'GET' && !String(req.headers['content-type']).startsWith('application/json')) return false; // forces a CORS preflight we never answer
-    return true;
+    if (req.method === 'GET') return true;
+    // JSON, or a file with our own header: both force a CORS preflight that we never answer.
+    if (String(req.headers['content-type']).startsWith('application/json')) return true;
+    return req.headers['x-sketchfab-to-lepoly'] === '1';
+  }
+
+  /** Streams a file from the browser to Lepoly: a new asset in a library, or a new version of an asset. */
+  async function uploadFile(req, url) {
+    requireSession();
+    const fileName = String(url.searchParams.get('fileName') ?? '').replace(/[\\/]/g, '').slice(0, 200);
+    const libraryId = url.searchParams.get('libraryId');
+    const assetId = url.searchParams.get('assetId');
+    if (!fileName || (!libraryId === !assetId)) throw new ApiError('app', 400, 'BAD_UPLOAD', 'Give a file name, and a library or an asset.');
+    const dir = await mkdtemp(join(tmpdir(), 'sf2lp-upload-'));
+    const filePath = join(dir, fileName);
+    try {
+      await pipeline(req, createWriteStream(filePath));
+      const { size } = await stat(filePath);
+      const lepoly = session.lepoly;
+      const upload = assetId ? await lepoly.stageVersion(assetId, { fileName, sizeBytes: size }) : await lepoly.stage(libraryId, { fileName, sizeBytes: size });
+      await lepoly.sendFile(upload, filePath);
+      const note = url.searchParams.get('note') || undefined;
+      if (assetId) return { kind: 'version', ...(await lepoly.createVersion(assetId, { uploadId: upload.id, note })) };
+      const name = url.searchParams.get('name') || fileName.replace(/\.[^.]+$/, '');
+      return { kind: 'asset', ...(await lepoly.createAsset(libraryId, { uploadId: upload.id, name: name.slice(0, 200), note })) };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 
   const routes = {
@@ -130,6 +205,27 @@ export function createApp({ outDir, concurrency, env = process.env } = {}) {
       if (!name) throw new ApiError('app', 400, 'NAME_REQUIRED', 'Give the library a name.');
       return session.lepoly.createLibrary(name.slice(0, 100), 'Models moved from Sketchfab.');
     },
+    'GET /api/plan': async (_body, url) => {
+      requireSession();
+      return plan(url.searchParams.get('libraryId') || undefined, url.searchParams.has('refresh'));
+    },
+    'POST /api/explain': async (body) => explainLimit(body),
+    'POST /api/preflight': async (body) => {
+      requireSession();
+      const current = await plan(undefined, false).catch(() => null);
+      const wanted = new Set(body.uids ?? []);
+      const optimized = body.quality === 'optimized';
+      const format = optimized ? 'glb' : (body.format ?? 'glb');
+      const files = (await models())
+        .filter((model) => wanted.has(model.uid) && model.available && !migrator.manifest.items[model.uid])
+        .map((model) => ({ sizeBytes: model.archives?.[format]?.size ?? model.archives?.glb?.size ?? 0 }));
+      let notes = preflight(current, files);
+      if (optimized) {
+        // Sizes after optimizing are only known model by model, so don't warn from the full-quality sizes.
+        notes = notes.filter((note) => note.code !== 'PLAN_UPLOAD_TOO_LARGE' && note.code !== 'PLAN_STORAGE_QUOTA_EXCEEDED');
+      }
+      return { plan: current, notes };
+    },
     'GET /api/migration': async () => (migrator ? migrator.snapshot() : null),
     'POST /api/migration': async (body) => {
       requireSession();
@@ -144,7 +240,21 @@ export function createApp({ outDir, concurrency, env = process.env } = {}) {
         keepFiles: body.keepFiles !== false,
         includeTags: body.includeTags !== false,
         mapCollections: body.mapCollections !== false,
+        quality: body.quality === 'optimized' ? 'optimized' : 'full',
+        plan: session.plan,
       });
+    },
+    'POST /api/migration/upgrade': async (body) => {
+      requireSession();
+      return migrator.startUpgrade(body.uids, { plan: session.plan });
+    },
+    'POST /api/migration/remove': async (body) => {
+      requireSession();
+      if (body.confirm !== true) throw new ApiError('app', 400, 'CONFIRM', 'Removing deletes the assets from Lepoly; confirm it.');
+      if (!Array.isArray(body.uids) || !body.uids.length) throw new ApiError('app', 400, 'NOTHING_SELECTED', 'Select the models to remove.');
+      const result = await migrator.removeFromLepoly(body.uids);
+      session.plan = null; // storage was freed
+      return result;
     },
     'POST /api/migration/pause': async () => (migrator?.pause(), migrator?.summary()),
     'POST /api/migration/resume': async () => (migrator?.resume(), migrator?.summary()),
@@ -186,6 +296,40 @@ export function createApp({ outDir, concurrency, env = process.env } = {}) {
       return;
     }
 
+    if (url.pathname.startsWith('/api/lepoly/')) {
+      try {
+        requireSession();
+        const path = url.pathname.slice('/api/lepoly'.length);
+        if (!allowedLepolyRoute(req.method, path)) return json(res, 404, { error: { code: 'NOT_FOUND', message: `Lepoly has no ${req.method} ${path}.` } });
+        const body = ['POST', 'PATCH', 'PUT'].includes(req.method) ? await readBody(req) : undefined;
+        const query = Object.fromEntries(url.searchParams);
+        const answer = await session.lepoly.call(req.method, path, { query, body: body && Object.keys(body).length ? body : undefined });
+        if (req.method === 'DELETE' || req.method === 'PATCH' || req.method === 'POST') session.plan = null;
+        // A model deleted here is no longer "in Lepoly" for the Move tab, which can then move it again.
+        const deleted = req.method === 'DELETE' && path.match(/^\/assets\/([^/]+)$/);
+        if (deleted) await migrator.forgetAsset(decodeURIComponent(deleted[1]));
+        res.writeHead(answer.status === 204 ? 200 : answer.status, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          ...(answer.headers.get('location') ? { 'x-lepoly-location': answer.headers.get('location') } : {}),
+          ...(answer.headers.get('retry-after') ? { 'x-lepoly-retry-after': answer.headers.get('retry-after') } : {}),
+        });
+        return res.end(JSON.stringify(answer.data ?? null));
+      } catch (error) {
+        const status = error instanceof ApiError ? (error.status >= 400 && error.status < 600 ? error.status : 502) : 500;
+        return json(res, status, { error: error instanceof ApiError ? { ...error.toJSON(), explained: explainLimit(error) } : { code: 'ERROR', message: error.message } });
+      }
+    }
+
+    if (url.pathname === '/api/files' && req.method === 'POST') {
+      try {
+        return json(res, 202, await uploadFile(req, url));
+      } catch (error) {
+        const status = error instanceof ApiError ? (error.status >= 400 && error.status < 600 ? error.status : 502) : 500;
+        return json(res, status, { error: error instanceof ApiError ? { ...error.toJSON(), explained: explainLimit(error) } : { code: 'ERROR', message: error.message } });
+      }
+    }
+
     if (url.pathname.startsWith('/api/')) {
       const route = routes[`${req.method} ${url.pathname}`];
       if (!route) return json(res, 404, { error: { code: 'NOT_FOUND', message: 'No such route.' } });
@@ -199,7 +343,7 @@ export function createApp({ outDir, concurrency, env = process.env } = {}) {
         return json(res, 200, await route(body, url));
       } catch (error) {
         const status = error instanceof ApiError ? (error.status >= 400 && error.status < 600 ? error.status : 502) : 500;
-        return json(res, status, { error: error instanceof ApiError ? error.toJSON() : { code: 'ERROR', message: error.message } });
+        return json(res, status, { error: error instanceof ApiError ? { ...error.toJSON(), explained: explainLimit(error) } : { code: 'ERROR', message: error.message } });
       }
     }
 
@@ -211,7 +355,7 @@ export function createApp({ outDir, concurrency, env = process.env } = {}) {
       res.writeHead(200, {
         'content-type': TYPES[extname(file)],
         'cache-control': 'no-store',
-        'content-security-policy': "default-src 'self'; img-src 'self' https://media.sketchfab.com data:; style-src 'self'; script-src 'self'; connect-src 'self'",
+        'content-security-policy': "default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'; connect-src 'self'",
         'referrer-policy': 'no-referrer',
       });
       res.end(content);

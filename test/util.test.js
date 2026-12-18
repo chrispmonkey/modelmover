@@ -6,8 +6,9 @@ import { normalizeModel } from '../src/sketchfab.js';
 
 test('formatBytes', () => {
   assert.equal(formatBytes(0), '0 B');
-  assert.equal(formatBytes(525228), '525 KB');
-  assert.equal(formatBytes(1_470_000_000), '1.5 GB');
+  assert.equal(formatBytes(525228), '513 KB');
+  assert.equal(formatBytes(524288000), '500 MB', 'the Free plan’s storage, as Lepoly writes it');
+  assert.equal(formatBytes(1_470_000_000), '1.4 GB');
 });
 
 test('safeName keeps names portable', () => {

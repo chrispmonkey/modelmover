@@ -1,0 +1,1332 @@
+// The Lepoly tab: everything the Lepoly API can do to a space, on this computer.
+// Libraries, models, versions, collections, search, downloads and uploads, through the local proxy
+// (/api/lepoly/…, /api/files). The key stays in the terminal process; this page never sees it.
+//
+// mountLibrary(root, { session, pricingUrl, plan }) renders into `root` and returns { refresh() }.
+
+const ACCEPT = ['.glb', '.gltf', '.obj', '.fbx', '.stl', '.ply', '.usdz', '.usda', '.usdc', '.zip', '.step', '.stp', '.iges', '.igs', '.blend'];
+const PAGE = 48;
+const PENDING_AFTER = 300;
+const PENDING_HOLD = 500;
+
+// ---- small helpers ------------------------------------------------------------------------------
+
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props ?? {})) {
+    if (value == null || value === false) continue;
+    if (key === 'class') el.className = value;
+    else if (key === 'dataset') Object.assign(el.dataset, value);
+    else if (key.startsWith('on') && typeof value === 'function') el.addEventListener(key.slice(2), value);
+    else if (key in el && typeof value !== 'string') el[key] = value;
+    else el.setAttribute(key, value === true ? '' : value);
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child == null || child === false) continue;
+    el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return el;
+}
+
+const ICONS = {
+  search: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>',
+  check: '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2.5 6.2 2.3 2.3 4.7-5"/></svg>',
+  close: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m4 4 8 8M12 4l-8 8"/></svg>',
+  cube: '<svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M14 3.5 23.5 9v10L14 24.5 4.5 19V9L14 3.5Z"/><path d="M4.5 9 14 14.5 23.5 9M14 14.5v10"/></svg>',
+};
+const icon = (name) => {
+  const span = h('span', { class: 'lib-icon', 'aria-hidden': 'true' });
+  span.innerHTML = ICONS[name];
+  return span;
+};
+
+function bytes(n) {
+  if (n == null || !Number.isFinite(n)) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = n;
+  let unit = 0;
+  // Binary units, as Lepoly's plans count them (its "500 MB" is 500 × 1024² bytes).
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value >= 100 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+}
+const plural = (n, one, many = `${one}s`) => `${Number(n).toLocaleString()} ${n === 1 ? one : many}`;
+const compact = (n) => (n >= 999_500 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
+const date = (iso) => (iso ? new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const extOf = (name) => (name.match(/\.[^.]+$/)?.[0] ?? '').toLowerCase();
+
+/** Shows `label` on the button only if the work takes longer than 300 ms, then for at least 500 ms. */
+async function withPending(button, label, work) {
+  if (!button) return work();
+  const original = button.textContent;
+  button.disabled = true;
+  let shownAt = 0;
+  const timer = setTimeout(() => {
+    shownAt = performance.now();
+    button.textContent = label;
+  }, PENDING_AFTER);
+  try {
+    return await work();
+  } finally {
+    clearTimeout(timer);
+    if (shownAt) await sleep(Math.max(0, PENDING_HOLD - (performance.now() - shownAt)));
+    if (button.isConnected) {
+      button.textContent = original;
+      button.disabled = false;
+    }
+  }
+}
+
+class LibError extends Error {
+  constructor(status, error = {}) {
+    super(error.message ?? `The request failed (${status}).`);
+    Object.assign(this, { status, code: error.code ?? `HTTP_${status}`, details: error.details, requestId: error.requestId, explained: error.explained ?? null });
+  }
+}
+
+/** One call to Lepoly through the local proxy. Resolves with { data, location, retryAfter }. */
+async function lp(method, path, { query, body } = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query ?? {})) if (value != null && value !== '') params.set(key, String(value));
+  const qs = params.size ? `?${params}` : '';
+  const init = { method, headers: {} };
+  if (method !== 'GET') {
+    init.headers['content-type'] = 'application/json'; // the local server refuses anything else
+    init.body = JSON.stringify(body ?? {});
+  }
+  let response;
+  try {
+    response = await fetch(`/api/lepoly${path}${qs}`, init);
+  } catch {
+    throw new LibError(0, { code: 'OFFLINE', message: 'The app in your terminal is not answering. Is it still running?' });
+  }
+  const text = await response.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!response.ok) throw new LibError(response.status, data?.error);
+  return {
+    data,
+    location: response.headers.get('x-lepoly-location'),
+    retryAfter: Number(response.headers.get('x-lepoly-retry-after')) || null,
+  };
+}
+
+const get = async (path, query) => (await lp('GET', path, { query })).data;
+
+/** Every item of a paged list. */
+async function all(path, query = {}) {
+  const items = [];
+  let cursor;
+  do {
+    const page = await get(path, { ...query, limit: 100, cursor });
+    items.push(...(page?.data ?? []));
+    cursor = page?.nextCursor;
+  } while (cursor);
+  return items;
+}
+
+/** Polls a version (by the location Lepoly gave) until it is processed. */
+async function followVersion(location, onTick = () => {}, retryAfter = 3) {
+  const path = location.replace(/^\/v1(?=\/)/, '');
+  for (let ticks = 0; ; ticks++) {
+    const version = await get(path);
+    onTick(version, ticks);
+    if (version?.processing === 'ready' || version?.processing === 'failed') return version;
+    await sleep(Math.max(2, retryAfter) * 1000);
+  }
+}
+
+// ---- the manager --------------------------------------------------------------------------------
+
+export function mountLibrary(root, ctx = {}) {
+  if (!document.querySelector('link[href="/library.css"]')) {
+    document.head.append(h('link', { rel: 'stylesheet', href: '/library.css' }));
+  }
+
+  const state = {
+    key: null,
+    plan: ctx.plan ?? null,
+    libraries: [],
+    libraryId: null,
+    collections: [],
+    collectionId: null,
+    assets: [],
+    cursor: null,
+    loadingAssets: false,
+    query: '',
+    searching: false,
+    selected: new Set(),
+    uploads: [],
+    uploadQueue: Promise.resolve(),
+    drawer: null, // { assetId, asset, versions, downloads: { [versionId+file]: {...} } }
+  };
+  const els = {};
+
+  const scopes = () => state.key?.scopes ?? ctx.session?.lepoly?.scopes ?? [];
+  const can = (...wanted) => wanted.some((scope) => scopes().includes(scope));
+  const cannot = (action) => `This key may not ${action}. Create a key with the manage preset for full control.`;
+  const library = () => state.libraries.find((l) => l.id === state.libraryId) ?? null;
+  const collection = () => state.collections.find((c) => c.id === state.collectionId) ?? null;
+  const readOnly = () => Boolean(state.plan?.overPlan);
+  const pricingUrl = ctx.pricingUrl ?? 'https://lepoly.com/pricing';
+
+  // ---- layout ----------------------------------------------------------------------------------
+
+  els.libraries = h('nav', { class: 'lib-list', 'aria-label': 'Libraries' });
+  els.newLibrary = h('div');
+  els.collections = h('nav', { class: 'lib-list', 'aria-label': 'Collections' });
+  els.newCollection = h('div');
+  els.account = h('section', { class: 'lib-account', 'aria-label': 'Plan and key' });
+  els.side = h(
+    'aside',
+    { class: 'lib-side' },
+    els.account,
+    h('section', { class: 'lib-side-group' }, h('h2', { class: 'label-caps' }, 'Libraries'), els.libraries, els.newLibrary),
+    h('section', { class: 'lib-side-group' }, h('h2', { class: 'label-caps' }, 'Collections'), els.collections, els.newCollection),
+  );
+
+  els.title = h('h1');
+  els.sub = h('p', { class: 'lib-sub' });
+  els.headActions = h('div', { class: 'lib-head-actions' });
+  els.notice = h('div', { class: 'lib-notice-slot', role: 'alert' });
+  els.fileInput = h('input', { type: 'file', multiple: true, accept: ACCEPT.join(','), hidden: true, onchange: () => onFilesChosen([...els.fileInput.files]) });
+  els.uploads = h('section', { class: 'lib-uploads', 'aria-label': 'Uploads', hidden: true });
+
+  els.search = h('input', { class: 'input', type: 'search', placeholder: 'Search this library', 'aria-label': 'Search models', enterkeyhint: 'search' });
+  els.searchForm = h(
+    'form',
+    {
+      class: 'search lib-search',
+      role: 'search',
+      onsubmit: (event) => {
+        event.preventDefault();
+        runSearch(els.search.value.trim());
+      },
+    },
+    icon('search'),
+    els.search,
+  );
+  els.search.addEventListener('input', () => {
+    if (!els.search.value.trim() && state.query) runSearch('');
+  });
+  els.selectAll = h('button', { class: 'btn btn-text', type: 'button', onclick: () => selectVisible(true) }, 'Select all');
+  els.selectNone = h('button', { class: 'btn btn-text', type: 'button', onclick: () => selectVisible(false) }, 'Select none');
+  els.bulk = h('div', { class: 'lib-bulk' });
+  els.toolbar = h('div', { class: 'lib-toolbar' }, els.searchForm, h('div', { class: 'lib-select' }, els.selectAll, els.selectNone), h('span', { class: 'spacer' }), els.bulk);
+
+  els.grid = h('div', { class: 'grid lib-grid' });
+  els.empty = h('div', { class: 'empty', hidden: true });
+  els.more = h('button', { class: 'btn', type: 'button', hidden: true, onclick: () => withPending(els.more, 'Loading…', () => loadAssets(false)) }, 'Load more');
+
+  els.main = h(
+    'div',
+    { class: 'lib-main' },
+    h('header', { class: 'head lib-head' }, h('div', { class: 'lib-head-text' }, els.title, els.sub), els.headActions),
+    els.notice,
+    els.uploads,
+    els.toolbar,
+    els.grid,
+    els.empty,
+    h('div', { class: 'lib-more' }, els.more),
+    els.fileInput,
+  );
+
+  // The drawer: one model, its versions.
+  els.drawerBody = h('div', { class: 'lib-drawer-body' });
+  els.drawerClose = h('button', { class: 'btn lib-icon-btn', type: 'button', 'aria-label': 'Close', onclick: () => closeDrawer() }, icon('close'));
+  els.drawerTitle = h('h2', { class: 'lib-drawer-title', id: 'lib-drawer-title' });
+  els.drawer = h(
+    'aside',
+    { class: 'lib-drawer', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'lib-drawer-title', inert: true },
+    h('div', { class: 'lib-drawer-head' }, els.drawerTitle, els.drawerClose),
+    els.drawerBody,
+  );
+  els.scrim = h('div', { class: 'lib-scrim', onclick: () => closeDrawer() });
+  els.versionInput = h('input', { type: 'file', accept: ACCEPT.join(','), hidden: true, onchange: () => onVersionChosen(els.versionInput.files[0]) });
+
+  els.dialog = h('dialog', { class: 'lib-dialog' });
+
+  root.replaceChildren(h('div', { class: 'lib' }, els.side, els.main), els.scrim, els.drawer, els.versionInput, els.dialog);
+
+  root.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && state.drawer && !els.dialog.open) {
+      event.preventDefault();
+      closeDrawer();
+    }
+  });
+
+  // ---- errors ----------------------------------------------------------------------------------
+
+  /** A refusal, in words: Lepoly's explanation when it is a limit, else its message and code. */
+  function errorView(error, { compact: small = false } = {}) {
+    const explained = error?.explained;
+    const lines = explained
+      ? [h('p', {}, h('b', {}, explained.title), ' ', explained.detail), explained.action && h('p', {}, explained.action)]
+      : [h('p', {}, error?.message ?? String(error))];
+    const meta = [error?.code, error?.requestId && `request ${error.requestId}`].filter(Boolean).join(' · ');
+    return h(
+      'div',
+      { class: `notice lib-notice${small ? ' is-small' : ''}` },
+      h(
+        'div',
+        {},
+        lines,
+        explained?.upgrade && h('p', {}, h('a', { href: explained.upgrade.url ?? pricingUrl, target: '_blank', rel: 'noopener' }, `Upgrade to ${explained.upgrade.name}`)),
+        meta && h('p', { class: 'code mono' }, meta),
+      ),
+    );
+  }
+
+  function showError(error, slot = els.notice) {
+    slot.replaceChildren(errorView(error));
+    if (slot === els.notice) slot.scrollIntoView({ block: 'nearest' });
+  }
+  const clearError = (slot = els.notice) => slot.replaceChildren();
+
+  /** Runs a write; shows the refusal in `slot` instead of throwing. Resolves with the result or null. */
+  async function attempt(work, slot = els.notice) {
+    clearError(slot);
+    try {
+      return await work();
+    } catch (error) {
+      showError(error, slot);
+      if (error.code === 'PLAN_SPACE_OVER_PLAN' || error.code?.startsWith('PLAN_')) refreshPlan();
+      return null;
+    }
+  }
+
+  // ---- dialogs ---------------------------------------------------------------------------------
+
+  /**
+   * A modal question. fields: [{ name, label, value, multiline, required, maxLength }].
+   * Resolves with the field values (or true when there are none), or null when cancelled.
+   */
+  function ask({ title, body, fields = [], confirm, destructive = false }) {
+    return new Promise((resolve) => {
+      const inputs = fields.map((field) =>
+        h(field.multiline ? 'textarea' : 'input', {
+          class: `input${field.multiline ? ' lib-textarea' : ''}`,
+          name: field.name,
+          value: field.value ?? '',
+          maxLength: field.maxLength ?? 200,
+          required: Boolean(field.required),
+          rows: field.multiline ? 4 : null,
+          id: `lib-ask-${field.name}`,
+        }),
+      );
+      inputs.forEach((input, i) => (input.value = fields[i].value ?? '')); // a textarea takes its text as a property
+      const error = h('p', { class: 'error-text' });
+      const cancel = h('button', { class: 'btn', type: 'button', value: 'cancel', autofocus: !fields.length }, 'Cancel');
+      const ok = h('button', { class: `btn ${destructive ? 'lib-btn-danger' : 'btn-primary'}`, type: 'submit', value: 'ok' }, confirm);
+      const form = h(
+        'form',
+        { method: 'dialog', class: 'lib-dialog-form' },
+        h('h2', {}, title),
+        body && (Array.isArray(body) ? body : [body]).map((line) => (line instanceof Node ? line : h('p', {}, line))),
+        fields.map((field, i) => h('div', { class: 'field' }, h('label', { for: `lib-ask-${field.name}` }, field.label), inputs[i])),
+        error,
+        h('div', { class: 'lib-dialog-actions' }, cancel, ok),
+      );
+      if (fields.length) inputs[0].autofocus = true;
+      cancel.addEventListener('click', () => els.dialog.close('cancel'));
+      form.addEventListener('submit', (event) => {
+        const missing = fields.find((field, i) => field.required && !inputs[i].value.trim());
+        if (missing) {
+          event.preventDefault();
+          error.textContent = `Give it a ${missing.label.toLowerCase()}.`;
+          inputs[fields.indexOf(missing)].focus();
+        }
+      });
+      els.dialog.replaceChildren(form);
+      els.dialog.addEventListener(
+        'close',
+        () => {
+          if (els.dialog.returnValue !== 'ok') return resolve(null);
+          if (!fields.length) return resolve(true);
+          resolve(Object.fromEntries(fields.map((field, i) => [field.name, inputs[i].value.trim()])));
+        },
+        { once: true },
+      );
+      els.dialog.returnValue = '';
+      els.dialog.showModal();
+    });
+  }
+
+  const nameList = (names) => {
+    const shown = names.slice(0, 5);
+    return h('ul', { class: 'lib-namelist' }, shown.map((name) => h('li', {}, name)), names.length > 5 && h('li', { class: 'lib-muted' }, `and ${names.length - 5} more`));
+  };
+
+  // ---- account: plan and key -------------------------------------------------------------------
+
+  async function refreshPlan() {
+    try {
+      const response = await fetch('/api/plan?refresh=1');
+      if (response.ok) state.plan = await response.json();
+    } catch {}
+    renderAccount();
+    renderHead();
+  }
+
+  function renderAccount() {
+    const plan = state.plan;
+    const key = state.key ?? ctx.session?.lepoly ?? {};
+    const rows = [];
+    if (plan?.tier || plan?.name) {
+      const limits = [
+        plan.storageBytes && `${bytes(plan.storageBytes)} storage`,
+        plan.maxUploadBytes && `${bytes(plan.maxUploadBytes)} per file`,
+        plan.modelsPerDay && `${plan.modelsPerDay} models a day`,
+      ].filter(Boolean);
+      rows.push(h('p', { class: 'lib-plan' }, h('b', {}, `${plan.name} plan`), limits.length ? ` · ${limits.join(' · ')}` : ''));
+    }
+    if (plan?.overPlan) {
+      rows.push(
+        h(
+          'div',
+          { class: 'notice lib-notice is-small' },
+          h(
+            'div',
+            {},
+            h('p', {}, h('b', {}, 'Read-only.'), ` This space is over its ${plan.name} plan${plan.overPlanReasons?.includes('STORAGE_EXCEEDED') ? ': it holds more than its storage allows' : ''}. Lepoly takes no new models or versions until it is back under, or upgraded.`),
+            h('p', {}, 'Deleting models you no longer need makes room.'),
+            plan.upgradeTo && h('p', {}, h('a', { href: pricingUrl, target: '_blank', rel: 'noopener' }, `Upgrade to ${plan.upgradeTo[0].toUpperCase()}${plan.upgradeTo.slice(1)}`)),
+            h('p', {}, h('button', { class: 'btn btn-text', type: 'button', onclick: (event) => withPending(event.currentTarget, 'Checking…', refreshPlan) }, 'Check again')),
+          ),
+        ),
+      );
+    }
+    const keyBits = [key.preset && `${key.preset[0].toUpperCase()}${key.preset.slice(1)} key`, key.expiresAt && `expires ${date(key.expiresAt)}`].filter(Boolean);
+    if (keyBits.length) rows.push(h('p', { class: 'lib-muted' }, keyBits.join(', ')));
+    if (key.preset && key.preset !== 'manage') rows.push(h('p', { class: 'lib-muted' }, 'Some actions need a manage key; they show why when unavailable.'));
+    els.account.replaceChildren(...rows);
+    els.account.hidden = !rows.length;
+  }
+
+  // ---- libraries and collections ---------------------------------------------------------------
+
+  function listButton({ label, count, current, onclick }) {
+    return h(
+      'button',
+      { class: 'lib-list-item', type: 'button', 'aria-current': current ? 'true' : null, onclick },
+      h('span', { class: 'lib-list-label' }, label),
+      count != null && h('span', { class: 'lib-list-count num' }, compact(count)),
+    );
+  }
+
+  function renderLibraries() {
+    els.libraries.replaceChildren(
+      ...state.libraries.map((lib) =>
+        listButton({ label: lib.name, count: lib.assetCount, current: lib.id === state.libraryId, onclick: () => openLibrary(lib.id) }),
+      ),
+    );
+    if (!state.libraries.length) els.libraries.replaceChildren(h('p', { class: 'lib-muted' }, 'No libraries yet.'));
+    els.newLibrary.replaceChildren(
+      h(
+        'button',
+        {
+          class: 'btn btn-text lib-side-action',
+          type: 'button',
+          disabled: !can('library.create'),
+          title: can('library.create') ? null : cannot('create libraries'),
+          onclick: createLibrary,
+        },
+        'New library',
+      ),
+    );
+  }
+
+  function renderCollections() {
+    const items = [
+      listButton({ label: 'All models', count: library()?.assetCount, current: !state.collectionId, onclick: () => openCollection(null) }),
+      ...state.collections.map((c) => listButton({ label: c.name, count: c.assetCount, current: c.id === state.collectionId, onclick: () => openCollection(c.id) })),
+    ];
+    els.collections.replaceChildren(...items);
+    els.newCollection.replaceChildren(
+      h(
+        'button',
+        {
+          class: 'btn btn-text lib-side-action',
+          type: 'button',
+          disabled: !state.libraryId || !can('collection.create'),
+          title: can('collection.create') ? null : cannot('create collections'),
+          onclick: () => createCollection(),
+        },
+        'New collection',
+      ),
+    );
+  }
+
+  async function loadLibraries() {
+    state.libraries = await all('/libraries', { include: 'assetCount' });
+    if (!state.libraries.some((l) => l.id === state.libraryId)) state.libraryId = state.libraries[0]?.id ?? null;
+    renderLibraries();
+  }
+
+  async function loadCollections() {
+    state.collections = state.libraryId ? await all(`/libraries/${state.libraryId}/collections`, { include: 'assetCount' }) : [];
+    if (!state.collections.some((c) => c.id === state.collectionId)) state.collectionId = null;
+    renderCollections();
+  }
+
+  async function openLibrary(id) {
+    state.libraryId = id;
+    state.collectionId = null;
+    resetView();
+    renderLibraries();
+    renderHead();
+    await Promise.all([loadCollections().catch(showError), loadAssets(true)]);
+  }
+
+  async function openCollection(id) {
+    state.collectionId = id;
+    resetView();
+    renderCollections();
+    renderHead();
+    await loadAssets(true);
+  }
+
+  function resetView() {
+    state.assets = [];
+    state.cursor = null;
+    state.query = '';
+    els.search.value = '';
+    state.selected.clear();
+    clearError();
+    renderGrid();
+  }
+
+  async function createLibrary() {
+    const values = await ask({
+      title: 'New library',
+      body: 'A library holds models and their collections.',
+      fields: [{ name: 'name', label: 'Name', required: true, maxLength: 100 }, { name: 'description', label: 'Description (optional)', multiline: true, maxLength: 1000 }],
+      confirm: 'Create library',
+    });
+    if (!values) return;
+    const created = await attempt(() => lp('POST', '/libraries', { body: { name: values.name, ...(values.description ? { description: values.description } : {}) } }));
+    if (!created) return;
+    await loadLibraries();
+    await openLibrary(created.data.id);
+  }
+
+  async function deleteLibrary() {
+    const lib = library();
+    if (!lib) return;
+    const ok = await ask({
+      title: `Delete “${lib.name}”?`,
+      body: 'The library is empty. Deleting it can’t be undone.',
+      confirm: 'Delete library',
+      destructive: true,
+    });
+    if (!ok) return;
+    const done = await attempt(() => lp('DELETE', `/libraries/${lib.id}`));
+    if (done === null) return;
+    state.libraryId = null;
+    await loadLibraries();
+    if (state.libraryId) await openLibrary(state.libraryId);
+    else renderAll();
+  }
+
+  async function createCollection(thenAdd = []) {
+    const values = await ask({
+      title: 'New collection',
+      body: thenAdd.length ? `${plural(thenAdd.length, 'selected model')} will go in it.` : 'A collection groups models inside this library. A model can be in several.',
+      fields: [{ name: 'name', label: 'Name', required: true, maxLength: 120 }, { name: 'description', label: 'Description (optional)', multiline: true, maxLength: 1000 }],
+      confirm: 'Create collection',
+    });
+    if (!values) return null;
+    const created = await attempt(() =>
+      lp('POST', `/libraries/${state.libraryId}/collections`, { body: { name: values.name, ...(values.description ? { description: values.description } : {}) } }),
+    );
+    if (!created) return null;
+    await loadCollections();
+    return created.data;
+  }
+
+  async function editCollection() {
+    const c = collection();
+    if (!c) return;
+    const values = await ask({
+      title: 'Rename collection',
+      fields: [
+        { name: 'name', label: 'Name', value: c.name, required: true, maxLength: 120 },
+        { name: 'description', label: 'Description', value: c.description ?? '', multiline: true, maxLength: 1000 },
+      ],
+      confirm: 'Save',
+    });
+    if (!values) return;
+    const done = await attempt(() => lp('PATCH', `/collections/${c.id}`, { body: { name: values.name, description: values.description || null } }));
+    if (!done) return;
+    await loadCollections();
+    renderHead();
+  }
+
+  async function deleteCollection() {
+    const c = collection();
+    if (!c) return;
+    const ok = await ask({
+      title: `Delete the collection “${c.name}”?`,
+      body: `Its ${plural(c.assetCount ?? 0, 'model')} stay in the library; only the grouping goes. This can’t be undone.`,
+      confirm: 'Delete collection',
+      destructive: true,
+    });
+    if (!ok) return;
+    const done = await attempt(() => lp('DELETE', `/collections/${c.id}`));
+    if (done === null) return;
+    state.collectionId = null;
+    await loadCollections();
+    await openCollection(null);
+  }
+
+  // ---- head ------------------------------------------------------------------------------------
+
+  function renderHead() {
+    const lib = library();
+    const c = collection();
+    if (!lib) {
+      els.title.textContent = state.libraries.length ? 'Choose a library' : 'No libraries yet';
+      els.sub.textContent = can('library.create') ? 'Create one to hold your models.' : '';
+      els.headActions.replaceChildren(
+        can('library.create') && h('button', { class: 'btn btn-primary', type: 'button', onclick: createLibrary }, 'New library'),
+      );
+      els.toolbar.hidden = true;
+      return;
+    }
+    els.toolbar.hidden = false;
+    els.title.textContent = c ? c.name : lib.name;
+    const count = c ? c.assetCount : lib.assetCount;
+    els.sub.textContent = c
+      ? [`${plural(count ?? 0, 'model')} in this collection of ${lib.name}.`, c.description].filter(Boolean).join(' ')
+      : `${plural(count ?? 0, 'model')}${lib.description ? `. ${lib.description}` : '.'}`;
+
+    const uploadBlocked = !can('asset.create') ? cannot('upload models') : readOnly() ? 'The space is read-only until it is back under its plan.' : null;
+    const actions = [
+      h(
+        'button',
+        { class: 'btn btn-primary', type: 'button', disabled: Boolean(uploadBlocked), title: uploadBlocked, onclick: () => els.fileInput.click() },
+        c ? 'Upload models here' : 'Upload models',
+      ),
+    ];
+    if (c) {
+      actions.push(
+        h('button', { class: 'btn', type: 'button', disabled: !can('collection.update'), title: can('collection.update') ? null : cannot('edit collections'), onclick: editCollection }, 'Rename'),
+        h('button', { class: 'btn', type: 'button', disabled: !can('collection.delete'), title: can('collection.delete') ? null : cannot('delete collections'), onclick: deleteCollection }, 'Delete collection'),
+      );
+    } else {
+      const empty = (lib.assetCount ?? 0) === 0;
+      const why = !can('library.delete') ? cannot('delete libraries') : empty ? null : 'Only an empty library can be deleted: delete or move its models first.';
+      actions.push(h('button', { class: 'btn', type: 'button', disabled: Boolean(why), title: why, onclick: deleteLibrary }, 'Delete library'));
+    }
+    els.headActions.replaceChildren(...actions);
+    if (uploadBlocked && readOnly()) els.headActions.append(h('p', { class: 'lib-muted lib-why' }, uploadBlocked));
+  }
+
+  // ---- models: list, search, select --------------------------------------------------------------
+
+  const toCard = (asset) => ({
+    id: asset.id,
+    name: asset.name,
+    thumb: asset.thumbnails?.['1:1']?.url ?? null,
+    version: asset.currentVersion ?? null,
+    viewerUrl: asset.viewerUrl,
+    type: asset.type,
+    updatedAt: asset.updatedAt,
+  });
+
+  async function loadAssets(reset) {
+    if (!state.libraryId) return renderGrid();
+    if (reset) {
+      state.assets = [];
+      state.cursor = null;
+    }
+    state.loadingAssets = true;
+    renderGrid();
+    try {
+      const path = state.collectionId ? `/collections/${state.collectionId}/assets` : `/libraries/${state.libraryId}/assets`;
+      const page = await get(path, { limit: PAGE, cursor: state.cursor, thumbnails: '1:1' });
+      state.assets.push(...(page?.data ?? []).map(toCard));
+      state.cursor = page?.nextCursor ?? null;
+    } catch (error) {
+      showError(error);
+    } finally {
+      state.loadingAssets = false;
+      renderGrid();
+    }
+  }
+
+  async function runSearch(q) {
+    state.query = q;
+    state.selected.clear();
+    if (!q) return loadAssets(true);
+    state.searching = true;
+    state.assets = [];
+    state.cursor = null;
+    renderGrid();
+    try {
+      const page = await get('/search', { q, libraryId: state.libraryId, collectionId: state.collectionId ?? undefined, limit: 50, thumbnails: '1:1' });
+      state.assets = (page?.data ?? []).map((result) => ({
+        ...toCard({ ...result.asset, thumbnails: result.thumbnails, viewerUrl: result.viewerUrl }),
+        version: result.version,
+        matchedBy: result.matchedBy,
+      }));
+    } catch (error) {
+      showError(error);
+    } finally {
+      state.searching = false;
+      renderGrid();
+    }
+  }
+
+  function selectVisible(on) {
+    for (const asset of state.assets) on ? state.selected.add(asset.id) : state.selected.delete(asset.id);
+    renderGrid();
+  }
+
+  let lastPicked = null;
+  function toggle(id, event) {
+    // Shift-click selects the range from the last model picked.
+    if (event?.shiftKey && lastPicked && lastPicked !== id) {
+      const ids = state.assets.map((a) => a.id);
+      const [from, to] = [ids.indexOf(lastPicked), ids.indexOf(id)].sort((a, b) => a - b);
+      const on = !state.selected.has(id);
+      for (const rangeId of ids.slice(from, to + 1)) on ? state.selected.add(rangeId) : state.selected.delete(rangeId);
+    } else {
+      state.selected.has(id) ? state.selected.delete(id) : state.selected.add(id);
+    }
+    lastPicked = id;
+    renderGrid();
+  }
+
+  function processingLabel(version) {
+    if (!version) return '';
+    if (version.processing === 'failed') return 'Lepoly could not read it';
+    if (version.processing && version.processing !== 'ready') return 'Processing';
+    return `v${version.number ?? 1}`;
+  }
+
+  function cardEl(asset) {
+    const picked = state.selected.has(asset.id);
+    // The label handles pointer clicks itself (so Shift reaches toggle); the checkbox handles the keyboard.
+    const box = h('input', {
+      type: 'checkbox',
+      class: 'visually-hidden',
+      checked: picked,
+      'aria-label': `Select ${asset.name}`,
+      onclick: (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        toggle(asset.id, event);
+      },
+    });
+    const pick = h(
+      'label',
+      {
+        class: 'pick lib-pick',
+        onclick: (event) => {
+          if (event.target === box) return;
+          event.preventDefault();
+          event.stopPropagation();
+          toggle(asset.id, event);
+        },
+      },
+      box,
+      icon('check'),
+    );
+    const thumb = h(
+      'div',
+      { class: 'thumb lib-thumb', onclick: (event) => openDrawer(asset.id, event.currentTarget.closest('.lib-card')?.querySelector('.lib-card-open')) },
+      asset.thumb ? h('img', { src: asset.thumb, alt: '', loading: 'lazy', decoding: 'async' }) : h('div', { class: 'lib-thumb-empty' }, icon('cube')),
+      pick,
+    );
+    const failed = asset.version?.processing === 'failed';
+    return h(
+      'article',
+      { class: `card lib-card${picked ? ' is-picked' : ''}${failed ? ' is-failed' : ''}`, dataset: { id: asset.id } },
+      thumb,
+      h(
+        'div',
+        { class: 'body' },
+        h('button', { class: 'lib-card-open', type: 'button', onclick: (event) => openDrawer(asset.id, event.currentTarget) }, h('span', { class: 'name' }, asset.name)),
+        h('div', { class: 'meta' }, h('span', {}, processingLabel(asset.version)), asset.matchedBy && h('span', {}, `· matched by ${asset.matchedBy}`)),
+      ),
+    );
+  }
+
+  function renderGrid() {
+    els.grid.replaceChildren(...state.assets.map(cardEl));
+    if ((state.loadingAssets || state.searching) && !state.assets.length) {
+      els.grid.replaceChildren(...Array.from({ length: 8 }, () => h('div', { class: 'skeleton lib-skeleton' })));
+    }
+    const nothing = !state.loadingAssets && !state.searching && !state.assets.length;
+    els.empty.hidden = !nothing || !state.libraryId;
+    els.empty.textContent = state.query
+      ? `Nothing in ${collection()?.name ?? library()?.name ?? 'this library'} matches “${state.query}”.`
+      : state.collectionId
+        ? 'This collection is empty. Select models in All models and add them here.'
+        : 'No models in this library yet. Upload some, or move them from Sketchfab.';
+    els.more.hidden = Boolean(state.query) || !state.cursor || state.loadingAssets;
+    renderBulk();
+  }
+
+  function renderBulk() {
+    const n = state.selected.size;
+    const chosen = state.assets.filter((a) => state.selected.has(a.id));
+    els.selectNone.hidden = !n;
+    els.selectAll.hidden = !state.assets.length || n === state.assets.length;
+    if (!n) {
+      els.bulk.replaceChildren(h('span', { class: 'count num' }, state.query ? plural(state.assets.length, 'result') : ''));
+      return;
+    }
+    const addSelect = h(
+      'select',
+      {
+        class: 'select lib-add-select',
+        'aria-label': 'Add the selected models to a collection',
+        disabled: !can('collection.update', 'collection.create'),
+        onchange: async (event) => {
+          const value = event.target.value;
+          event.target.value = '';
+          if (value === '__new') {
+            const made = await createCollection(chosen.map((a) => a.id));
+            if (made) await addToCollection(made.id, chosen);
+          } else if (value) await addToCollection(value, chosen);
+        },
+      },
+      h('option', { value: '' }, 'Add to collection…'),
+      state.collections.filter((c) => c.id !== state.collectionId).map((c) => h('option', { value: c.id }, c.name)),
+      can('collection.create') && h('option', { value: '__new' }, 'New collection…'),
+    );
+    const actions = [h('span', { class: 'count num' }, `${n} selected`), addSelect];
+    if (state.collectionId) {
+      actions.push(h('button', { class: 'btn', type: 'button', disabled: !can('collection.update'), onclick: (event) => removeFromCollection(chosen, event.currentTarget) }, 'Take out of collection'));
+    }
+    actions.push(
+      h(
+        'button',
+        { class: 'btn lib-btn-danger-quiet', type: 'button', disabled: !can('asset.delete'), title: can('asset.delete') ? null : cannot('delete models'), onclick: () => deleteAssets(chosen) },
+        `Delete ${plural(n, 'model')}`,
+      ),
+    );
+    els.bulk.replaceChildren(...actions);
+  }
+
+  async function addToCollection(collectionId, chosen) {
+    const target = state.collections.find((c) => c.id === collectionId);
+    const result = await attempt(() => lp('POST', `/collections/${collectionId}/assets`, { body: { assetIds: chosen.map((a) => a.id) } }));
+    if (!result) return;
+    const added = result.data?.added ?? chosen.length;
+    flash(`${plural(added, 'model')} added to ${target?.name ?? 'the collection'}${result.data?.alreadyPresent ? `; ${result.data.alreadyPresent} already there` : ''}.`);
+    state.selected.clear();
+    await loadCollections();
+    renderGrid();
+  }
+
+  async function removeFromCollection(chosen, button) {
+    const c = collection();
+    await withPending(button, 'Taking out…', async () => {
+      for (const asset of chosen) {
+        const ok = await attempt(() => lp('DELETE', `/collections/${c.id}/assets/${asset.id}`));
+        if (ok === null) break;
+        state.assets = state.assets.filter((a) => a.id !== asset.id);
+        state.selected.delete(asset.id);
+      }
+    });
+    await loadCollections();
+    renderHead();
+    renderGrid();
+  }
+
+  async function deleteAssets(chosen) {
+    const ok = await ask({
+      title: chosen.length === 1 ? `Delete “${chosen[0].name}”?` : `Delete ${plural(chosen.length, 'model')}?`,
+      body: [
+        chosen.length > 1 && nameList(chosen.map((a) => a.name)),
+        h('p', {}, `${chosen.length === 1 ? 'It goes' : 'They go'} from Lepoly with every version, and out of every collection. This can’t be undone.`),
+      ].filter(Boolean),
+      confirm: chosen.length === 1 ? 'Delete model' : `Delete ${plural(chosen.length, 'model')}`,
+      destructive: true,
+    });
+    if (!ok) return;
+    const failures = [];
+    for (const asset of chosen) {
+      try {
+        await lp('DELETE', `/assets/${asset.id}`);
+        state.assets = state.assets.filter((a) => a.id !== asset.id);
+        state.selected.delete(asset.id);
+        renderGrid();
+      } catch (error) {
+        failures.push({ asset, error });
+        if (error.status === 401 || error.status === 403) break; // the key, not the model
+      }
+    }
+    if (failures.length) showError(failures[0].error);
+    else flash(`${plural(chosen.length, 'model')} deleted.`);
+    if (state.drawer && chosen.some((a) => a.id === state.drawer.assetId)) closeDrawer();
+    await Promise.all([loadLibraries().catch(() => {}), loadCollections().catch(() => {})]);
+    renderHead();
+    refreshPlan();
+  }
+
+  /** A quiet confirmation line under the head. */
+  let flashTimer;
+  function flash(text) {
+    clearTimeout(flashTimer);
+    els.notice.replaceChildren(h('p', { class: 'lib-flash', role: 'status' }, text));
+    flashTimer = setTimeout(() => {
+      if (els.notice.querySelector('.lib-flash')) els.notice.replaceChildren();
+    }, 6000);
+  }
+
+  // ---- uploads ---------------------------------------------------------------------------------
+
+  function onFilesChosen(files) {
+    els.fileInput.value = '';
+    for (const file of files) queueUpload({ file, libraryId: state.libraryId, collectionId: state.collectionId });
+  }
+
+  function queueUpload({ file, libraryId, collectionId, assetId }) {
+    const upload = { id: `${Date.now()}-${Math.random()}`, name: file.name, size: file.size, phase: 'waiting', progress: 0, error: null, assetId };
+    const ext = extOf(file.name);
+    if (!ACCEPT.includes(ext)) {
+      upload.phase = 'failed';
+      upload.error = { message: `Lepoly doesn’t take ${ext || 'files without an extension'}. It takes ${ACCEPT.join(' ')}.` };
+    } else if (state.plan?.maxUploadBytes && file.size > state.plan.maxUploadBytes) {
+      upload.phase = 'failed';
+      upload.error = {
+        code: 'PLAN_UPLOAD_TOO_LARGE',
+        message: `${bytes(file.size)} is over the ${state.plan.name} plan’s ${bytes(state.plan.maxUploadBytes)} per file.`,
+        explained: state.plan.upgradeTo ? { title: 'File too large for your plan', detail: `The ${state.plan.name} plan takes files up to ${bytes(state.plan.maxUploadBytes)}; this one is ${bytes(file.size)}.`, action: 'Send a smaller or optimized file, or upgrade.', upgrade: { name: state.plan.upgradeTo[0].toUpperCase() + state.plan.upgradeTo.slice(1), url: pricingUrl } } : null,
+      };
+    }
+    state.uploads.push(upload);
+    renderUploads();
+    if (upload.phase === 'failed') return;
+    // One at a time: a key holds at most 20 unused uploads, and the files share one connection anyway.
+    state.uploadQueue = state.uploadQueue.then(() => sendUpload(upload, file, { libraryId, collectionId, assetId })).catch(() => {});
+  }
+
+  function sendFile(file, query, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/api/files?${new URLSearchParams(query)}`);
+      xhr.setRequestHeader('x-sketchfab-to-lepoly', '1');
+      xhr.setRequestHeader('content-type', 'application/octet-stream');
+      xhr.upload.onprogress = (event) => event.lengthComputable && onProgress(event.loaded / event.total);
+      xhr.upload.onload = () => onProgress(1, true);
+      xhr.onload = () => {
+        let body = null;
+        try {
+          body = JSON.parse(xhr.responseText);
+        } catch {}
+        if (xhr.status >= 200 && xhr.status < 300) resolve(body);
+        else reject(new LibError(xhr.status, body?.error));
+      };
+      xhr.onerror = () => reject(new LibError(0, { code: 'OFFLINE', message: 'The app in your terminal is not answering. Is it still running?' }));
+      xhr.send(file);
+    });
+  }
+
+  async function sendUpload(upload, file, { libraryId, collectionId, assetId }) {
+    const set = (patch) => {
+      Object.assign(upload, patch);
+      renderUploads();
+    };
+    try {
+      set({ phase: 'sending', progress: 0 });
+      const query = assetId ? { assetId, fileName: file.name } : { libraryId, fileName: file.name, name: file.name.replace(/\.[^.]+$/, '') };
+      const created = await sendFile(file, query, (share, sent) => set(sent ? { phase: 'lepoly', progress: 1 } : { progress: share }));
+      set({ phase: 'processing', progress: 0, assetId: created.asset?.id ?? assetId });
+      const version = await followVersion(created.location, (_v, ticks) => set({ progress: Math.min(0.92, 1 - 0.85 ** (ticks + 1)) }), created.retryAfter ?? 3);
+      if (version.processing === 'failed') {
+        set({ phase: 'failed', error: { code: version.failure?.code ?? 'ingest.failed', message: version.failure?.message ?? 'Lepoly could not read this file.' } });
+        return;
+      }
+      set({ phase: 'ready', progress: 1 });
+      if (!assetId && collectionId && created.asset?.id) await lp('POST', `/collections/${collectionId}/assets`, { body: { assetIds: [created.asset.id] } }).catch(() => {});
+      if (assetId) {
+        if (state.drawer?.assetId === assetId) await loadDrawer(assetId);
+      } else if (libraryId === state.libraryId && !state.query) {
+        try {
+          const asset = await get(`/assets/${created.asset.id}`, { thumbnails: '1:1' });
+          state.assets.unshift(toCard(asset));
+          renderGrid();
+        } catch {}
+        loadLibraries().then(renderHead).catch(() => {});
+        if (collectionId) loadCollections().catch(() => {});
+      }
+    } catch (error) {
+      set({ phase: 'failed', error });
+      if (String(error.code).startsWith('PLAN_')) refreshPlan();
+    }
+  }
+
+  const PHASES = {
+    waiting: 'Waiting',
+    sending: 'Sending to the app',
+    lepoly: 'Uploading to Lepoly',
+    processing: 'Lepoly is processing',
+    ready: 'Ready',
+    failed: 'Failed',
+  };
+
+  function renderUploads() {
+    const visible = state.uploads.filter((u) => !u.dismissed);
+    els.uploads.hidden = !visible.length;
+    if (!visible.length) return els.uploads.replaceChildren();
+    const active = visible.filter((u) => !['ready', 'failed'].includes(u.phase)).length;
+    els.uploads.replaceChildren(
+      h(
+        'div',
+        { class: 'lib-uploads-head' },
+        h('h2', {}, active ? `Uploading ${plural(active, 'file')}` : 'Uploads'),
+        !active && h('button', { class: 'btn btn-text', type: 'button', onclick: () => ((state.uploads = []), renderUploads()) }, 'Clear'),
+      ),
+      h(
+        'ul',
+        { class: 'lib-upload-list' },
+        visible.map((u) =>
+          h(
+            'li',
+            { class: `lib-upload is-${u.phase}` },
+            h('div', { class: 'lib-upload-line' }, h('span', { class: 'lib-upload-name' }, u.name), h('span', { class: 'lib-muted num' }, bytes(u.size))),
+            h(
+              'div',
+              { class: 'lib-bar', role: 'progressbar', 'aria-label': `${u.name}: ${PHASES[u.phase]}`, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(u.progress * 100) },
+              h('b'),
+            ),
+            h('div', { class: 'lib-upload-status' }, u.phase === 'failed' ? errorView(u.error, { compact: true }) : PHASES[u.phase]),
+          ),
+        ),
+      ),
+    );
+    // Progress through a custom property: inline style attributes are blocked by the page's CSP, the CSSOM is not.
+    els.uploads.querySelectorAll('.lib-upload').forEach((li, i) => {
+      const u = visible[i];
+      const bar = li.querySelector('.lib-bar');
+      bar.style.setProperty('--p', String(u.phase === 'ready' ? 1 : u.progress));
+      bar.classList.toggle('is-working', u.phase === 'lepoly' || u.phase === 'processing');
+    });
+  }
+
+  // ---- the drawer: one model -----------------------------------------------------------------------
+
+  let drawerReturn = null;
+
+  async function openDrawer(assetId, from) {
+    drawerReturn = from ?? document.activeElement;
+    state.drawer = { assetId, asset: null, versions: null, downloads: {} };
+    els.drawerTitle.textContent = state.assets.find((a) => a.id === assetId)?.name ?? 'Model';
+    els.drawerBody.replaceChildren(h('div', { class: 'skeleton-line' }), h('p', { class: 'loading-copy' }, 'Reading the model…'));
+    els.drawer.inert = false;
+    els.side.inert = els.main.inert = true; // modal: the page behind can't take focus
+    els.drawer.classList.add('is-open');
+    els.scrim.classList.add('is-open');
+    els.drawerClose.focus();
+    await loadDrawer(assetId);
+  }
+
+  function closeDrawer() {
+    if (!state.drawer) return;
+    state.drawer = null;
+    els.drawer.classList.remove('is-open');
+    els.scrim.classList.remove('is-open');
+    els.drawer.inert = true;
+    els.side.inert = els.main.inert = false;
+    if (drawerReturn?.isConnected) drawerReturn.focus();
+  }
+
+  async function loadDrawer(assetId) {
+    try {
+      const [asset, versions] = await Promise.all([get(`/assets/${assetId}`, { thumbnails: '1:1' }), all(`/assets/${assetId}/versions`)]);
+      if (state.drawer?.assetId !== assetId) return;
+      Object.assign(state.drawer, { asset, versions });
+      // Keep the card in step with what the drawer learned.
+      const card = state.assets.find((a) => a.id === assetId);
+      if (card) Object.assign(card, toCard({ ...asset, thumbnails: asset.thumbnails ?? (card.thumb ? { '1:1': { url: card.thumb } } : undefined) }));
+      renderDrawer();
+      renderGrid();
+    } catch (error) {
+      if (state.drawer?.assetId === assetId) els.drawerBody.replaceChildren(errorView(error));
+    }
+  }
+
+  function renderDrawer() {
+    const { asset, versions } = state.drawer;
+    els.drawerTitle.textContent = asset.name;
+    const slot = h('div', { class: 'lib-notice-slot', role: 'alert' });
+
+    // Name and description.
+    const name = h('input', { class: 'input', id: 'lib-asset-name', value: asset.name, maxLength: 200, disabled: !can('asset.update') });
+    const description = h('textarea', { class: 'input lib-textarea', id: 'lib-asset-description', rows: 6, maxLength: 5000, disabled: !can('asset.update') });
+    description.value = asset.description ?? '';
+    const save = h('button', { class: 'btn', type: 'submit', disabled: true }, 'Save');
+    const dirty = () => (save.disabled = !can('asset.update') || (name.value.trim() === asset.name && description.value.trim() === (asset.description ?? '').trim()) || !name.value.trim());
+    name.addEventListener('input', dirty);
+    description.addEventListener('input', dirty);
+    const details = h(
+      'form',
+      {
+        class: 'lib-drawer-section',
+        onsubmit: async (event) => {
+          event.preventDefault();
+          await withPending(save, 'Saving…', async () => {
+            const done = await attempt(() => lp('PATCH', `/assets/${asset.id}`, { body: { name: name.value.trim(), description: description.value.trim() || null } }), slot);
+            if (done) {
+              await loadDrawer(asset.id);
+              flash('Saved.');
+            }
+          });
+        },
+      },
+      h('div', { class: 'field' }, h('label', { for: 'lib-asset-name' }, 'Name'), name),
+      h('div', { class: 'field' }, h('label', { for: 'lib-asset-description' }, 'Description'), description, h('p', { class: 'hint' }, 'Markdown: bold, italic, lists and links. Up to 5000 characters.')),
+      h('div', { class: 'lib-row' }, save, !can('asset.update') && h('span', { class: 'lib-muted' }, cannot('edit models'))),
+    );
+
+    const facts = h(
+      'p',
+      { class: 'lib-facts' },
+      h('a', { href: asset.viewerUrl, target: '_blank', rel: 'noopener' }, 'Open in Lepoly'),
+      ` · ${asset.library?.name ?? library()?.name ?? ''} · ${asset.visibility ?? 'private'} · updated ${date(asset.updatedAt)}`,
+    );
+
+    const memberships = (asset.collections ?? []).length
+      ? h(
+          'section',
+          { class: 'lib-drawer-section' },
+          h('h3', {}, 'In collections'),
+          h(
+            'ul',
+            { class: 'lib-tags' },
+            asset.collections.map((c) =>
+              h(
+                'li',
+                {},
+                h('span', {}, c.name),
+                can('collection.update') &&
+                  h(
+                    'button',
+                    {
+                      class: 'btn lib-icon-btn',
+                      type: 'button',
+                      'aria-label': `Take it out of ${c.name}`,
+                      onclick: async () => {
+                        const done = await attempt(() => lp('DELETE', `/collections/${c.id}/assets/${asset.id}`), slot);
+                        if (done === null) return;
+                        if (state.collectionId === c.id) {
+                          state.assets = state.assets.filter((a) => a.id !== asset.id);
+                          renderGrid();
+                        }
+                        await Promise.all([loadDrawer(asset.id), loadCollections()]);
+                      },
+                    },
+                    icon('close'),
+                  ),
+              ),
+            ),
+          ),
+        )
+      : null;
+
+    // Versions.
+    const versionBlocked = !can('version.create') ? cannot('add versions') : readOnly() ? 'The space is read-only until it is back under its plan.' : (asset.versionCounts?.published ?? 0) + (asset.versionCounts?.drafts ?? 0) >= 20 ? 'A model holds 20 versions at most; delete one first.' : null;
+    const versionList = h(
+      'section',
+      { class: 'lib-drawer-section' },
+      h(
+        'div',
+        { class: 'lib-row lib-row-between' },
+        h('h3', {}, `Versions`),
+        h(
+          'button',
+          { class: 'btn', type: 'button', disabled: Boolean(versionBlocked), title: versionBlocked, onclick: () => els.versionInput.click() },
+          'Upload a new version',
+        ),
+      ),
+      versionBlocked && readOnly() && h('p', { class: 'lib-muted' }, versionBlocked),
+      h('ol', { class: 'lib-versions' }, [...versions].sort((a, b) => b.number - a.number).map((v) => versionEl(asset, v, slot))),
+    );
+
+    const danger = h(
+      'section',
+      { class: 'lib-drawer-section lib-danger' },
+      h(
+        'button',
+        {
+          class: 'btn lib-btn-danger-quiet',
+          type: 'button',
+          disabled: !can('asset.delete'),
+          title: can('asset.delete') ? null : cannot('delete models'),
+          onclick: () => deleteAssets([{ id: asset.id, name: asset.name }]),
+        },
+        'Delete model',
+      ),
+      h('p', { class: 'lib-muted' }, 'Deletes every version and takes it out of its collections.'),
+    );
+
+    els.drawerBody.replaceChildren(...[slot, facts, details, memberships, versionList, danger].filter(Boolean));
+  }
+
+  function versionEl(asset, v, slot) {
+    const status = [v.status === 'draft' ? 'Draft' : 'Published', v.current && 'Current', v.processing !== 'ready' && (v.processing === 'failed' ? 'Failed' : 'Processing')].filter(Boolean);
+    const stats = v.stats ? [v.stats.triangles != null && `${compact(v.stats.triangles)} triangles`, v.stats.materials != null && plural(v.stats.materials, 'material')].filter(Boolean).join(' · ') : '';
+    const actions = [];
+    const canPublish = can('version.create', 'asset.update');
+    if (v.status === 'draft') {
+      actions.push(
+        h(
+          'button',
+          {
+            class: 'btn',
+            type: 'button',
+            disabled: v.processing !== 'ready' || !canPublish,
+            title: v.processing !== 'ready' ? 'A version can be published once Lepoly has processed it.' : canPublish ? null : cannot('publish versions'),
+            onclick: (event) =>
+              withPending(event.currentTarget, 'Publishing…', async () => {
+                const done = await attempt(() => lp('POST', `/assets/${asset.id}/versions/${v.id}/publish`), slot);
+                if (done) await loadDrawer(asset.id);
+              }),
+          },
+          'Publish',
+        ),
+      );
+    } else if (!v.current) {
+      actions.push(
+        h(
+          'button',
+          {
+            class: 'btn',
+            type: 'button',
+            disabled: !canPublish,
+            title: canPublish ? null : cannot('change the current version'),
+            onclick: (event) =>
+              withPending(event.currentTarget, 'Switching…', async () => {
+                const done = await attempt(() => lp('POST', `/assets/${asset.id}/versions/${v.id}/make-current`), slot);
+                if (done) await loadDrawer(asset.id);
+              }),
+          },
+          'Make current',
+        ),
+      );
+    }
+    actions.push(downloadEl(asset, v, 'glb', slot), downloadEl(asset, v, 'original', slot));
+    if (!v.current) {
+      actions.push(
+        h(
+          'button',
+          {
+            class: 'btn btn-text lib-text-danger',
+            type: 'button',
+            disabled: !can('version.delete'),
+            title: can('version.delete') ? null : cannot('delete versions'),
+            onclick: async () => {
+              const ok = await ask({
+                title: `Delete version ${v.number} of “${asset.name}”?`,
+                body: `Its files go from Lepoly; the other versions stay. Version numbers are never reused. This can’t be undone.`,
+                confirm: `Delete version ${v.number}`,
+                destructive: true,
+              });
+              if (!ok) return;
+              const done = await attempt(() => lp('DELETE', `/assets/${asset.id}/versions/${v.id}`), slot);
+              if (done !== null) await loadDrawer(asset.id);
+            },
+          },
+          'Delete',
+        ),
+      );
+    }
+    return h(
+      'li',
+      { class: `lib-version${v.current ? ' is-current' : ''}` },
+      h('div', { class: 'lib-version-head' }, h('b', { class: 'num' }, `v${v.number}`), h('span', { class: 'lib-muted' }, status.join(' · ')), h('span', { class: 'lib-muted num' }, bytes(v.original?.sizeBytes))),
+      v.note && h('p', { class: 'lib-version-note' }, v.note),
+      (stats || v.publishedAt || v.createdAt) && h('p', { class: 'lib-muted' }, [stats, date(v.publishedAt ?? v.createdAt)].filter(Boolean).join(' · ')),
+      v.failure && h('p', { class: 'error-text' }, v.failure.message ?? v.failure.code),
+      h('div', { class: 'lib-row lib-version-actions' }, actions),
+    );
+  }
+
+  /**
+   * Getting a file is two steps: the GLB is prepared on demand, then a signed link is made. The link
+   * shows up for a click (a navigation), because a page may only fetch from this computer.
+   */
+  function downloadEl(asset, v, file, slot) {
+    const key = `${v.id}:${file}`;
+    const known = state.drawer.downloads[key];
+    if (known?.url) {
+      return h('a', { class: 'btn', href: known.url, target: '_blank', rel: 'noopener', download: known.fileName ?? '' }, `Download ${file === 'glb' ? 'GLB' : 'original'}${known.sizeBytes ? ` · ${bytes(known.sizeBytes)}` : ''}`);
+    }
+    const unavailable = file === 'glb' && (v.status === 'draft' || v.processing !== 'ready') ? 'A GLB can be made once the version is published and processed.' : null;
+    return h(
+      'button',
+      {
+        class: 'btn btn-text',
+        type: 'button',
+        disabled: Boolean(unavailable),
+        title: unavailable,
+        onclick: (event) =>
+          withPending(event.currentTarget, file === 'glb' ? 'Preparing GLB…' : 'Getting link…', async () => {
+            await attempt(async () => {
+              const base = `/assets/${asset.id}/versions/${v.id}`;
+              if (file === 'glb') {
+                let exp = (await lp('POST', `${base}/exports`, { body: { format: 'glb' } })).data;
+                while (exp?.status !== 'ready') {
+                  if (exp?.status === 'failed') throw new LibError(422, { code: 'EXPORT_FAILED', message: 'Lepoly could not prepare a GLB of this version.' });
+                  const { data, retryAfter } = await lp('GET', `${base}/exports/glb`);
+                  exp = data;
+                  if (exp?.status !== 'ready') await sleep(Math.max(2, retryAfter ?? 3) * 1000);
+                }
+              }
+              const link = await get(`${base}/download`, { file });
+              if (state.drawer?.assetId !== asset.id) return;
+              state.drawer.downloads[key] = link;
+              renderDrawer();
+            }, slot);
+          }),
+      },
+      file === 'glb' ? 'Get GLB' : 'Get original',
+    );
+  }
+
+  function onVersionChosen(file) {
+    els.versionInput.value = '';
+    if (!file || !state.drawer) return;
+    queueUpload({ file, assetId: state.drawer.assetId });
+    flash(`Uploading ${file.name} as a new version of ${state.drawer.asset?.name ?? 'this model'}. It arrives as a draft: publish it when it’s ready.`);
+  }
+
+  // ---- start -------------------------------------------------------------------------------------
+
+  function renderAll() {
+    renderAccount();
+    renderLibraries();
+    renderCollections();
+    renderHead();
+    renderGrid();
+  }
+
+  async function refresh() {
+    clearError();
+    renderAll();
+    try {
+      const [key, plan] = await Promise.all([
+        get('/key').catch(() => null),
+        state.plan ? Promise.resolve(state.plan) : fetch('/api/plan').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      ]);
+      state.key = key;
+      state.plan = plan;
+      await loadLibraries();
+      renderAll();
+      if (state.libraryId) await Promise.all([loadCollections().catch(showError), loadAssets(true)]);
+      renderHead();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  refresh();
+  return { refresh };
+}

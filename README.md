@@ -1,11 +1,14 @@
 # Sketchfab → Lepoly
 
-Move your 3D models from [Sketchfab](https://sketchfab.com) to [Lepoly](https://lepoly.com): the files, their names, descriptions, tags and licenses, and your collections. Pick the models in a browser and watch each one travel: downloaded from Sketchfab, uploaded to Lepoly, processed and ready.
+Move your 3D models from [Sketchfab](https://sketchfab.com) to [Lepoly](https://lepoly.com): the files, their names, descriptions, tags and licenses, and your collections. Pick the models in a browser and watch each one travel: downloaded from Sketchfab, uploaded to Lepoly, processed and ready. Then manage them in Lepoly from the same app: everything the Lepoly API can do, it can do.
 
 ![Moving 69 models: each card shows where its model is between Sketchfab and Lepoly](docs/moving.png)
 
 - **Runs on your computer.** Your keys go to Sketchfab and Lepoly and nowhere else, and are forgotten when you stop the program.
-- **Zero dependencies.** Node.js and the code in this repository, nothing else. Read every line that touches your keys.
+- **Knows your Lepoly plan.** Before anything moves it checks your plan's storage, per-file limit and daily allowance, and says what won't fit. Every refusal from Lepoly comes with what it means and what to do.
+- **Optimized now, full quality later.** Send a lighter GLB that fits a small plan, keep the full-quality file, and send it as a new version of the same asset when you have room.
+- **Full control.** Choose exactly which models move; filter by size or by what's already in Lepoly; remove models from Lepoly; and manage libraries, collections, assets and versions in the Lepoly tab.
+- **No required dependencies.** Node.js and the code in this repository. Optimizing uses optional packages ([glTF Transform](https://gltf-transform.dev), [meshoptimizer](https://github.com/zeux/meshoptimizer), [sharp](https://sharp.pixelplumbing.com)) that install with it; without them everything else still works.
 - **Safe to stop.** Pause, close the terminal, run it again tomorrow: models already in Lepoly are skipped, and nothing is ever created twice.
 - **Keeps a copy.** Every file, its Sketchfab metadata and thumbnail are saved locally next to a manifest that maps each Sketchfab model to its Lepoly asset.
 
@@ -55,6 +58,39 @@ Things Lepoly has no place for (likes, views, comments, annotations, the viewer'
 
 When the format you chose doesn't exist for a model, the next one Lepoly accepts is sent instead, and the card says so.
 
+## Lepoly plans and limits
+
+Lepoly's plans limit storage, the size of one file and the models a space takes per day. The API has no route that reports a plan, so the app finds out the way Lepoly documents as free: it announces a file larger than any plan takes, which Lepoly checks against the plan before a single byte moves and does not count as a model, and reads the refusal. From that it knows your plan and whether your space is over it.
+
+| Before a move | What the app does |
+| --- | --- |
+| Space over its plan (read-only) | Says so at the top, disables Move, and offers Compare plans, Check again, and a shortcut to the models already in Lepoly so you can remove some |
+| A file over the per-file limit | Tags the model "Over plan limit" and skips its download; optimizing may bring it under |
+| Selection bigger than the plan's storage | Warns, and suggests optimizing or moving fewer |
+| More models than the daily allowance | Says how many days it takes |
+
+| During a move | |
+| --- | --- |
+| `PLAN_DAILY_MODEL_UPLOADS_REACHED`, `API_QUOTA_EXCEEDED` | The move waits and carries on by itself when Lepoly accepts models again (the app checks hourly; the API quota at 00:00 UTC). The model that hit the limit keeps its upload, so the retry costs one request. |
+| `PLAN_STORAGE_QUOTA_EXCEEDED`, `PLAN_SPACE_OVER_PLAN` | The move stops before the next model; nothing is marked failed. Upgrade, optimize or remove models, then Resume. |
+| `PLAN_UPLOAD_TOO_LARGE` | That model fails with the limit named; the rest carry on. |
+
+Plan numbers come from [lepoly.com/pricing](https://lepoly.com/pricing) (December 2026) and are used only to warn early; Lepoly's own answer always wins. Sizes are in binary units, as Lepoly counts them (500 MB = 500 × 1024² bytes).
+
+## Optimized now, full quality later
+
+Choose **Optimized now, full quality later** (or `--optimize`) and each model goes up as a lighter GLB:
+
+- textures resized to at most 2048 px, in their original format;
+- meshes simplified as far as they go without moving the surface more than 0.05% of the model's size, with the edges of texture islands locked so textures don't smear;
+- plain glTF, with no Draco, Meshopt or WebP extension, so anything that reads GLB reads it.
+
+On 1M-triangle shoe scans from Sketchfab it takes a 35 MB file to about 17 MB (450 k triangles) in a second or two, and side by side the result is hard to tell from the original. Most scans' weight is in the mesh, so the saving depends on how dense it is; a model that is mostly texture shrinks only if its textures are over 2048 px. The full-quality file stays in the export folder whatever "Keep a copy" says, and the manifest remembers it. When your plan has room, **Send full quality** (or `sketchfab-to-lepoly upgrade`) uploads it as a new version of the same asset, publishes it and makes it current; the optimized version stays in the asset's history.
+
+## Your Lepoly library
+
+The **Lepoly library** tab works on everything the key can reach, through every route of the [Lepoly API](https://api.lepoly.com/v1/quickstart): browse and search libraries; create libraries and delete empty ones; upload new models from your computer; rename assets and edit their descriptions; list versions, upload a new one, publish a draft, make a version current, delete one, and download any version's GLB or original; create, rename and delete collections and add or take out assets; delete assets. Anything that deletes asks first, names what goes, and says it can't be undone. A `manage` key unlocks all of it; an `edit` key can't delete.
+
 ## Keep your keys in 1Password
 
 Save the keys as 1Password items, then point a `.env` file at them with [secret references](https://developer.1password.com/docs/cli/secret-references/):
@@ -79,6 +115,9 @@ export SKETCHFAB_API_TOKEN=… LEPOLY_API_KEY=…
 npx github:chrispmonkey/sketchfab-to-lepoly list                      # your models and their sizes
 npx github:chrispmonkey/sketchfab-to-lepoly migrate --dry-run          # what would move
 npx github:chrispmonkey/sketchfab-to-lepoly migrate --library my-assets
+npx github:chrispmonkey/sketchfab-to-lepoly migrate --optimize --wait  # lighter files; wait out daily limits
+npx github:chrispmonkey/sketchfab-to-lepoly upgrade                    # send the held-back full-quality files
+npx github:chrispmonkey/sketchfab-to-lepoly remove --models <uid> --yes  # delete moved models from Lepoly
 ```
 
 | Option | |
@@ -89,6 +128,9 @@ npx github:chrispmonkey/sketchfab-to-lepoly migrate --library my-assets
 | `--out <dir>` | Where copies and the manifest go. Default `./sketchfab-export`. |
 | `--no-keep` | Don't keep local copies (the manifest is still written). |
 | `--no-tags`, `--no-collections` | Leave tags out of descriptions; don't recreate collections. |
+| `--optimize` | Send a lighter GLB now; keep the full-quality file for `upgrade`. |
+| `--wait` | At a daily limit, wait and carry on instead of stopping. |
+| `--yes` | Confirm `remove`. |
 | `--concurrency <n>` | Models in flight at once. Default 3. |
 | `--port <n>`, `--no-open` | For the browser app. |
 
@@ -98,7 +140,7 @@ npx github:chrispmonkey/sketchfab-to-lepoly migrate --library my-assets
 - Closing the tab doesn't stop anything: the terminal does the work. Open the page again to see where it is.
 - Every model that lands is recorded in `manifest.json`. On the next run, models already in that library are skipped after checking they still exist in Lepoly.
 - Uploads use Lepoly's idempotency keys, so a retry after a dropped connection can't create a duplicate asset.
-- If Lepoly's plan or daily budget refuses more models (`PLAN_DAILY_MODEL_UPLOADS_REACHED`, `PLAN_STORAGE_QUOTA_EXCEEDED`, `API_QUOTA_EXCEEDED`), the move stops before the next model, which stays queued rather than failed. Press **Resume** when the limit resets.
+- Plan limits stop the queue without failing models; see [Lepoly plans and limits](#lepoly-plans-and-limits).
 - Short rate limits from either service are waited out automatically.
 
 ## Troubleshooting
@@ -121,7 +163,7 @@ For each model, three steps, the three segments on each card:
 
 After the last model, collections are created and filled. The code is in [`src/`](src): `sketchfab.js` and `lepoly.js` are the two API clients, `migrator.js` the queue, `server.js` the local app, and [`web/`](web) the interface.
 
-The local server listens on `127.0.0.1` only, rejects requests whose `Host` or `Origin` isn't its own (no DNS rebinding, no cross-site requests), and serves the page with a strict Content Security Policy.
+The local server listens on `127.0.0.1` only, rejects requests whose `Host` or `Origin` isn't its own (no DNS rebinding, no cross-site requests), and serves the page with a strict Content Security Policy. The Lepoly tab reaches Lepoly through `/api/lepoly/…`, an allow-list of the API's documented routes on that server: the key never reaches the browser.
 
 ## Development
 
