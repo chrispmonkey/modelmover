@@ -14,7 +14,7 @@
   "scripts": {
     "start": "node bin/sketchfab-to-lepoly.js",
     "migrate": "node bin/sketchfab-to-lepoly.js migrate",
-    "test": "node --test test/"
+    "test": "node --test test/*.test.js"
   },
   "engines": {
     "node": ">=20.6"
