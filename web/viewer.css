@@ -519,9 +519,13 @@ p.vw-muted { margin: 8px 0 0; }
 }
 .vw-node-name > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .vw-node-name > .vw-muted { margin-left: auto; flex: none; }
-.vw-material { width: 100%; padding: 8px 6px; }
-.vw-material-words { display: grid; min-width: 0; flex: 1; }
+/* A material row is a button, and buttons app-wide never wrap; this one holds
+   sentences (its properties and texture list), so it wraps inside its bounds. */
+.vw-material { width: 100%; padding: 8px 6px; align-items: flex-start; white-space: normal; }
+.vw-material-words { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; flex: 1; }
+.vw-material-words > * { min-width: 0; overflow-wrap: anywhere; }
 .vw-material-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vw-material > .num { flex: none; white-space: nowrap; line-height: 20px; }
 .vw-swatch { flex: none; width: 20px; height: 20px; border-radius: 50%; background: var(--fill-2); box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.12); }
 .vw-node-name[aria-current='true'], .vw-material[aria-current='true'] { background: color-mix(in srgb, var(--vw-measure) 16%, transparent); }
 @media (hover: hover) and (pointer: fine) {

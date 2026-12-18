@@ -209,6 +209,8 @@ const VIEWS = [
   { value: 'bottom', label: 'Bottom', key: '6', dir: [0, -1, 0.0001] },
   { value: 'three-quarter', label: 'Three-quarter', key: '0', dir: [1, 0.55, 1.35] },
 ];
+// Lists like "rough 1.00 · double-sided" wrap between items, never inside one.
+const keepTogether = (items) => items.map((item) => String(item).replace(/ /g, '\u00a0'));
 const TEXTURE_SLOTS = [
   ['map', 'Base colour'],
   ['normalMap', 'Normal'],
@@ -2293,7 +2295,7 @@ class Viewer {
             'button',
             { type: 'button', class: 'vw-material', onclick: (event) => highlight(meshes, event.currentTarget) },
             swatch,
-            h('span', { class: 'vw-material-words' }, h('span', { class: 'vw-material-name', text: material.name || `Material ${i + 1}` }), h('span', { class: 'vw-muted', text: facts.join(' · ') }), maps.length ? h('span', { class: 'vw-muted', text: maps.join(', ') }) : null),
+            h('span', { class: 'vw-material-words' }, h('span', { class: 'vw-material-name', text: material.name || `Material ${i + 1}` }), h('span', { class: 'vw-muted', text: keepTogether(facts).join(' · ') }), maps.length ? h('span', { class: 'vw-muted', text: keepTogether(maps).join(', ') }) : null),
             h('span', { class: 'vw-muted num', text: `${meshes.length} ${meshes.length === 1 ? 'mesh' : 'meshes'}` }),
           ),
         );
