@@ -4,6 +4,8 @@
 //
 // mountLibrary(root, { session, pricingUrl, plan }) renders into `root` and returns { refresh() }.
 
+import { dropdown } from '/menu.js';
+
 const ACCEPT = ['.glb', '.gltf', '.obj', '.fbx', '.stl', '.ply', '.usdz', '.usda', '.usdc', '.zip', '.step', '.stp', '.iges', '.igs', '.blend'];
 const PAGE = 48;
 const PENDING_AFTER = 300;
@@ -772,6 +774,9 @@ export function mountLibrary(root, ctx = {}) {
   }
 
   function renderBulk() {
+    // A background refresh must not pull an open menu out from under the pointer; the next
+    // render after it closes catches up.
+    if (els.bulk.querySelector('.dd[aria-expanded="true"]')) return;
     const n = state.selected.size;
     const chosen = state.assets.filter((a) => state.selected.has(a.id));
     els.selectNone.hidden = !n;
@@ -780,25 +785,24 @@ export function mountLibrary(root, ctx = {}) {
       els.bulk.replaceChildren(h('span', { class: 'count num' }, state.query ? plural(state.assets.length, 'result') : ''));
       return;
     }
-    const addSelect = h(
-      'select',
-      {
-        class: 'select lib-add-select',
-        'aria-label': 'Add the selected models to a collection',
-        disabled: !can('collection.update', 'collection.create'),
-        onchange: async (event) => {
-          const value = event.target.value;
-          event.target.value = '';
-          if (value === '__new') {
-            const made = await createCollection(chosen.map((a) => a.id));
-            if (made) await addToCollection(made.id, chosen);
-          } else if (value) await addToCollection(value, chosen);
-        },
+    const others = state.collections.filter((c) => c.id !== state.collectionId);
+    const addSelect = dropdown({
+      mode: 'menu',
+      size: 'small',
+      text: 'Add to collection',
+      label: `Add ${plural(n, 'model')} to a collection`,
+      disabled: !can('collection.update', 'collection.create'),
+      options: [
+        ...others.map((c) => ({ value: c.id, label: c.name, hint: c.assetCount != null ? plural(c.assetCount, 'model') : undefined })),
+        ...(can('collection.create') ? [{ value: '__new', label: 'New collection…', separator: others.length > 0 }] : []),
+      ],
+      onChange: async (value) => {
+        if (value === '__new') {
+          const made = await createCollection(chosen.map((a) => a.id));
+          if (made) await addToCollection(made.id, chosen);
+        } else await addToCollection(value, chosen);
       },
-      h('option', { value: '' }, 'Add to collection…'),
-      state.collections.filter((c) => c.id !== state.collectionId).map((c) => h('option', { value: c.id }, c.name)),
-      can('collection.create') && h('option', { value: '__new' }, 'New collection…'),
-    );
+    });
     const actions = [h('span', { class: 'count num' }, `${n} selected`), addSelect];
     if (state.collectionId) {
       actions.push(h('button', { class: 'btn', type: 'button', disabled: !can('collection.update'), onclick: (event) => removeFromCollection(chosen, event.currentTarget) }, 'Take out of collection'));

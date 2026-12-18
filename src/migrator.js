@@ -158,6 +158,7 @@ export class Migrator extends EventEmitter {
     return {
       status: this.status,
       blocked: this.blocked,
+      cooldown: this.cooldownUntil > Date.now() ? { until: new Date(this.cooldownUntil).toISOString(), service: this.cooldownService } : null,
       options: this.options,
       outDir: this.outDir,
       total: this.items.size,
@@ -273,6 +274,9 @@ export class Migrator extends EventEmitter {
     this.activeWorkers++;
     try {
       while (this.status === 'running') {
+        // Resting after a rate limit: wait it out here, still able to pause.
+        while (this.status === 'running' && this.cooldownUntil > Date.now()) await sleep(Math.min(5000, this.cooldownUntil - Date.now()));
+        if (this.status !== 'running') break;
         const item = this.nextQueued();
         if (!item) break;
         const task = item.task;
@@ -492,6 +496,18 @@ export class Migrator extends EventEmitter {
   fail(item, error) {
     const stage = item.stage === 'uploading' ? 'upload' : item.stage === 'processing' ? 'process' : 'download';
     const apiError = error instanceof ApiError ? error : null;
+    if (apiError?.code === 'RATE_LIMITED' && (item.rateLimited ?? 0) < 6) {
+      // Asked to slow down, and the retries weren't enough: not this model's fault. Put it back
+      // and let every worker rest, a little longer each time (2, 4, 8 … up to 15 minutes).
+      item.rateLimited = (item.rateLimited ?? 0) + 1;
+      Object.assign(item, { stage: 'queued', progress: 0, downloadedBytes: 0, uploadedBytes: 0, note: `${apiError.service} asked to slow down; trying again shortly.` });
+      this.touch(item);
+      const rest = Math.min(15 * 60_000, 60_000 * 2 ** item.rateLimited);
+      this.cooldownUntil = Math.max(this.cooldownUntil ?? 0, Date.now() + rest);
+      this.cooldownService = apiError.service;
+      this.emit('run', this.summary());
+      return;
+    }
     if (apiError && BLOCKING_CODES.has(apiError.code)) {
       // The plan or the key is the problem, not this model: put it back and stop the queue.
       Object.assign(item, { stage: 'queued', progress: 0, downloadedBytes: 0, uploadedBytes: 0 });

@@ -536,3 +536,71 @@ dialog.confirm p { margin: 0 0 12px; color: var(--ink-2); }
 .select-small { flex: none; }
 .notice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; }
 .notice:has(.notice-actions) { max-width: none; }
+
+/* ---- dropdowns (web/menu.js): the browser's <select>, in this app's look --------------------- */
+.dd {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; min-height: 44px; padding: 0 12px;
+  border: 1px solid var(--line); border-radius: var(--r-control);
+  background: var(--surface); color: var(--ink);
+  font-size: var(--t-input); text-align: start; cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+.dd-small { width: auto; min-height: 40px; font-size: var(--t-body); flex: none; }
+.dd-face { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dd > svg { flex: none; color: var(--ink-3); transition: transform var(--d-pop) var(--ease-out); }
+.dd[aria-expanded='true'] { border-color: var(--ink-3); }
+.dd[aria-expanded='true'] > svg { transform: rotate(180deg); }
+.dd:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.dd:disabled { cursor: not-allowed; opacity: 0.5; }
+@media (hover: hover) and (pointer: fine) { .dd:not(:disabled):hover { border-color: var(--ink-3); } }
+
+.dd-list {
+  position: fixed; z-index: 1000;
+  max-width: min(360px, calc(100vw - 16px)); overflow-y: auto; overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--line); border-radius: var(--r-card);
+  background: var(--surface); color: var(--ink);
+  box-shadow: 0 1px 2px oklch(0 0 0 / 0.06), 0 12px 32px oklch(0 0 0 / 0.14);
+  font-size: var(--t-body);
+  animation: dd-in var(--d-pop) var(--ease-out);
+}
+.dd-list:focus { outline: none; }
+.dd-list.dd-instant { animation: none; }
+.dd-list.dd-leaving { opacity: 0; transition: opacity 120ms cubic-bezier(0.55, 0, 1, 0.45); pointer-events: none; }
+@keyframes dd-in { from { opacity: 0; transform: scale(0.97); } }
+.dd-item {
+  display: flex; align-items: flex-start; gap: 8px;
+  min-height: 36px; padding: 8px 10px 8px 8px; border-radius: calc(var(--r-card) - 4px);
+  cursor: pointer; outline: none; user-select: none;
+}
+.dd-item:focus { background: var(--fill-2); }
+.dd-item[aria-disabled='true'] { color: var(--ink-3); cursor: default; }
+.dd-mark { flex: none; display: grid; place-items: center; width: 16px; height: 20px; }
+.dd-words { display: grid; min-width: 0; }
+.dd-label { line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dd-hint { color: var(--ink-3); font-size: var(--t-meta); line-height: 16px; }
+.dd-sep { height: 1px; margin: 4px 6px; background: var(--line); }
+@media (pointer: coarse) { .dd-item { min-height: 44px; align-items: center; } }
+@media (prefers-reduced-motion: reduce) {
+  .dd > svg, .dd { transition: none; }
+  .dd-list { animation: none; }
+  .dd-list.dd-leaving { transition: none; }
+}
+
+/* ---- cards keep one size, whatever their state ---------------------------------------------------
+   A grid item won't shrink below its content's width unless told to: a long one-line error made a
+   failed card wider than its column (and its 16:9 image taller) and pushed Retry off the card.
+   Every row of the body is one line; long text ends in an ellipsis, with the whole text in the
+   status's title. */
+.grid > .card { min-width: 0; }
+.card .thumb { overflow: hidden; }
+.card .thumb img { display: block; }
+.card .body { min-width: 0; }
+.card:not(.lib-card) .body { grid-template-rows: 20px 18px; }
+.card:not(.lib-card) .body:has(.relay:not([hidden])) { grid-template-rows: 20px 18px 12px 18px; }
+.card .body > * { min-width: 0; }
+.card .status { overflow: hidden; white-space: nowrap; }
+.card .status > * { flex: none; }
+.card .status > .why, .card .status > span:first-child:not(.tag) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.card .status .btn-text { min-height: 0; padding: 0; }

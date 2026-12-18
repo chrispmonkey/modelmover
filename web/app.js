@@ -1,6 +1,8 @@
 // Sketchfab → Lepoly: the browser half. One store, a few render functions, cards built once and
 // updated in place so progress glides instead of flickering.
 
+import { dropdown } from '/menu.js';
+
 const app = document.getElementById('app');
 const accountsEl = document.getElementById('accounts');
 
@@ -592,17 +594,21 @@ function renderToolbar(rebuild = false) {
       els.selCount = h('span', { class: 'count num' });
       els.selectShown = h('button', { class: 'btn btn-text', type: 'button', onclick: () => setAll(true) });
       els.haveChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Show' });
-      const sizeSelect = h(
-        'select',
-        { class: 'select select-small', 'aria-label': 'File size', onchange: (event) => ((state.size = event.target.value), renderToolbar(), applyFilter()) },
-        Object.entries(SIZE_BUCKETS).map(([id, bucket]) => h('option', { value: id, selected: state.size === id, text: bucket.label })),
-      );
-      els.overOption = sizeSelect.querySelector('option[value="over"]');
-      const sortSelect = h(
-        'select',
-        { class: 'select select-small', 'aria-label': 'Sort', onchange: (event) => ((state.sort = event.target.value), sortCards()) },
-        Object.entries(SORTS).map(([id, [label]]) => h('option', { value: id, selected: state.sort === id, text: label })),
-      );
+      const sizeSelect = dropdown({
+        label: 'File size',
+        size: 'small',
+        value: state.size,
+        options: Object.entries(SIZE_BUCKETS).map(([id, bucket]) => ({ value: id, label: bucket.label, hidden: id === 'over' })),
+        onChange: (value) => ((state.size = value), renderToolbar(), applyFilter()),
+      });
+      els.sizeSelect = sizeSelect;
+      const sortSelect = dropdown({
+        label: 'Sort',
+        size: 'small',
+        value: state.sort,
+        options: Object.entries(SORTS).map(([id, [label]]) => ({ value: id, label })),
+        onChange: (value) => ((state.sort = value), sortCards()),
+      });
       els.toolbar.replaceChildren(
         h('div', { class: 'toolbar-row' }, searchWrap, els.haveChips, sizeSelect, sortSelect),
         h(
@@ -617,7 +623,7 @@ function renderToolbar(rebuild = false) {
       );
     } else {
       els.chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Show' });
-      els.toolbar.replaceChildren(searchWrap, h('span', { class: 'spacer' }), els.chips);
+      els.toolbar.replaceChildren(h('div', { class: 'toolbar-row' }, searchWrap, els.chips));
     }
   }
   if (key === 'select') {
@@ -639,9 +645,7 @@ function renderToolbar(rebuild = false) {
       chip.setAttribute('aria-pressed', String(state.have === id));
       chip.lastChild.textContent = n.toLocaleString();
     });
-    els.overOption.hidden = !state.plan?.maxUploadBytes;
-    if (els.overOption.hidden) els.overOption.textContent = SIZE_BUCKETS.over.label;
-    else els.overOption.textContent = `Over ${bytes(state.plan.maxUploadBytes)} (plan limit)`;
+    els.sizeSelect.setOption('over', state.plan?.maxUploadBytes ? { hidden: false, label: `Over ${bytes(state.plan.maxUploadBytes)} (plan limit)` } : { hidden: true, label: SIZE_BUCKETS.over.label });
     const shown = visibleModels().filter((model) => model.available).length;
     const filtered = state.query || state.have !== 'all' || state.size !== 'any';
     els.selectShown.textContent = filtered ? `Select the ${shown.toLocaleString()} shown` : 'Select all';
@@ -916,25 +920,26 @@ function option({ type, name, value, checked, title, detail, badge, onchange }) 
 
 function buildSelectSlip() {
   const libs = state.libraries ?? [];
-  const librarySelect = h(
-    'select',
-    {
-      class: 'select',
-      'aria-label': 'Lepoly library',
-      onchange: (event) => {
-        if (event.target.value === '__new') {
-          state.creatingLibrary = true;
-          renderSlip();
-          els.newLibraryInput?.focus();
-        } else {
-          state.options.libraryId = event.target.value;
-          renderSlip();
-        }
-      },
+  const librarySelect = dropdown({
+    label: 'Lepoly library',
+    value: state.options.libraryId,
+    text: 'Choose a library',
+    options: [
+      ...libs.map((library) => ({ value: library.id, label: library.name, hint: library.assetCount ? plural(library.assetCount, 'model') : 'Empty' })),
+      { value: '__new', label: 'New library…', separator: libs.length > 0 },
+    ],
+    onChange: (value) => {
+      if (value === '__new') {
+        librarySelect.setValue(state.options.libraryId); // the face keeps showing the real choice
+        state.creatingLibrary = true;
+        renderSlip();
+        els.newLibraryInput?.focus();
+      } else {
+        state.options.libraryId = value;
+        renderSlip();
+      }
     },
-    libs.map((library) => h('option', { value: library.id, selected: library.id === state.options.libraryId }, `${library.name}${library.assetCount ? ` (${plural(library.assetCount, 'model')})` : ''}`)),
-    h('option', { value: '__new', text: 'New library…' }),
-  );
+  });
 
   let newLibrary = null;
   if (state.creatingLibrary || !libs.length) {
@@ -1332,7 +1337,7 @@ function updateRunSlip() {
   const c = run.counts;
   const inFlight = c.downloading + c.uploading + c.processing;
   const text = {
-    running: inFlight ? `Moving ${plural(inFlight, 'model')}` : 'Moving',
+    running: run.cooldown && !inFlight ? `${run.cooldown.service} asked to slow down · carrying on at ${timeOf(run.cooldown.until)}` : inFlight ? `Moving ${plural(inFlight, 'model')}` : 'Moving',
     pausing: 'Pausing',
     paused: 'Paused',
     blocked: run.blocked?.autoResumeAt ? `Waiting for Lepoly until ${timeOf(run.blocked.autoResumeAt)}` : 'Stopped by Lepoly',

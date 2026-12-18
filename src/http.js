@@ -49,6 +49,7 @@ function isNetworkError(error) {
 /**
  * fetch with a retry policy.
  * - 429 with retry-after <= 60s: wait and retry (a per-minute limit). Longer: give up (a daily quota).
+ * - 429 with no retry-after (Sketchfab's download links): back off 10 s, 20 s, 40 s.
  * - 5xx and network errors: retry with backoff.
  * - parseError(response, body) turns a failed response into an ApiError.
  */
@@ -80,6 +81,11 @@ export async function fetchWithRetry(service, url, init, { parseError, attempts 
     const retryAfter = Number(response.headers.get('retry-after'));
     error.retryAfter = Number.isFinite(retryAfter) ? retryAfter : undefined;
 
+    const unsaid = response.status === 429 && !response.headers.get('retry-after');
+    if (unsaid && attempt < attempts - 1) {
+      await sleep(10_000 * 2 ** attempt, signal);
+      continue;
+    }
     const shortWait = response.status === 429 && Number.isFinite(retryAfter) && retryAfter <= 60;
     const conflictInUse = response.status === 409 && error.code === 'IDEMPOTENCY_KEY_IN_USE';
     if ((shortWait || conflictInUse) && attempt < attempts - 1) {
