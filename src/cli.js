@@ -1,0 +1,301 @@
+// The command line for any pair but Sketchfab → Lepoly (that one keeps the migrator in bin/).
+// Pure helpers first (tested on their own), then the commands, which print and set the exit code.
+import { stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { extname, resolve, sep } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { PROVIDERS, createProvider } from './providers/index.js';
+import { Transfer } from './transfer.js';
+import { formatBytes } from './util.js';
+
+/** A mistake in the command: exit code 2, and the message says what to change. */
+export class UsageError extends Error {
+  constructor(message) {
+    super(message);
+    this.code = 'USAGE';
+    this.exitCode = 2;
+  }
+}
+
+export const LEGACY = { from: 'sketchfab', to: 'lepoly' };
+
+/** The pair the options name, checked against what each provider can be. */
+export function pickPair(args) {
+  const from = (args.from ?? LEGACY.from).toLowerCase();
+  const to = (args.to ?? LEGACY.to).toLowerCase();
+  for (const [flag, id] of [['--from', from], ['--to', to]]) {
+    if (!PROVIDERS[id]) throw new UsageError(`Unknown ${flag} "${id}". Use ${Object.keys(PROVIDERS).join(', ')}.`);
+  }
+  if (!PROVIDERS[from].capabilities.source) throw new UsageError(`${PROVIDERS[from].name} can’t be where models come from.`);
+  if (!PROVIDERS[to].capabilities.destination) throw new UsageError(`${PROVIDERS[to].name} can’t be where models go.`);
+  return { from, to, legacy: from === LEGACY.from && to === LEGACY.to };
+}
+
+const expand = (path) => resolve(path.replace(/^~(?=$|[\\/])/, homedir()));
+const list = (value) => String(value ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+
+/**
+ * The adapter config for one side, from the options and the environment. Credentials only ever
+ * come from the environment, so they stay out of shell history. Throws UsageError when one is missing.
+ */
+export function sideConfig(side, id, args, env = process.env) {
+  const flag = (name) => `--${side === 'source' ? 'from' : 'to'}-${name}`;
+  if (id === 'sketchfab') {
+    const token = env.SKETCHFAB_API_TOKEN || env.SKETCHFAB_TOKEN;
+    if (!token) throw new UsageError('Set SKETCHFAB_API_TOKEN (or put it in a .env file).');
+    return side === 'destination' ? { token, publish: args.publish === true, private: args.private === true } : { token };
+  }
+  if (id === 'lepoly') {
+    const key = env.LEPOLY_API_KEY;
+    if (!key) throw new UsageError('Set LEPOLY_API_KEY (or put it in a .env file).');
+    if (side === 'source') return { key, libraryIds: args.library ? list(args.library) : null };
+    return { key, includeTags: args['no-tags'] !== true };
+  }
+  if (id === 'local') {
+    const dir = side === 'source' ? args['from-dir'] : args['to-dir'];
+    if (!dir) throw new UsageError(`Name the folder with ${flag('dir')} <path>.`);
+    return { path: expand(dir) };
+  }
+  if (id === 's3') {
+    const accessKeyId = env.S3_ACCESS_KEY_ID;
+    const secretAccessKey = env.S3_SECRET_ACCESS_KEY;
+    if (!accessKeyId || !secretAccessKey) throw new UsageError('Set S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY (or put them in a .env file).');
+    if (!args['s3-bucket']) throw new UsageError('Name the bucket with --s3-bucket <name>.');
+    const bucket = args['s3-bucket'];
+    if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) throw new UsageError('Bucket names are 3 to 63 lower-case letters, digits, dots and hyphens.');
+    if (args['s3-endpoint'] && !/^https?:\/\/[^\s/]+/.test(args['s3-endpoint'])) throw new UsageError('--s3-endpoint is a web address, such as https://<account>.r2.cloudflarestorage.com.');
+    return {
+      accessKeyId,
+      secretAccessKey,
+      bucket,
+      ...(args['s3-endpoint'] ? { endpoint: args['s3-endpoint'] } : {}),
+      ...(args['s3-region'] ? { region: args['s3-region'] } : {}),
+      ...(args['s3-prefix'] ? { prefix: args['s3-prefix'] } : {}),
+    };
+  }
+  throw new UsageError(`Unknown provider "${id}".`);
+}
+
+/** Both sides at once, with the checks that need both (one S3 side; a destination inside the source). */
+export async function pairConfig(pair, args, env = process.env) {
+  const source = sideConfig('source', pair.from, args, env);
+  const destination = sideConfig('destination', pair.to, args, env);
+  if (pair.from === 's3' && pair.to === 's3') throw new UsageError('The CLI takes one bucket (--s3-…) for one side. Copy bucket to bucket in the app, or through a local folder.');
+  if (pair.from === 'local') {
+    const info = await stat(source.path).catch(() => null);
+    if (!info) throw new UsageError(`There’s no folder or .zip at ${source.path}.`);
+    if (info.isFile() && extname(source.path).toLowerCase() !== '.zip') throw new UsageError(`${source.path} is a file. Give the folder it is in, or a .zip.`);
+  }
+  if (pair.to === 'local') {
+    if (extname(destination.path).toLowerCase() === '.zip') throw new UsageError('A .zip can only be read. Give --to-dir a folder; it is made if it doesn’t exist.');
+    if ((await stat(destination.path).catch(() => null))?.isFile()) throw new UsageError(`${destination.path} is a file. Give --to-dir a folder.`);
+    if (pair.from === 'local' && (destination.path === source.path || destination.path.startsWith(source.path + sep))) {
+      throw new UsageError('Copy into a folder outside the source folder, or the copies would be read as new models.');
+    }
+  }
+  return { source, destination };
+}
+
+/** The models --models names (ids or exact names), or all of them. Throws when a name matches nothing. */
+export function chooseModels(models, wanted, idOf = (m) => m.sourceId) {
+  if (!wanted) return models;
+  const names = list(wanted);
+  const chosen = [];
+  const missing = [];
+  for (const name of names) {
+    const found = models.filter((m) => idOf(m) === name || m.name === name);
+    if (found.length) chosen.push(...found);
+    else missing.push(name);
+  }
+  if (missing.length) throw new UsageError(`No model has the id or name ${missing.map((m) => `"${m}"`).join(', ')}. See them with: sketchfab-to-lepoly list`);
+  return [...new Map(chosen.map((m) => [idOf(m), m])).values()];
+}
+
+/** --format checked against what the source offers (its first is the default). */
+export function chooseFormat(provider, format) {
+  const formats = provider.capabilities.formats?.out ?? [];
+  if (!format) return formats[0];
+  if (!formats.includes(format)) throw new UsageError(`${provider.name} offers ${formats.join(', ') || 'one file'} for --format, not "${format}".`);
+  return format;
+}
+
+export function concurrencyOf(value, fallback) {
+  if (value === undefined) return fallback;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1) throw new UsageError('--concurrency is a whole number from 1 to 4.');
+  return Math.min(n, 4);
+}
+
+// ---- commands --------------------------------------------------------------------------------
+
+const tty = () => process.stdout.isTTY;
+const dim = (text) => (tty() ? `\x1b[2m${text}\x1b[0m` : text);
+const bold = (text) => (tty() ? `\x1b[1m${text}\x1b[0m` : text);
+
+async function connected(side, id, config) {
+  const provider = createProvider(id, config);
+  try {
+    await provider.connect();
+  } catch (error) {
+    error.message = `${provider.name} (${side}): ${error.message}`;
+    throw error;
+  }
+  return provider;
+}
+
+const where = (provider) => `${provider.name}${provider.scope ? ` (${provider.scope})` : ''}`;
+
+/** `list` for any source but Sketchfab. */
+export async function runList(pair, args) {
+  const config = sideConfig('source', pair.from, args);
+  if (pair.from === 'local' && !(await stat(config.path).catch(() => null))) throw new UsageError(`There’s no folder or .zip at ${config.path}.`);
+  const source = await connected('source', pair.from, config);
+  const models = await source.listModels();
+  let total = 0;
+  for (const model of models) {
+    total += model.sizeBytes ?? 0;
+    const size = model.sizeBytes ? formatBytes(model.sizeBytes) : '?';
+    console.log(`${model.sourceId}  ${size.padStart(8)}  ${model.name}`);
+  }
+  console.log(dim(`\n${models.length} models on ${where(source)}${total ? `, ${formatBytes(total)}` : ''}`));
+}
+
+async function lepolyLibrary(provider, wanted, dryRun) {
+  const libraries = await provider.client.libraries();
+  if (!wanted) {
+    if (libraries.length === 1) return libraries[0];
+    throw new UsageError(`Choose a library with --library. Yours: ${libraries.map((l) => `${l.slug} (${l.name})`).join(', ') || 'none yet'}`);
+  }
+  const lower = wanted.toLowerCase();
+  const found = libraries.find((l) => l.id === wanted || l.slug === lower || l.name.toLowerCase() === lower);
+  if (found) return found;
+  if (dryRun) return { id: null, name: wanted, slug: lower };
+  console.log(dim(`Creating the library "${wanted}"…`));
+  return provider.client.createLibrary(wanted, 'Models copied with sketchfab-to-lepoly.');
+}
+
+async function confirm(question) {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return /^y(es)?$/i.test((await rl.question(question)).trim());
+  } finally {
+    rl.close();
+  }
+}
+
+const ACTION = { transfer: 'would copy', skip: 'already there', fail: 'can’t go' };
+
+function printDryRun(report) {
+  const width = Math.max(...report.models.map((m) => ACTION[m.action].length));
+  for (const m of report.models) {
+    const size = m.sizeBytes ? formatBytes(m.sizeBytes) : '';
+    console.log(`  ${ACTION[m.action].padEnd(width)}  ${m.name}${size ? dim(`  ${size}`) : ''}${m.reason ? `  ${m.reason}` : ''}`);
+    for (const w of m.warnings ?? []) console.log(dim(`  ${' '.repeat(width)}  · ${w.text}`));
+  }
+  const fields = Object.entries(report.fields ?? {});
+  if (fields.length) {
+    console.log(`\n${bold('What each field becomes')}`);
+    const pad = Math.max(...fields.map(([f]) => f.length));
+    const HOW = { kept: 'kept', changed: 'adjusted', moved: 'moved', sidecar: 'in model.json', dropped: 'stays behind' };
+    for (const [field, f] of fields) {
+      const how = Object.keys(HOW).filter((k) => f[k] > 0).map((k) => `${HOW[k]} ${f[k]}`);
+      console.log(`  ${field.padEnd(pad)}  ${(f.to ?? []).join(', ') || '—'}${how.length ? dim(`  ${how.join(', ')}`) : dim('  none of these models has one')}`);
+    }
+  }
+  if (report.dropped?.length) console.log(dim(`\nStays behind (no place for it): ${report.dropped.join(', ')}`));
+  const t = report.totals;
+  console.log(`\n${t.transfer} would be copied${t.bytes ? ` (${formatBytes(t.bytes)})` : ''}, ${t.skip} already there, ${t.fail} can’t go. Nothing was downloaded or uploaded.`);
+}
+
+/** `migrate` for any pair but Sketchfab → Lepoly. Resolves with the exit code. */
+export async function runTransfer(pair, args) {
+  const configs = await pairConfig(pair, args);
+  const dryRun = args['dry-run'] === true;
+  const concurrency = concurrencyOf(args.concurrency, 2);
+
+  const source = await connected('source', pair.from, configs.source);
+  const format = chooseFormat(source, args.format);
+  let library = null;
+  if (pair.to === 'lepoly') {
+    // The library is resolved before the plan is read, which needs it.
+    const probe = await connected('destination', 'lepoly', { ...configs.destination, checkPlan: false });
+    if (probe.account?.canUpload === false) throw new UsageError('This Lepoly key can only read. Create a key with the edit or manage preset to copy into Lepoly.');
+    library = await lepolyLibrary(probe, args.library, dryRun);
+    if (library.id) configs.destination.libraryId = library.id;
+  }
+  const destination = await connected('destination', pair.to, configs.destination);
+  if (pair.to === 'sketchfab' && source.id === 'sketchfab') throw new UsageError('Sketchfab to Sketchfab is not a copy this tool makes.');
+
+  let models = await source.listModels();
+  models = chooseModels(models, args.models);
+  const transfer = new Transfer({ source, destination, stateDir: args.out, concurrency });
+  const options = { format, mapCollections: args['no-collections'] !== true, includeTags: args['no-tags'] !== true, ...(pair.to === 'sketchfab' ? { publish: args.publish === true, private: args.private === true } : {}) };
+
+  console.log(`\n${bold(where(source))} → ${bold(library ? `${library.name} in ${destination.name}` : where(destination))}`);
+  if (destination.plan?.name) console.log(dim(`${destination.name} ${destination.plan.name} plan.`));
+  const report = await transfer.dryRun(models, options);
+  const todo = report.models.filter((m) => m.action === 'transfer');
+  if (dryRun) {
+    console.log('');
+    printDryRun(report);
+    return 0;
+  }
+  console.log(`${models.length} models, ${todo.length} to copy${report.totals.bytes ? ` (${formatBytes(report.totals.bytes)})` : ''}, ${report.totals.skip} already there, ${report.totals.fail} can’t go.`);
+  console.log(dim(`A copy, not a move: nothing on ${source.name} is deleted, changed or unpublished.`));
+  if (!todo.length) return report.totals.fail ? 1 : 0;
+  if (!args.yes && process.stdin.isTTY && !(await confirm(`Copy ${todo.length} models? [y/N] `))) {
+    console.log('Nothing copied.');
+    return 1;
+  }
+  console.log('');
+
+  const width = String(models.length).length;
+  let finished = 0;
+  const seen = new Map();
+  transfer.on('items', (items) => {
+    for (const item of items) {
+      if (seen.get(item.key) === item.stage) continue;
+      seen.set(item.key, item.stage);
+      if (!['done', 'skipped', 'failed'].includes(item.stage)) continue;
+      finished++;
+      const mark = item.stage === 'failed' ? '✗' : item.stage === 'skipped' ? '–' : '✓';
+      const tail =
+        item.stage === 'failed'
+          ? `  ${item.error?.explained ? `${item.error.explained.title}. ${item.error.explained.action}` : `${item.error?.code}: ${item.error?.message}`}`
+          : item.stage === 'skipped'
+            ? dim(`  already in ${destination.name}`)
+            : dim(`  ${item.sizeBytes ? formatBytes(item.sizeBytes) : ''}`);
+      console.log(`${String(finished).padStart(width)}/${models.length}  ${mark} ${item.name}${tail}`);
+    }
+  });
+
+  const keepAlive = setInterval(() => {}, 60_000); // the auto-resume timer doesn't hold the process open by itself
+  let run;
+  try {
+    await transfer.start(models, options);
+    for (;;) {
+      run = await transfer.settled();
+      if (run.status === 'blocked' && args.wait && run.blocked?.autoResumeAt) {
+        console.log(dim(`${run.blocked.explained?.title ?? run.blocked.code}. Trying again at ${new Date(run.blocked.autoResumeAt).toLocaleTimeString()}…`));
+        await new Promise((r) => transfer.once('run', r));
+        continue;
+      }
+      break;
+    }
+  } finally {
+    transfer.clearAutoResume();
+    clearInterval(keepAlive);
+    transfer.flush();
+  }
+
+  const c = run.counts;
+  console.log(`\n${bold(`${c.done} copied`)}, ${c.skipped} already there, ${c.failed} failed.`);
+  if (run.blocked) {
+    const e = run.blocked.explained;
+    console.log(e ? `\n${bold(e.title)}. ${e.detail}\n${e.action}` : `Stopped: ${run.blocked.code}: ${run.blocked.message}\nRun the same command again to continue.`);
+    if (e?.waits && !args.wait) console.log(dim('Add --wait to keep going by itself, or run the same command again later.'));
+  }
+  if (run.collections?.made?.length) console.log(dim(`Collections: ${run.collections.made.map((m) => (Number.isFinite(m.models) ? `${m.name} (${m.models})` : m.name)).join(', ')}`));
+  console.log(dim(`Records: ${resolve(args.out, 'transfers.json')}`));
+  return c.failed || run.blocked ? 1 : 0;
+}
