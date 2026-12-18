@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Ways into the 3D viewer from the Move and Library tabs. Small on purpose: the viewer and three.js
 // (web/viewer.js, /vendor/three) load only when someone opens a model.
 

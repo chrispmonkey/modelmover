@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Thingiverse (thingiverse.com) as a provider: a source (the signed-in user's own things, unpublished
 // ones included, with every file of each) and a destination (a new, unpublished thing per model).
 //

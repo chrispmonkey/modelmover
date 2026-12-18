@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Shared HTTP helpers: one error shape for both services, and a retry policy that
 // waits out short rate limits and transient failures but never a long quota.
 

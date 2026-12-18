@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // AWS Signature Version 4, with node:crypto only. Signs requests for S3 and the services that speak
 // its API (Cloudflare R2, Backblaze B2, MinIO…). Checked against AWS's published test vectors
 // (test/sigv4.test.js).

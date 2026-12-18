@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // A small ZIP reader and writer, enough to move 3D models around: read stored and deflated entries
 // (zip64 included) from a file on disk, and write a stored archive of a few files. No dependencies.
 //

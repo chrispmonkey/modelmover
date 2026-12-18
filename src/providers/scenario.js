@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Scenario (scenario.com) as a provider: a source (the project's 3D assets, never its images, video
 // or audio, with their collections) and a destination (the multipart /uploads flow, kind "3d").
 //

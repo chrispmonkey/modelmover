@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Small pieces the app's views share: building elements, icons, numbers and talking to the local API.
 
 export function h(tag, props = {}, ...children) {

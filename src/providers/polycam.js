@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Polycam (poly.cam) as a provider: a source only. The Content Management API
 // (https://poly.cam/docs/api) lists a workspace's captures and converts them to mesh formats, but has
 // no way to upload a finished model (only photo sessions for reconstruction), so it can't be a

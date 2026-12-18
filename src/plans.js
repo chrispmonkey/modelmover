@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Lepoly's plans, and plain-language explanations of every limit the API can refuse with.
 //
 // The API has no route that reports a plan, so the numbers below are the ones published on

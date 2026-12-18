@@ -12,7 +12,8 @@
     "src",
     "web",
     "docs/help",
-    "docs/platforms.md"
+    "docs/platforms.md",
+    "NOTICE"
   ],
   "scripts": {
     "start": "node bin/modelmover.js",

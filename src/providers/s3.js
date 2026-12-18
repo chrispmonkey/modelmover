@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // S3-compatible storage (AWS S3, Cloudflare R2, Backblaze B2, MinIO…) as a provider, in the same
 // layout as a local folder: <prefix><model name>/ holding the files and model.json.
 //

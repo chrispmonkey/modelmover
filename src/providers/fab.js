@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Epic Games Fab as a provider: a source only, read from a folder on this computer.
 //
 // Fab has no public API for a library (https://dev.epicgames.com/documentation/fab). The Epic Games

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Dropbox as a provider, in the same layout as S3 and a local folder: under a root path, one folder
 // per model holding its files, a thumbnail and model.json (written last). As a source it reads
 // folders like these and loose model files too.

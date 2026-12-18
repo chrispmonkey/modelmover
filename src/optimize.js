@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Makes a smaller GLB for the web: simplified meshes and textures no larger than 2048 px, in plain
 // glTF (no Draco, Meshopt or WebP extensions), so anything that reads GLB still reads it.
 //

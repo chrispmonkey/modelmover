@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // The in-app help: markdown articles in docs/help/ (and docs/platforms.md for what moves between each
 // pair), served as text. The browser renders them with web/markdown.js, which escapes everything.
 

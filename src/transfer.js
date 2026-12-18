@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Moves models from any source provider to any destination provider (./providers/), a few at a time:
 // download → upload → process, then collections. The Sketchfab → Lepoly move of migrator.js, made
 // generic.

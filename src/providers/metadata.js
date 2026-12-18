@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // The canonical model record every provider speaks, and the conversions around it: the description
 // footer that carries what a platform has no field for, Sketchfab's tag rules, the model.json sidecar
 // of the folder layouts (Local, S3), and packaging a model's files into one upload.

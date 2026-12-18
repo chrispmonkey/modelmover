@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Model Mover as an MCP server (Model Context Protocol), over stdio.
 //
 // - JSON-RPC 2.0, one message per line on stdin/stdout. stdout carries protocol messages only:

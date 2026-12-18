@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // The 3D viewer: look at a model before, during and after its move, or two of them side by side.
 //
 //   openViewer({ title, sources, initial, compare, returnFocus, instant }) → Promise<{ close() }>

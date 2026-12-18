@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Moving bytes: streaming a signed link to disk (with progress, size checks and brotli), and a
 // streamed multipart/form-data upload of one file (Sketchfab's POST /v3/models).
 

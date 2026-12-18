@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // A dropdown in the app's own look, in place of the browser's <select>.
 //
 //   dropdown({ label, value, options, onChange })                → picks a value (role=listbox)

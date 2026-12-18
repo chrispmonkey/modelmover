@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Lepoly as a provider: a source (libraries → assets, their collections, the current version's
 // original or a GLB export) and a destination (the upload → asset → processing path the
 // Sketchfab migration uses). Wraps the client in ../lepoly.js.

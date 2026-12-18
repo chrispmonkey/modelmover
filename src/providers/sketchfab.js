@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Sketchfab as a provider: a source (the token owner's own models, never purchases, and their
 // collections) and a destination (POST /v3/models, then following status.processing).
 // Wraps the client in ../sketchfab.js.

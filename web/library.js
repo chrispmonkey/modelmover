@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // The Lepoly tab: everything the Lepoly API can do to a space, on this computer.
 // Libraries, models, versions, collections, search, downloads and uploads, through the local proxy
 // (/api/lepoly/…, /api/files). The key stays in the terminal process; this page never sees it.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // The provider registry: every place a 3D model can come from or go to, behind one adapter contract.
 //
 //   import { createProvider } from './providers/index.js';

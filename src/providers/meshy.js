@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Meshy (meshy.ai) as a provider: a source only. Meshy's API v2 (https://docs.meshy.ai/api/v2) lists
 // the API key's account's past tasks and hands back signed links to the models they made, but it has
 // no route that takes a finished model as a library item (Remesh, Retexture and the like take one as

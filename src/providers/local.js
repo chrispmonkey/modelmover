@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // A folder on this computer (or a .zip of one) as a provider.
 //
 // Source: every model file under the folder is a model (glb, gltf with its .bin and textures, obj

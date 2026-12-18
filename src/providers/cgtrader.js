@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // CGTrader (cgtrader.com) as a provider: a destination only. Each model becomes a new DRAFT on the
 // account (POST /v1/models), with its file and thumbnail attached. It is never published.
 //

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // echo3D (echo3d.com) as a provider: a source (the 3D model entries of a collection) and a
 // destination (POST /upload, one entry per model).
 //

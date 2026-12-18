@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Unity Asset Manager (Unity Cloud) as a provider: a source (the 3D assets of one project, with their
 // collections) and a destination (new "3D Model" assets, their files sent through signed URLs).
 //

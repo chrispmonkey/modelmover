@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // The first run: where models come from, where they go, connecting each side with a guide, and a
 // check before anything moves (limits, what travels, a practice run that uploads nothing). Picking,
 // copying and verifying happen in the catalog (web/app.js), which carries on the same steps.

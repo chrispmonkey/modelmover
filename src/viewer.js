@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // The 3D viewer's server half: three.js from node_modules, and the model files the viewer shows.
 //
 //   /vendor/three/…              three's build and examples/jsm files, nothing else. Bare imports

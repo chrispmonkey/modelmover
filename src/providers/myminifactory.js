@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // MyMiniFactory (myminifactory.com) as a provider: a source (the signed-in user's own objects, with
 // their files) and a destination (a new private object per model, through the upload API).
 //

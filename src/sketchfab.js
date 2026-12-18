@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 import { ApiError, fetchWithRetry } from './http.js';
 
 const BASE = 'https://api.sketchfab.com/v3';

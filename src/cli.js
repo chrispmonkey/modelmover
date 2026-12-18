@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // The command line for any pair but Sketchfab → Lepoly (that one keeps the migrator in bin/).
 // Pure helpers first (tested on their own), then the commands, which print and set the exit code.
 import { stat } from 'node:fs/promises';

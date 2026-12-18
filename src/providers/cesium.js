@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Cesium ion (ion.cesium.com) as a provider: a source (the account's own glTF assets, as GLB) and a
 // destination (new assets tiled from a model file: 3D Tiles by default, or a glTF model).
 //

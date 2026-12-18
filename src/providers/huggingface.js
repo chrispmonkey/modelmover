@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Hugging Face Hub (huggingface.co) as a provider: a dataset or model repo, in the same layout as a
 // local folder or a bucket: <prefix><model name>/ holding the files and model.json.
 //

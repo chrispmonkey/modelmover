@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Licenses: one canonical id per license (SPDX for Creative Commons), and how each platform names it.
 //
 // Sketchfab slugs and labels are those of GET https://api.sketchfab.com/v3/licenses (December 2026).

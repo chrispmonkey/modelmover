@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Autodesk Platform Services (APS, formerly Forge) Object Storage Service as a provider: one OSS
 // bucket that the app's own APS application owns, in the same layout as S3 and a local folder:
 // <prefix><model name>/ holding the files and model.json (written last).

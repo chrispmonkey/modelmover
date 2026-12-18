@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Hyper3D Rodin (hyper3d.ai) as a provider: a source only. The Rodin API v2 (https://docs.hyper3d.ai)
 // has no "list my generations" route as such, but two documented routes make one:
 //

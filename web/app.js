@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // The browser half. One store, a few render functions, cards built once and updated in place so
 // progress glides instead of flickering. Sketchfab → Lepoly runs on the move's routes (/api/migration,
 // optimize, full quality later); any other pair on /api/source and /api/transfer, in the same catalog.

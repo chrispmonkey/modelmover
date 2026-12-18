@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // A small markdown renderer for the help articles. Safe by construction: every piece of text is
 // escaped, raw HTML is shown as text, and only links to http(s), mailto, this page's anchors and the
 // help's own pages become links. No dependencies; runs in the browser and in Node (the tests).

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // The in-app help: articles from docs/help (served by /api/help), rendered by web/markdown.js, which
 // escapes everything. A full page at /help and /help/<article>, and a panel that opens over the app
 // from any "?" button or with the ? key, both searchable.

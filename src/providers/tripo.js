@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
 // Tripo (tripo3d.ai) as a provider: a source only. Tripo's API v3 (https://developers.tripo3d.ai)
 // has no "list my tasks" route as such, but two documented routes make one:
 //
