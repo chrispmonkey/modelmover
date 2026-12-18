@@ -1,0 +1,623 @@
+// Moves models from any source provider to any destination provider (./providers/), a few at a time:
+// download → upload → process, then collections. The Sketchfab → Lepoly move of migrator.js, made
+// generic.
+//
+// Resumable: every model that lands is recorded in <stateDir>/transfers.json, keyed by
+// (source provider, scope, id) → (destination provider, scope) → destination id. A later run skips
+// what is still there, picks up models that were still processing, and for destinations without
+// idempotency keys (Sketchfab) looks for the model a lost answer may have made before sending again.
+//
+// Emits 'items' (changed items, throttled) and 'run' (the summary), like the Migrator.
+
+import { EventEmitter } from 'node:events';
+import { readFile, rm } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { ApiError, sleep } from './http.js';
+import { BLOCKING_CODES } from './lepoly.js';
+import { explainLimit } from './plans.js';
+import { formatBytes, shortHash, writeJsonAtomic } from './util.js';
+import { S3_BLOCKING } from './providers/s3.js';
+import { modelKey, packageBytes } from './providers/metadata.js';
+
+const STOPPING = new Set([...BLOCKING_CODES, ...S3_BLOCKING, 'UNAUTHORIZED', 'DISK_FULL', 'ENOSPC']);
+
+const blankItem = (key, model) => ({
+  key,
+  sourceId: model.sourceId,
+  name: model.name,
+  thumbnail: model.thumbnail && /^https?:/.test(model.thumbnail) ? model.thumbnail : null,
+  stage: 'queued', // queued · downloading · uploading · processing · done · failed · skipped
+  progress: 0,
+  sizeBytes: model.sizeBytes ?? null,
+  downloadedBytes: 0,
+  uploadedBytes: 0,
+  format: null,
+  fileName: null,
+  note: null,
+  warnings: [],
+  error: null,
+  destId: null,
+  destUrl: null,
+});
+
+export class Transfer extends EventEmitter {
+  /**
+   * source, destination: connected providers (./providers/index.js).
+   * stateDir: where transfers.json and the work folder live.
+   */
+  constructor({ source, destination, stateDir = './sketchfab-to-lepoly-transfers', concurrency = 2 }) {
+    super();
+    if (!source?.capabilities?.source) throw new Error(`${source?.name ?? 'That'} can't be a source.`);
+    if (!destination?.capabilities?.destination) throw new Error(`${destination?.name ?? 'That'} can't be a destination.`);
+    this.source = source;
+    this.destination = destination;
+    this.stateDir = resolve(stateDir);
+    this.manifestPath = join(this.stateDir, 'transfers.json');
+    this.workRoot = join(this.stateDir, 'work');
+    this.concurrency = concurrency;
+    this.items = new Map();
+    this.models = new Map();
+    this.status = 'idle'; // idle · running · pausing · paused · blocked · organizing · done
+    this.blocked = null;
+    this.options = null;
+    this.watchers = new Set();
+    this.activeWorkers = 0;
+    this.changed = new Set();
+    this.flushTimer = null;
+    this.manifest = { version: 1, transfers: {}, attempts: {} };
+    this.manifestLoaded = false;
+    this.manifestWrite = Promise.resolve();
+    this.collectionsResult = null;
+    this.cooldownUntil = 0;
+    this.controller = new AbortController();
+  }
+
+  get busy() {
+    return ['running', 'pausing', 'organizing'].includes(this.status);
+  }
+
+  get destKey() {
+    return `${this.destination.id}|${this.destination.scope ?? ''}`;
+  }
+
+  sourceKey(model) {
+    return modelKey(this.source.id, this.source.scope, model.sourceId);
+  }
+
+  // ---- manifest ------------------------------------------------------------------------------
+
+  async loadManifest() {
+    if (this.manifestLoaded && (this.activeWorkers || this.watchers.size)) return this.manifest;
+    try {
+      this.manifest = JSON.parse(await readFile(this.manifestPath, 'utf8'));
+    } catch {
+      this.manifest = { version: 1, transfers: {}, attempts: {} };
+    }
+    this.manifest.transfers ??= {};
+    this.manifest.attempts ??= {};
+    this.manifestLoaded = true;
+    return this.manifest;
+  }
+
+  saveManifest() {
+    this.manifestWrite = this.manifestWrite
+      .then(() => writeJsonAtomic(this.manifestPath, this.manifest))
+      .then(() => (this.manifestError = null))
+      .catch((error) => (this.manifestError = error.message));
+    return this.manifestWrite;
+  }
+
+  /** The manifest entry of a model for this destination, if any. */
+  entry(model) {
+    return this.manifest.transfers[this.sourceKey(model)]?.[this.destKey] ?? null;
+  }
+
+  setEntry(model, entry) {
+    const key = this.sourceKey(model);
+    this.manifest.transfers[key] ??= {};
+    this.manifest.transfers[key][this.destKey] = entry;
+  }
+
+  /** Every recorded transfer: [{ source: { provider, scope, id }, destination: { provider, scope, id, url }, … }]. */
+  async records() {
+    await this.loadManifest();
+    const rows = [];
+    for (const [sourceKey, targets] of Object.entries(this.manifest.transfers)) {
+      const [provider, scope, ...id] = sourceKey.split('|');
+      for (const [destKey, entry] of Object.entries(targets)) {
+        const [destProvider, ...destScope] = destKey.split('|');
+        rows.push({ source: { provider, scope, id: id.join('|') }, destination: { provider: destProvider, scope: destScope.join('|'), id: entry.destId, url: entry.url }, ...entry });
+      }
+    }
+    return rows;
+  }
+
+  // ---- events --------------------------------------------------------------------------------
+
+  touch(item) {
+    this.changed.add(item.key);
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => this.flush(), 150);
+  }
+
+  flush() {
+    clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+    if (!this.changed.size) return;
+    const items = [...this.changed].map((key) => this.items.get(key)).filter(Boolean);
+    this.changed.clear();
+    this.emit('items', items);
+    this.emit('run', this.summary());
+  }
+
+  setStatus(status) {
+    this.status = status;
+    this.flush();
+    this.emit('run', this.summary());
+  }
+
+  summary() {
+    const counts = { queued: 0, downloading: 0, uploading: 0, processing: 0, done: 0, failed: 0, skipped: 0 };
+    let totalBytes = 0;
+    let downloadedBytes = 0;
+    let uploadedBytes = 0;
+    for (const item of this.items.values()) {
+      counts[item.stage] = (counts[item.stage] ?? 0) + 1;
+      const size = item.sizeBytes ?? 0;
+      totalBytes += size;
+      downloadedBytes += item.stage === 'done' ? size : Math.min(item.downloadedBytes, size || Infinity);
+      uploadedBytes += item.stage === 'done' ? size : Math.min(item.uploadedBytes, size || Infinity);
+    }
+    return {
+      status: this.status,
+      blocked: this.blocked,
+      cooldown: this.cooldownUntil > Date.now() ? { until: new Date(this.cooldownUntil).toISOString(), service: this.cooldownService } : null,
+      source: { id: this.source.id, name: this.source.name, scope: this.source.scope },
+      destination: { id: this.destination.id, name: this.destination.name, scope: this.destination.scope },
+      options: this.options,
+      total: this.items.size,
+      counts,
+      totalBytes,
+      downloadedBytes,
+      uploadedBytes,
+      manifestError: this.manifestError ?? null,
+      startedAt: this.startedAt ?? null,
+      finishedAt: this.finishedAt ?? null,
+      collections: this.collectionsResult,
+    };
+  }
+
+  snapshot() {
+    return { run: this.summary(), items: [...this.items.values()] };
+  }
+
+  /** Resolves with the summary once the run is done, blocked or paused. */
+  settled() {
+    if (['done', 'blocked', 'paused'].includes(this.status)) return Promise.resolve(this.summary());
+    return new Promise((resolve) => {
+      const listener = (summary) => {
+        if (!['done', 'blocked', 'paused'].includes(summary.status)) return;
+        this.off('run', listener);
+        resolve(summary);
+      };
+      this.on('run', listener);
+    });
+  }
+
+  // ---- dry run -------------------------------------------------------------------------------
+
+  /**
+   * What would happen, without moving anything: for each model, whether it would move, be skipped
+   * (already there per the manifest) or fail (not the owner's, too large), and what each of its
+   * fields becomes on the destination. `fields` sums it up per field across the selection.
+   */
+  async dryRun(models, options = {}) {
+    await this.loadManifest();
+    const limit = this.destination.capabilities.maxFileBytes;
+    const rows = [];
+    const fields = {};
+    for (const model of models) {
+      const { fields: mapping, warnings, payload } = this.destination.mapFields(model, options);
+      const entry = this.entry(model);
+      let action = 'transfer';
+      let reason = null;
+      if (!this.owns(model)) [action, reason] = ['fail', 'Not your model (only your own models move).'];
+      else if (entry && ['done', 'processing'].includes(entry.state)) [action, reason] = ['skip', `Already in ${this.destination.name} from an earlier run.`];
+      else if (limit && model.sizeBytes > limit) [action, reason] = ['fail', `${formatBytes(model.sizeBytes)} is over the ${formatBytes(limit)} the destination takes per file.`];
+      for (const r of mapping) {
+        fields[r.field] ??= { kept: 0, changed: 0, moved: 0, sidecar: 0, dropped: 0, to: new Set() };
+        fields[r.field][r.how] = (fields[r.field][r.how] ?? 0) + (r.value === null || r.value === undefined ? 0 : 1);
+        if (r.to) fields[r.field].to.add(r.to);
+      }
+      rows.push({
+        sourceId: model.sourceId,
+        name: model.name,
+        sizeBytes: model.sizeBytes,
+        action,
+        reason,
+        destId: entry?.destId ?? null,
+        fields: mapping,
+        warnings,
+        preview: payload ? { name: payload.name, description: payload.description, tags: payload.tags, license: payload.license ?? null } : null,
+      });
+    }
+    return {
+      source: { id: this.source.id, name: this.source.name, scope: this.source.scope },
+      destination: { id: this.destination.id, name: this.destination.name, scope: this.destination.scope },
+      totals: {
+        models: rows.length,
+        transfer: rows.filter((r) => r.action === 'transfer').length,
+        skip: rows.filter((r) => r.action === 'skip').length,
+        fail: rows.filter((r) => r.action === 'fail').length,
+        bytes: rows.filter((r) => r.action === 'transfer').reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0),
+      },
+      fields: Object.fromEntries(Object.entries(fields).map(([field, f]) => [field, { ...f, to: [...f.to] }])),
+      dropped: Object.entries(fields).filter(([, f]) => f.dropped > 0).map(([field]) => field),
+      models: rows,
+    };
+  }
+
+  owns(model) {
+    const me = this.source.account?.id;
+    return !model.ownerId || !me || model.ownerId === me;
+  }
+
+  // ---- control -------------------------------------------------------------------------------
+
+  /**
+   * Starts moving `models` (canonical records from source.listModels()).
+   * options: { format, keepFiles = false, mapCollections = true, includeTags, … (passed to mapFields) }
+   */
+  async start(models, options = {}) {
+    if (this.busy) throw new ApiError('app', 409, 'BUSY', 'A transfer is already running.');
+    this.manifestLoaded = false;
+    await this.loadManifest();
+    this.clearAutoResume();
+    this.options = { keepFiles: false, mapCollections: true, ...options };
+    this.items.clear();
+    this.models.clear();
+    this.blocked = null;
+    this.collectionsResult = null;
+    this.startedAt = new Date().toISOString();
+    this.finishedAt = null;
+    this.controller = new AbortController();
+    this.sourceCollections = null;
+    if (this.options.mapCollections && this.source.collections) {
+      // Known before anything moves, so each model carries its collections (model.json keeps them).
+      try {
+        this.sourceCollections = await this.source.collections();
+        const names = new Map();
+        for (const c of this.sourceCollections) for (const id of c.modelIds) names.set(id, [...(names.get(id) ?? []), c.name]);
+        models = models.map((m) => (names.has(m.sourceId) ? { ...m, collections: [...new Set([...m.collections, ...names.get(m.sourceId)])] } : m));
+      } catch (error) {
+        this.collectionsResult = { error: error.message };
+      }
+    }
+    for (const model of models) {
+      const key = this.sourceKey(model);
+      this.models.set(key, model);
+      this.items.set(key, blankItem(key, model));
+    }
+    this.resume();
+    return this.snapshot();
+  }
+
+  resume() {
+    if (!this.options || this.status === 'running') return;
+    this.clearAutoResume();
+    this.blocked = null;
+    if (this.controller.signal.aborted) this.controller = new AbortController();
+    this.setStatus('running');
+    const workers = Math.max(1, this.concurrency) - this.activeWorkers;
+    for (let i = 0; i < workers; i++) this.worker();
+  }
+
+  pause() {
+    this.clearAutoResume();
+    if (this.status === 'blocked') return this.setStatus('paused');
+    if (this.status !== 'running') return;
+    this.setStatus(this.activeWorkers ? 'pausing' : 'paused');
+  }
+
+  /** Stops now: aborts what is in flight (those models go back to the queue) and pauses. */
+  stop() {
+    this.pause();
+    this.controller.abort(new ApiError('app', 0, 'STOPPED', 'Stopped.'));
+  }
+
+  /** Queues the failed models again (all, or those of `keys`); nothing else is touched. */
+  retry(keys) {
+    const targets = keys?.length ? keys : [...this.items.values()].filter((item) => item.stage === 'failed').map((item) => item.key);
+    for (const key of targets) {
+      const item = this.items.get(key);
+      if (!item || item.stage !== 'failed') continue;
+      Object.assign(item, { stage: 'queued', progress: 0, error: null, downloadedBytes: 0, uploadedBytes: 0 });
+      this.touch(item);
+    }
+    if (this.status !== 'running') this.resume();
+  }
+
+  clearAutoResume() {
+    clearTimeout(this.autoResumeTimer);
+    this.autoResumeTimer = null;
+  }
+
+  nextQueued() {
+    for (const item of this.items.values()) if (item.stage === 'queued') return item;
+    return null;
+  }
+
+  async worker() {
+    this.activeWorkers++;
+    try {
+      while (this.status === 'running') {
+        while (this.status === 'running' && this.cooldownUntil > Date.now()) await sleep(Math.min(5000, this.cooldownUntil - Date.now()));
+        if (this.status !== 'running') break;
+        const item = this.nextQueued();
+        if (!item) break;
+        item.stage = 'downloading'; // claimed before any await
+        await this.moveOne(item);
+      }
+    } finally {
+      this.activeWorkers--;
+      if (this.activeWorkers === 0) this.afterWorkers();
+    }
+  }
+
+  async afterWorkers() {
+    if (this.status === 'pausing') return this.setStatus('paused'); // models processing keep being followed
+    if (this.status !== 'running') return;
+    if (this.nextQueued()) return;
+    await Promise.allSettled([...this.watchers]);
+    if (this.status !== 'running' || this.activeWorkers > 0 || this.nextQueued()) return;
+    if (this.options.mapCollections && this.sourceCollections && this.destination.ensureCollections) {
+      this.setStatus('organizing');
+      await this.organizeCollections().catch((error) => (this.collectionsResult = { error: error.message }));
+    }
+    this.finishedAt = new Date().toISOString();
+    this.setStatus('done');
+  }
+
+  // ---- one model -----------------------------------------------------------------------------
+
+  async moveOne(item) {
+    const model = this.models.get(item.key);
+    const signal = this.controller.signal;
+    const workDir = join(this.workRoot, shortHash(item.key));
+    try {
+      if (!this.owns(model)) throw new ApiError('app', 403, 'NOT_OWNER', 'Only your own models move; this one belongs to someone else.');
+
+      // Already there from an earlier run? Check it still is.
+      const previous = this.entry(model);
+      if (previous?.state === 'processing' && previous.destId && this.destination.waitReady) {
+        Object.assign(item, { stage: 'processing', progress: 0, destId: previous.destId, destUrl: previous.url, note: 'Still processing from an earlier run.' });
+        this.touch(item);
+        return this.watch(item, model, previous.result ?? { id: previous.destId, url: previous.url }, { workDir });
+      }
+      if (previous?.state === 'done' && previous.destId && (!this.destination.exists || (await this.destination.exists(previous.destId)))) {
+        Object.assign(item, { stage: 'skipped', progress: 1, destId: previous.destId, destUrl: previous.url, note: `Already in ${this.destination.name} from an earlier run.` });
+        this.touch(item);
+        return;
+      }
+
+      const { warnings } = this.destination.mapFields(model, this.options);
+      item.warnings = warnings;
+      const limit = this.destination.capabilities.maxFileBytes;
+      const expected = model.formats?.[this.options.format]?.sizeBytes ?? model.sizeBytes;
+      if (limit && expected > limit) throw this.tooLarge(expected, limit); // no point downloading what will be refused
+
+      // 1. Download.
+      Object.assign(item, { stage: 'downloading', progress: 0, downloadedBytes: 0 });
+      this.touch(item);
+      const pkg = await this.source.download(model, {
+        dir: join(workDir, 'files'),
+        format: this.options.format,
+        accept: this.destination.capabilities.formats.in,
+        signal,
+        onProgress: (done, total) => {
+          item.downloadedBytes = done;
+          if (total) item.sizeBytes = total;
+          item.progress = total ? Math.min(1, done / total) : 0;
+          this.touch(item);
+        },
+      });
+      const size = packageBytes(pkg);
+      Object.assign(item, { format: pkg.format, fileName: pkg.main, sizeBytes: size, downloadedBytes: size, progress: 1, note: pkg.note ?? null });
+      this.touch(item);
+      if (limit && size > limit) throw this.tooLarge(size, limit);
+
+      // 2. Upload. A destination without idempotency keys may have taken an earlier attempt whose answer was lost.
+      let result = null;
+      if (!this.destination.capabilities.idempotent) {
+        const attempt = this.manifest.attempts[item.key]?.[this.destKey];
+        if (attempt && this.destination.findUploaded) result = await this.destination.findUploaded(model, { since: attempt.startedAt }).catch(() => null);
+        if (result) item.note = 'Found the upload of an earlier, interrupted attempt.';
+        this.manifest.attempts[item.key] = { ...(this.manifest.attempts[item.key] ?? {}), [this.destKey]: { startedAt: new Date().toISOString() } };
+        await this.saveManifest();
+      }
+      if (!result) {
+        Object.assign(item, { stage: 'uploading', progress: 0, uploadedBytes: 0 });
+        this.touch(item);
+        try {
+          result = await this.destination.upload(pkg, model, {
+            ...this.options,
+            workDir,
+            signal,
+            idempotencyKey: shortHash(item.key),
+            onProgress: (done, total) => {
+              item.uploadedBytes = done;
+              item.progress = total ? Math.min(1, done / total) : 0;
+              this.touch(item);
+            },
+          });
+        } catch (error) {
+          // A clear refusal made nothing: forget the attempt, so a retry doesn't go looking for it.
+          if (error?.status >= 400 && error.status < 500 && this.manifest.attempts[item.key]) {
+            delete this.manifest.attempts[item.key][this.destKey];
+            await this.saveManifest();
+          }
+          throw error;
+        }
+      }
+      Object.assign(item, { destId: result.id, destUrl: result.url ?? null, uploadedBytes: item.sizeBytes ?? 0 });
+      if (this.manifest.attempts[item.key]) delete this.manifest.attempts[item.key][this.destKey];
+
+      // 3. Processing, followed without holding up the next download.
+      if (result.pending && this.destination.waitReady) {
+        this.setEntry(model, this.entryFor(item, model, result, 'processing'));
+        await this.saveManifest();
+        Object.assign(item, { stage: 'processing', progress: 0 });
+        this.touch(item);
+        this.watch(item, model, result, { workDir });
+      } else {
+        await this.finish(item, model, result, { workDir });
+      }
+    } catch (error) {
+      this.fail(item, error);
+      if (!this.options.keepFiles && !signal.aborted) await rm(workDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  entryFor(item, model, result, state) {
+    const { location, retryAfter, versionId } = result;
+    return {
+      state,
+      name: model.name,
+      sourceUrl: model.url ?? null,
+      destId: result.id,
+      url: result.url ?? null,
+      result: { id: result.id, url: result.url ?? null, location, retryAfter, versionId, pending: Boolean(result.pending) },
+      format: item.format,
+      fileName: item.fileName,
+      sizeBytes: item.sizeBytes,
+      transferredAt: state === 'done' ? new Date().toISOString() : null,
+    };
+  }
+
+  watch(item, model, result, { workDir }) {
+    const watcher = (async () => {
+      try {
+        let ticks = 0;
+        const ready = await this.destination.waitReady(result, {
+          signal: this.controller.signal,
+          onTick: (v) => {
+            ticks++;
+            item.progress = v?.processing === 'ready' || v?.processing === 'succeeded' ? 1 : Math.min(0.92, 1 - 0.85 ** ticks);
+            this.touch(item);
+          },
+        });
+        await this.finish(item, model, { ...result, ...ready, pending: false }, { workDir });
+      } catch (error) {
+        if (!this.controller.signal.aborted) {
+          // A failed processing: forget the copy so a retry sends the file again.
+          const entry = this.entry(model);
+          if (entry) entry.state = 'failed';
+          await this.saveManifest();
+        }
+        this.fail(item, error);
+      }
+    })().finally(() => this.watchers.delete(watcher));
+    this.watchers.add(watcher);
+    return watcher;
+  }
+
+  async finish(item, model, result, { workDir }) {
+    this.setEntry(model, this.entryFor(item, model, result, 'done'));
+    await this.saveManifest();
+    Object.assign(item, { stage: 'done', progress: 1, destId: result.id, destUrl: result.url ?? item.destUrl });
+    this.touch(item);
+    if (!this.options.keepFiles) await rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+
+  tooLarge(sizeBytes, limit) {
+    const lepoly = this.destination.id === 'lepoly';
+    const plan = this.destination.plan ?? {};
+    return new ApiError(this.destination.name, 403, lepoly ? 'PLAN_UPLOAD_TOO_LARGE' : 'UPLOAD_TOO_LARGE', `This file is ${formatBytes(sizeBytes)}; ${this.destination.name}${plan.name ? ` ${plan.name}` : ''} takes files up to ${formatBytes(limit)}.`, {
+      details: lepoly ? { tier: plan.tier, upgradeTo: plan.upgradeTo, limit: { name: 'maxUploadBytes', value: limit } } : { limit },
+    });
+  }
+
+  fail(item, error) {
+    const stage = item.stage === 'uploading' ? 'upload' : item.stage === 'processing' ? 'process' : 'download';
+    const apiError = error instanceof ApiError ? error : null;
+    const code = apiError?.code ?? error?.code ?? 'ERROR';
+    if (this.controller.signal.aborted) {
+      // Stopped by hand: back in the queue, as if it never started.
+      Object.assign(item, { stage: 'queued', progress: 0, downloadedBytes: 0, uploadedBytes: 0 });
+      return this.touch(item);
+    }
+    if (code === 'RATE_LIMITED' && (item.rateLimited ?? 0) < 6) {
+      item.rateLimited = (item.rateLimited ?? 0) + 1;
+      Object.assign(item, { stage: 'queued', progress: 0, downloadedBytes: 0, uploadedBytes: 0, note: `${apiError?.service ?? 'The service'} asked to slow down; trying again shortly.` });
+      this.touch(item);
+      const rest = apiError?.retryAfter > 0 ? Math.min(15 * 60_000, apiError.retryAfter * 1000) : Math.min(15 * 60_000, 60_000 * 2 ** item.rateLimited);
+      this.cooldownUntil = Math.max(this.cooldownUntil ?? 0, Date.now() + rest);
+      this.cooldownService = apiError?.service ?? null;
+      this.emit('run', this.summary());
+      return;
+    }
+    if (STOPPING.has(code)) {
+      // The account, plan or keys are the problem, not this model: put it back and stop the queue.
+      Object.assign(item, { stage: 'queued', progress: 0, downloadedBytes: 0, uploadedBytes: 0 });
+      this.touch(item);
+      const explained = apiError ? explainLimit(apiError) : null;
+      this.blocked = { code, message: error.message, details: apiError?.details ?? null, service: apiError?.service ?? null, explained, autoResumeAt: null };
+      if (explained?.waits && !this.autoResumeTimer) {
+        const delay = code === 'API_QUOTA_EXCEEDED' ? msUntilUtcMidnight() + 60_000 : 60 * 60 * 1000;
+        this.blocked.autoResumeAt = new Date(Date.now() + delay).toISOString();
+        this.autoResumeTimer = setTimeout(() => {
+          this.autoResumeTimer = null;
+          if (this.status === 'blocked') this.resume();
+        }, delay);
+        this.autoResumeTimer.unref?.();
+      }
+      this.setStatus('blocked');
+      return;
+    }
+    Object.assign(item, {
+      stage: 'failed',
+      error: { stage, code, message: error?.message ?? String(error), requestId: apiError?.requestId ?? null, explained: apiError ? explainLimit(apiError) : null },
+    });
+    this.touch(item);
+  }
+
+  // ---- collections ---------------------------------------------------------------------------
+
+  /** The source's collections on the destination, holding the models of this run that are there. */
+  async organizeCollections() {
+    const destIdOf = new Map();
+    for (const item of this.items.values()) if ((item.stage === 'done' || item.stage === 'skipped') && item.destId) destIdOf.set(item.sourceId, item.destId);
+    const wanted = this.sourceCollections
+      .map((c) => ({ name: c.name, description: c.description ?? '', destIds: [...new Set(c.modelIds.map((id) => destIdOf.get(id)).filter(Boolean))] }))
+      .filter((c) => c.destIds.length);
+    this.collectionsResult = wanted.length ? await this.destination.ensureCollections(wanted) : { made: [] };
+  }
+
+  /** Removes models from the destination and forgets them (keys: sourceKey of each; default: none). */
+  async removeFromDestination(keys) {
+    if (this.busy) throw new ApiError('app', 409, 'BUSY', 'Pause the transfer before removing models.');
+    if (!this.destination.removeModel) throw new ApiError('app', 405, 'CANNOT_REMOVE', `${this.destination.name} models can't be removed from here.`);
+    this.manifestLoaded = false;
+    await this.loadManifest();
+    const removed = [];
+    const failed = [];
+    for (const key of keys) {
+      const entry = this.manifest.transfers[key]?.[this.destKey];
+      if (!entry) continue;
+      try {
+        await this.destination.removeModel(entry.destId);
+        delete this.manifest.transfers[key][this.destKey];
+        removed.push(key);
+      } catch (error) {
+        failed.push({ key, code: error.code ?? 'ERROR', message: error.message });
+      }
+    }
+    await this.saveManifest();
+    return { removed, failed };
+  }
+}
+
+function msUntilUtcMidnight() {
+  const now = new Date();
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now.getTime();
+}
