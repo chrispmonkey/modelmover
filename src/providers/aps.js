@@ -35,7 +35,7 @@ import { request as httpsRequest } from 'node:https';
 import { extname, join } from 'node:path';
 import { ApiError, fetchWithRetry } from '../http.js';
 import { downloadToFile, statusCode, withRetries } from './transport.js';
-import { MODEL_EXTENSIONS, SIDECAR_SCHEMA, canonicalModel, folderName, fromSidecar, row, summarize, toSidecar } from './metadata.js';
+import { MODEL_EXTENSIONS, canonicalModel, folderName, fromSidecar, row, summarize, toSidecar, isSidecar } from './metadata.js';
 
 const BASE = 'https://developer.api.autodesk.com';
 const MiB = 1024 ** 2;
@@ -488,7 +488,7 @@ export class APSProvider {
 
   async exists(id) {
     const json = await this.client.getJson(`${this.prefix}${id}/model.json`);
-    return Boolean(json?.schema === SIDECAR_SCHEMA || json?.name);
+    return isSidecar(json);
   }
 
   async removeModel(id) {

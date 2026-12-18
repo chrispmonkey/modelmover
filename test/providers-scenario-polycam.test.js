@@ -27,7 +27,7 @@ function asset(id, extra = {}) {
 }
 
 before(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'x2x-scpc-'));
+  dir = await mkdtemp(join(tmpdir(), 'mm-scpc-'));
   server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };

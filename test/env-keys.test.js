@@ -19,7 +19,7 @@ const get = (port, path) =>
   });
 
 test('every provider whose keys are all in the environment is held, none of the secrets reach the page', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'x2x-env-'));
+  const dir = await mkdtemp(join(tmpdir(), 'mm-env-'));
   const env = { SCENARIO_API_KEY: 'sc-key', SCENARIO_API_SECRET: 'sc-secret-value', POLYCAM_API_TOKEN: 'poly_secret', ECHO3D_API_KEY: 'only-one-of-three', S3_ACCESS_KEY_ID: 'AKIDX', S3_SECRET_ACCESS_KEY: 's3-secret' };
   const app = createApp({ outDir: dir, env });
   await app.connectFromEnv();

@@ -45,7 +45,7 @@ export class Transfer extends EventEmitter {
    * source, destination: connected providers (./providers/index.js).
    * stateDir: where transfers.json and the work folder live.
    */
-  constructor({ source, destination, stateDir = './sketchfab-to-lepoly-transfers', concurrency = 2 }) {
+  constructor({ source, destination, stateDir = './modelmover-export', concurrency = 2 }) {
     super();
     if (!source?.capabilities?.source) throw new Error(`${source?.name ?? 'That'} can't be a source.`);
     if (!destination?.capabilities?.destination) throw new Error(`${destination?.name ?? 'That'} can't be a destination.`);

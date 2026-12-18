@@ -37,11 +37,11 @@ Every model is read into one canonical record: name, description, tags, categori
 
 When the app later reads a description with that line (moving models out of Lepoly, say), it reads the tags, license and the rest back out of it, so a round trip loses nothing.
 
-Folder destinations (Local, S3) keep everything in a `model.json` beside the files:
+Folder destinations (Local, S3 and the other storage ones) keep everything in a `model.json` beside the files. Files written by v1.0 say `"schema": "sketchfab-to-lepoly/model@1"` and are still read the same way:
 
 ```json
 {
-  "schema": "sketchfab-to-lepoly/model@1",
+  "schema": "modelmover/model@1",
   "name": "Oak chair",
   "description": "Sturdy.",
   "tags": ["wood", "chair"],

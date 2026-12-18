@@ -49,7 +49,7 @@ function seed() {
 }
 
 before(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'x2x-dropbox-'));
+  dir = await mkdtemp(join(tmpdir(), 'mm-dropbox-'));
   seed();
   server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');

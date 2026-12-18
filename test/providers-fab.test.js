@@ -8,7 +8,7 @@ import { createProvider, PROVIDERS } from '../src/providers/index.js';
 import { pickPair, sideConfig } from '../src/cli.js';
 
 test('Fab export folder: models found, marked as Fab, carried with a license note', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'x2x-fab-'));
+  const dir = await mkdtemp(join(tmpdir(), 'mm-fab-'));
   try {
     await mkdir(join(dir, 'Rusty_Barrel'), { recursive: true });
     await writeFile(join(dir, 'Rusty_Barrel', 'Rusty_Barrel.glb'), Buffer.from('glTF'));

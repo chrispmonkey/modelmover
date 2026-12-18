@@ -5,6 +5,11 @@
 ### Fixed
 - The destination panel showed the word "null" for destinations with no extra options, such as a folder, a bucket or Google Drive.
 
+### Changed
+- A new first step, **Route**, replaces From and To: both sides on one screen, platforms grouped and searchable, only destinations that can receive models, **Ready** on platforms whose keys are set, popular routes, and a summary of what is copied and what arrives. Five steps instead of six.
+- Everything Model Mover writes now carries its own name: `model.json` says `modelmover/model@1` (files from v1.0 are still read), the state folder in a local folder is `.modelmover`, and the startup message says Model Mover.
+- The not-affiliated notice in the README, FAQ and NOTICE names every platform.
+
 ### Added
 - `modelmover mcp`: an MCP server over stdio, with six tools (`list_platforms`, `list_models`, `plan_copy`, `start_copy`, `copy_status`, `stop_copy`). Keys come only from its environment and are redacted from anything it returns. See docs/help/mcp.md.
 - Screenshots of each step of the app, and a "how to use it" for every platform in the README and its guide.

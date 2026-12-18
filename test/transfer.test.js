@@ -16,7 +16,7 @@ let fakes;
 let root;
 before(async () => {
   fakes = await startFakes();
-  root = await mkdtemp(join(tmpdir(), 'x2x-transfer-'));
+  root = await mkdtemp(join(tmpdir(), 'mm-transfer-'));
 });
 after(async () => {
   await fakes.close();

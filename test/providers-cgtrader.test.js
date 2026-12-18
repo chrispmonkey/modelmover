@@ -26,7 +26,7 @@ const state = { requests: [], created: [], files: [], images: [], failFile: fals
 const readBody = (req) => new Promise((resolve) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => resolve(Buffer.concat(c))); });
 
 before(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'x2x-cgtrader-'));
+  dir = await mkdtemp(join(tmpdir(), 'mm-cgtrader-'));
   server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const body = await readBody(req);

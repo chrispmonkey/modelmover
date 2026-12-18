@@ -193,7 +193,7 @@ async function runApp() {
   const app = createApp({ outDir: args.out, concurrency: concurrencyOf(args.concurrency, 3) });
   const env = await app.connectFromEnv().catch(() => null);
   const { url } = await app.listen(Number(args.port) || 4949);
-  console.log(`\n  ${bold('Sketchfab → Lepoly')} is running at ${bold(url)}`);
+  console.log(`\n  ${bold('Model Mover')} is running at ${bold(url)}`);
   if (env?.ok) console.log(dim(`  Connected with the keys from your environment (${env.session.sketchfab.username} → ${env.session.lepoly.space?.name}).`));
   else if (env && !env.ok) console.log(dim(`  The keys in your environment were refused: ${Object.values(env.errors).join(' ')}`));
   if (!findThree()) console.log(dim('  The 3D viewer is off: it needs the optional package three. Run npm install in the app folder, then start again.'));

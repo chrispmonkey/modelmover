@@ -41,7 +41,7 @@ const files = () => ({
 const CDN = { '/cdn/bracket.stl': STL, '/cdn/bracket.scad': SCAD, '/cdn/bracket.jpg': JPG };
 
 before(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'x2x-thingiverse-'));
+  dir = await mkdtemp(join(tmpdir(), 'mm-thingiverse-'));
   server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const body = await readBody(req);

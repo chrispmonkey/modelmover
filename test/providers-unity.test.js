@@ -26,7 +26,7 @@ const readBody = (req) => new Promise((resolve) => { const c = []; req.on('data'
 const assetA1 = (extra = {}) => ({ assetId: 'a1', assetVersion: 'v1', name: 'Oak tree', description: 'A tall oak.\n\n*Imported from [Sketchfab](https://sketchfab.com/3d-models/x) · License: CC Attribution*', tags: ['tree'], primaryType: '3D Model', created: '2026-03-01T00:00:00Z', previewFileUrl: `${base}/files/preview.png?sig=1`, sourceProjectId: PROJECT, isFrozen: true, versionNumber: 2, ...extra });
 
 before(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'x2x-unity-'));
+  dir = await mkdtemp(join(tmpdir(), 'mm-unity-'));
   server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };

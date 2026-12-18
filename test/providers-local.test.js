@@ -12,7 +12,7 @@ import { deflatedZip } from './fakes.js';
 
 let root;
 before(async () => {
-  root = await mkdtemp(join(tmpdir(), 'x2x-local-'));
+  root = await mkdtemp(join(tmpdir(), 'mm-local-'));
 });
 after(() => rm(root, { recursive: true, force: true }));
 
@@ -102,7 +102,7 @@ test('folder → folder round trip keeps every field, and a second run skips', a
   assert.equal(summary.counts.done, 4, JSON.stringify([...transfer.items.values()].map((i) => i.error)));
   assert.deepEqual((await readdir(dest)).sort(), ['Gear', 'Oak-chair', 'collections.json', 'lamp', 'rock']);
   const sidecar = JSON.parse(await readFile(join(dest, 'Oak-chair', 'model.json'), 'utf8'));
-  assert.equal(sidecar.schema, 'sketchfab-to-lepoly/model@1');
+  assert.equal(sidecar.schema, 'modelmover/model@1');
   assert.deepEqual(sidecar.source, { provider: 'local', id: 'chair.glb', url: sidecar.source.url });
   assert.equal(sidecar.main, 'chair.glb');
   assert.deepEqual(await readdir(join(dest, 'lamp', 'textures')), ['lamp base.png']);
@@ -120,4 +120,12 @@ test('folder → folder round trip keeps every field, and a second run skips', a
   const second = new Transfer({ source: from, destination: to, stateDir });
   await second.start(models);
   assert.equal((await second.settled()).counts.skipped, 4);
+});
+
+test('local: a model.json from v1.0 (the old schema name) is still read as ours', async () => {
+  const { isSidecar, SIDECAR_SCHEMA, LEGACY_SIDECAR_SCHEMA } = await import('../src/providers/metadata.js');
+  assert.equal(SIDECAR_SCHEMA, 'modelmover/model@1');
+  assert.equal(isSidecar({ schema: LEGACY_SIDECAR_SCHEMA }), true);
+  assert.equal(isSidecar({ schema: SIDECAR_SCHEMA }), true);
+  assert.equal(isSidecar({ other: 1 }), false);
 });

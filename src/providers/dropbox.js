@@ -30,7 +30,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { ApiError, fetchWithRetry } from '../http.js';
 import { statusCode } from './transport.js';
-import { SIDECAR_SCHEMA, folderName, toSidecar } from './metadata.js';
+import { folderName, toSidecar, isSidecar } from './metadata.js';
 import { folderLayoutModels, layoutCollections, layoutMapFields, mergeCollections, readRange, relativeName } from './gdrive.js';
 
 const MiB = 1024 ** 2;
@@ -435,7 +435,7 @@ export class DropboxProvider {
 
   async exists(id) {
     const json = await this.client.getJson(this.path(`${id}/model.json`));
-    return Boolean(json?.schema === SIDECAR_SCHEMA || json?.name);
+    return isSidecar(json);
   }
 
   /** Deletes the model's folder (Dropbox keeps deleted files for a while; they can be restored). */

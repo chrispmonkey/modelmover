@@ -8,8 +8,7 @@ import { helpButton, helpLink } from '/help.js';
 import { slugify } from '/markdown.js';
 
 export const STEPS = [
-  ['from', 'From'],
-  ['to', 'To'],
+  ['route', 'Route'],
   ['connect', 'Connect'],
   ['check', 'Check'],
   ['pick', 'Pick and copy'],
@@ -20,7 +19,7 @@ export const STEPS = [
 const DOC_NAMES = { sketchfab: 'Sketchfab', lepoly: 'Lepoly', local: 'Local folder', s3: 'S3 / R2 / B2' };
 export const pairAnchor = (from, to) => (from === to ? null : slugify(`${DOC_NAMES[from]} → ${DOC_NAMES[to]}`));
 
-/** The six steps, with the current one marked; done steps can be revisited when `go` is given. */
+/** The five steps, with the current one marked; done steps can be revisited when `go` is given. */
 export function stepper(current, go) {
   const at = STEPS.findIndex(([id]) => id === current);
   return h(
@@ -37,6 +36,46 @@ export function stepper(current, go) {
     }),
   );
 }
+
+// How the Route step groups platforms, and the short line each tile shows (the full text is in the summary).
+const GROUPS = [
+  ['Marketplaces', ['sketchfab', 'thingiverse', 'myminifactory', 'cgtrader', 'fab']],
+  ['3D platforms', ['lepoly', 'unity', 'cesium', 'aps', 'echo3d', 'scenario', 'polycam']],
+  ['Storage', ['local', 's3', 'gdrive', 'dropbox', 'huggingface']],
+  ['AI generators', ['meshy', 'tripo', 'rodin']],
+];
+const SHORT = {
+  sketchfab: 'Your models, drafts and private ones',
+  thingiverse: 'Your things, unpublished ones too',
+  myminifactory: 'Objects you designed',
+  cgtrader: 'New drafts on your account',
+  fab: 'Your Epic Games Launcher exports',
+  lepoly: 'The libraries of a space',
+  unity: 'A Unity Cloud project',
+  cesium: 'Assets on your ion account',
+  aps: 'A bucket your APS app owns',
+  echo3d: 'An echo3D collection',
+  scenario: 'The 3D assets of a project',
+  polycam: 'Captures of a workspace',
+  local: 'A folder or .zip on this computer',
+  s3: 'AWS S3, R2, B2 or MinIO',
+  gdrive: 'A folder in My Drive',
+  dropbox: 'A folder in your Dropbox',
+  huggingface: 'A dataset or model repo',
+  meshy: 'Models you generated',
+  tripo: 'Tasks your API key ran',
+  rodin: 'Recent Rodin generations',
+};
+// One click fills both sides.
+const POPULAR = [
+  ['sketchfab', 'lepoly'],
+  ['thingiverse', 'local'],
+  ['meshy', 'lepoly'],
+  ['dropbox', 's3'],
+  ['sketchfab', 'gdrive'],
+];
+const MONO = { sketchfab: 'SF', thingiverse: 'TV', myminifactory: 'MM', cgtrader: 'CG', fab: 'FB', lepoly: 'LP', unity: 'UN', cesium: 'CI', aps: 'AD', echo3d: 'E3', scenario: 'SC', polycam: 'PC', local: 'LF', s3: 'S3', gdrive: 'GD', dropbox: 'DB', huggingface: 'HF', meshy: 'ME', tripo: 'TR', rodin: 'HR' };
+const initials = (p) => MONO[p.id] ?? p.name.slice(0, 2).toUpperCase();
 
 let catalog = null; // { providers, pairs }
 async function providers() {
@@ -65,8 +104,7 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
     onSession?.(next);
   };
   const go = {
-    from: () => show('from'),
-    to: () => show('to'),
+    route: () => show('route'),
     connect: () => show(nextConnect() === 'check' ? 'destination' : nextConnect()),
   };
 
@@ -86,60 +124,139 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
   }
 
   function show(step) {
-    if (step === 'from') return pickProvider('from');
-    if (step === 'to') return pickProvider('to');
+    if (step === 'route' || step === 'from' || step === 'to') return pickRoute(step === 'to' ? 'to' : 'from');
     if (step === 'source') return connect('source');
     if (step === 'destination') return connect('destination');
     return check();
   }
 
-  // ---- 1 and 2: pick a platform ----
+  // ---- 1: the route (where from, where to) ----
 
-  function pickProvider(direction) {
-    const side = direction === 'from' ? 'source' : 'destination';
-    const chosen = flow[direction];
-    const cards = list.map((p) => {
-      // Sketchfab into Sketchfab would only duplicate an account into itself.
-      const can = p.capabilities[side] && !(direction === 'to' && p.id === 'sketchfab' && flow.from === 'sketchfab');
-      const recommended = direction === 'to' && flow.from === 'sketchfab' && p.id === 'lepoly';
+  /** Whether `id` can receive models from the chosen source (Sketchfab into itself would only duplicate an account). */
+  const canReceive = (id, from) => byId[id]?.capabilities.destination && !(id === 'sketchfab' && from === 'sketchfab');
+  const isReady = (id) => Boolean(flow.session.saved?.includes(id));
+
+  function pickRoute(focusSide) {
+    const query = { from: '', to: '' };
+    const cols = {};
+    const counts = {};
+    const lists = {};
+    const summary = h('section', { class: 'route-summary', 'aria-live': 'polite' });
+
+    const tile = (p, side) => {
+      const chosen = flow[side] === p.id;
       return h(
         'button',
         {
           type: 'button',
-          class: `provider-card${chosen === p.id ? ' is-chosen' : ''}`,
-          disabled: !can,
-          'aria-pressed': String(chosen === p.id),
+          class: `route-tile${chosen ? ' is-chosen' : ''}`,
+          'aria-pressed': String(chosen),
           onclick: () => {
-            flow[direction] = p.id;
-            if (direction === 'from' && p.id === 'sketchfab' && flow.to === 'sketchfab') flow.to = null;
-            show(direction === 'from' && !flow.to ? 'to' : nextConnect());
+            flow[side] = p.id;
+            if (side === 'from' && flow.to && !canReceive(flow.to, p.id)) flow.to = null;
+            draw();
+            if (side === 'from' && !flow.to) {
+              // On a phone the To list is below all the sources: bring it into view.
+              if (matchMedia('(max-width: 820px)').matches) cols.to.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              cols.to.querySelector('input')?.focus({ preventScroll: true });
+            }
           },
         },
-        h('span', { class: 'provider-head' }, h('b', { text: p.name }), recommended ? h('em', { class: 'badge badge-accent', text: 'Recommended' }) : null),
-        h('span', { class: 'provider-summary', text: p.summary }),
+        h('span', { class: 'route-mono', 'aria-hidden': 'true', text: initials(p) }),
         h(
           'span',
-          { class: 'provider-dirs' },
-          dirRow('From', p.capabilities.source, p.asSource),
-          dirRow('To', p.capabilities.destination, p.asDestination),
+          { class: 'route-tile-text' },
+          h('span', { class: 'route-tile-name' }, h('b', { text: p.name }), isReady(p.id) ? h('em', { class: 'badge badge-ready', text: 'Ready', title: 'Its key is already set' }) : null),
+          h('span', { class: 'route-tile-line', text: SHORT[p.id] ?? p.summary }),
         ),
       );
-    });
-    const title = direction === 'from' ? 'Where are your models now?' : 'Where should the copies go?';
-    const lede =
-      direction === 'from'
-        ? 'Pick where to copy from. Nothing there is deleted, changed or unpublished: this app copies, it never moves anything away.'
-        : `From ${byId[flow.from]?.name ?? 'there'} to any of these. ${flow.from === 'sketchfab' ? 'Sketchfab → Lepoly is the most complete: it can also optimize, and checks your Lepoly plan first.' : ''}`;
-    frame(
-      direction,
-      h('div', { class: 'onboard-head' }, h('h1', { tabindex: '-1', text: title }), h('p', { class: 'lede', text: lede })),
-      h('div', { class: 'provider-grid' }, cards),
-      direction === 'to' ? h('p', { class: 'hint' }, 'Not sure what travels? ', helpLink('what-moves', 'See what moves between each pair'), '.') : h('p', { class: 'hint' }, 'New here? ', helpLink('getting-started', 'How it works, in six steps'), '.'),
-    );
-  }
+    };
 
-  function dirRow(word, ok, text) {
-    return h('span', { class: `dir${ok ? '' : ' is-off'}` }, h('span', { class: 'dir-word', text: word }), h('span', { text: ok ? text : `Not as a ${word === 'From' ? 'source' : 'destination'}` }));
+    const column = (side) => {
+      const search = h('input', {
+        type: 'search',
+        class: 'route-search',
+        placeholder: 'Search platforms',
+        'aria-label': side === 'from' ? 'Search where models come from' : 'Search where they go',
+        oninput: (e) => {
+          query[side] = e.target.value.trim().toLowerCase();
+          drawList(side);
+        },
+      });
+      counts[side] = h('span', { class: 'route-count' });
+      lists[side] = h('div', { class: 'route-groups' });
+      cols[side] = h('section', { class: 'route-col', 'aria-label': side === 'from' ? 'From' : 'To' }, h('h2', {}, side === 'from' ? 'From' : 'To', counts[side]), search, lists[side]);
+      return cols[side];
+    };
+
+    function drawList(side) {
+      const eligible = list.filter((p) => (side === 'from' ? p.capabilities.source : canReceive(p.id, flow.from)));
+      const q = query[side];
+      const match = (p) => !q || `${p.name} ${SHORT[p.id] ?? ''} ${p.summary}`.toLowerCase().includes(q);
+      const known = new Set(GROUPS.flatMap(([, ids]) => ids));
+      const groups = [...GROUPS, ['Other', list.filter((p) => !known.has(p.id)).map((p) => p.id)]]
+        .map(([title, ids]) => [title, ids.map((id) => eligible.find((p) => p.id === id)).filter((p) => p && match(p))])
+        .filter(([, ps]) => ps.length)
+        .map(([title, ps]) => h('div', { class: 'route-group' }, h('h3', { text: title }), h('div', { class: 'route-tiles' }, ps.map((p) => tile(p, side)))));
+      const left = list.filter((p) => !eligible.includes(p)).map((p) => p.name);
+      counts[side].textContent = plural(eligible.length, 'platform');
+      lists[side].replaceChildren(
+        ...(groups.length ? groups : [h('p', { class: 'route-empty', text: `No platform matches “${q}”.` })]),
+        left.length ? h('p', { class: 'hint route-left', text: `${side === 'from' ? 'Not a source' : 'Can’t receive these models'}: ${left.join(', ')}.` }) : null,
+      );
+    }
+
+    function drawSummary() {
+      const f = byId[flow.from];
+      const t = flow.to && canReceive(flow.to, flow.from) ? byId[flow.to] : null;
+      const next = h('button', { type: 'button', class: 'btn btn-primary', text: 'Continue', disabled: !(f && t), onclick: () => show(nextConnect()) });
+      if (!(f && t)) {
+        summary.replaceChildren(h('p', { class: 'route-summary-wait' }, f ? ['Copy from ', h('b', { text: f.name }), ' to… pick where the copies go.'] : 'Pick where your models are and where the copies go, or one of the popular routes.'), next);
+        return;
+      }
+      const toPaste = [f, t].filter((p) => p.credentials?.some((c) => c.secret) && !isReady(p.id)).map((p) => p.name);
+      summary.replaceChildren(
+        h('div', { class: 'route-summary-pair' }, h('b', { text: `${f.name} → ${t.name}` }), h('span', { class: 'hint', text: toPaste.length ? `You’ll add the ${toPaste.join(' and ')} key${toPaste.length > 1 ? 's' : ''} next.` : 'Keys are set for both: nothing to paste.' })),
+        h('div', {}, h('span', { class: 'route-k', text: 'What’s copied' }), h('span', { text: f.asSource })),
+        h('div', {}, h('span', { class: 'route-k', text: 'What arrives' }), h('span', { text: t.asDestination })),
+        next,
+      );
+    }
+
+    function draw() {
+      for (const side of ['from', 'to']) {
+        drawList(side);
+        // Keep the chosen tile's focus after a redraw (clicking re-renders the list).
+      }
+      drawSummary();
+    }
+
+    const popular = POPULAR.filter(([a, b]) => byId[a]?.capabilities.source && canReceive(b, a)).map(([a, b]) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'chip route-chip',
+          onclick: () => {
+            Object.assign(flow, { from: a, to: b });
+            draw();
+          },
+        },
+        isReady(a) && isReady(b) ? h('span', { class: 'dot-ready', title: 'Both keys are set' }) : null,
+        `${byId[a].name} → ${byId[b].name}`,
+      ),
+    );
+
+    frame(
+      'route',
+      h('div', { class: 'onboard-head' }, h('h1', { tabindex: '-1', text: 'Where are your models going?' }), h('p', { class: 'lede', text: 'Pick where they are now and where the copies go. Nothing on the source is deleted or changed: this app copies, it never moves anything away.' })),
+      h('div', { class: 'route-popular' }, h('span', { class: 'route-k', text: 'Popular' }), popular),
+      h('div', { class: 'route-cols' }, column('from'), h('span', { class: 'route-arrow', 'aria-hidden': 'true', text: '→' }), column('to')),
+      summary,
+      h('p', { class: 'hint' }, 'Not sure what travels? ', helpLink('what-moves', 'See what moves between each pair'), '. New here? ', helpLink('getting-started', 'How it works, in five steps'), '.'),
+    );
+    draw();
+    if (focusSide === 'to' && flow.from) cols.to.querySelector('input')?.focus({ preventScroll: true });
   }
 
   // ---- 3: connect a side ----
@@ -290,7 +407,7 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
         h(
           'div',
           {},
-          h('p', { class: 'label-caps', text: side === 'source' ? 'Step 3 of 6 · the source' : 'Step 3 of 6 · the destination' }),
+          h('p', { class: 'label-caps', text: side === 'source' ? `Step 2 of ${STEPS.length} · the source` : `Step 2 of ${STEPS.length} · the destination` }),
           h('h1', { tabindex: '-1', text: `Connect ${p.name}` }),
           h('p', { class: 'lede', text: `${p.name} is ${sideWord}. ${side === 'source' ? p.asSource : p.asDestination}.` }),
           steps,

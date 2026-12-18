@@ -34,7 +34,7 @@ import { createHash } from 'node:crypto';
 import { extname, join } from 'node:path';
 import { ApiError, fetchWithRetry } from '../http.js';
 import { downloadToFile, statusCode, withRetries } from './transport.js';
-import { MODEL_EXTENSIONS, SIDECAR_SCHEMA, canonicalModel, folderName, fromSidecar, row, summarize, toSidecar } from './metadata.js';
+import { MODEL_EXTENSIONS, canonicalModel, folderName, fromSidecar, row, summarize, toSidecar, isSidecar } from './metadata.js';
 
 const BASE = 'https://huggingface.co';
 const SAMPLE_BYTES = 512;
@@ -502,7 +502,7 @@ export class HuggingFaceProvider {
 
   async exists(id) {
     const json = await this.getJson(`${this.prefix}${id}/model.json`);
-    return Boolean(json?.schema === SIDECAR_SCHEMA || json?.name);
+    return isSidecar(json);
   }
 
   async removeModel(id) {

@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { ApiError } from '../http.js';
 import { shortHash, writeJsonAtomic } from '../util.js';
 import { extractZip } from '../zip.js';
-import { MODEL_EXTENSIONS, SIDECAR_SCHEMA, canonicalModel, folderName, fromSidecar, modelKey, row, summarize, toSidecar } from './metadata.js';
+import { MODEL_EXTENSIONS, canonicalModel, folderName, fromSidecar, modelKey, row, summarize, toSidecar, isSidecar } from './metadata.js';
 
 export const LOCAL_CAPABILITIES = {
   source: true,
@@ -27,8 +27,8 @@ export const LOCAL_CAPABILITIES = {
   auth: 'folder',
 };
 
-export const STATE_DIR_NAME = '.sketchfab-to-lepoly';
-const SKIP_DIRS = new Set(['node_modules', STATE_DIR_NAME, '__MACOSX']);
+export const STATE_DIR_NAME = '.modelmover';
+const SKIP_DIRS = new Set(['node_modules', STATE_DIR_NAME, '.sketchfab-to-lepoly', '__MACOSX']); // the second is v1.0's
 const SIDECAR_NAMES = new Set(['model.json', 'models.json', 'collections.json', 'manifest.json']);
 
 const toPosix = (path) => path.split(sep).join('/');
@@ -305,7 +305,7 @@ export class LocalProvider {
 
   async exists(id) {
     const json = await readJson(join(this.path, this.safeId(id), 'model.json'));
-    return Boolean(json?.schema === SIDECAR_SCHEMA || json?.name);
+    return isSidecar(json);
   }
 
   safeId(id) {

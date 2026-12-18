@@ -28,12 +28,12 @@ before(async () => {
     };
   }
   fakes = await startFakes();
-  root = await mkdtemp(join(tmpdir(), 'x2x-server-'));
+  root = await mkdtemp(join(tmpdir(), 'mm-server-'));
   await mkdir(join(root, 'models', 'table'), { recursive: true });
   await writeFile(join(root, 'models', 'chair.glb'), Buffer.alloc(120, 7));
   await writeFile(join(root, 'models', 'chair.glb.json'), JSON.stringify({ name: 'Chair', tags: ['wood'], collections: ['Kitchen'] }));
   await writeFile(join(root, 'models', 'table', 'table.glb'), Buffer.alloc(80, 3));
-  await writeFile(join(root, 'models', 'table', 'model.json'), JSON.stringify({ schema: 'sketchfab-to-lepoly/model@1', name: 'Table', main: 'table.glb', thumbnail: 'thumb.png' }));
+  await writeFile(join(root, 'models', 'table', 'model.json'), JSON.stringify({ schema: 'modelmover/model@1', name: 'Table', main: 'table.glb', thumbnail: 'thumb.png' }));
   await writeFile(join(root, 'models', 'table', 'thumb.png'), Buffer.from('PNG-TABLE'));
   const app = createApp({
     outDir: join(root, 'state'),

@@ -12,7 +12,7 @@ let fakes;
 let dir;
 before(async () => {
   fakes = await startFakes();
-  dir = await mkdtemp(join(tmpdir(), 'x2x-remote-'));
+  dir = await mkdtemp(join(tmpdir(), 'mm-remote-'));
 });
 after(async () => {
   await fakes.close();

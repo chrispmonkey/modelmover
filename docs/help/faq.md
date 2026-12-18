@@ -76,4 +76,4 @@ Only where you send them. For Sketchfab → Lepoly, a local copy of each file is
 
 ## Is it made by Sketchfab or Lepoly?
 
-No. It isn't affiliated with Sketchfab, Epic Games or Lepoly.
+No. It isn't affiliated with, endorsed by or sponsored by Sketchfab, Epic Games (Fab), Lepoly, Scenario, Polycam, echo3D, CGTrader, Autodesk, Hugging Face, Cesium, Meshy, Tripo, Hyper3D (Rodin), Google, Dropbox, Unity, Thingiverse, MyMiniFactory, Amazon Web Services, Cloudflare, Backblaze or MinIO. All product names and trademarks belong to their owners and are used only to say which platforms the app works with.

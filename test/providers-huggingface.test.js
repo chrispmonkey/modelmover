@@ -36,7 +36,7 @@ function reset() {
   };
   const put = (path, content) => state.files.set(`datasets/ann/models|${path}`, Buffer.from(content));
   put('.gitattributes', '*.glb filter=lfs');
-  put('Robot/model.json', JSON.stringify({ schema: 'sketchfab-to-lepoly/model@1', name: 'Robot Mk II', tags: ['metal'], main: 'robot.glb', thumbnail: 'thumbnail.png', collections: ['Toys'] }));
+  put('Robot/model.json', JSON.stringify({ schema: 'modelmover/model@1', name: 'Robot Mk II', tags: ['metal'], main: 'robot.glb', thumbnail: 'thumbnail.png', collections: ['Toys'] }));
   put('Robot/robot.glb', 'glTF-robot');
   put('Robot/textures/skin.png', 'png');
   put('Robot/thumbnail.png', 'thumb');
@@ -48,7 +48,7 @@ function reset() {
 const readBody = (req) => new Promise((r) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => r(Buffer.concat(c))); });
 
 before(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'x2x-hf-'));
+  dir = await mkdtemp(join(tmpdir(), 'mm-hf-'));
   reset();
   server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');

@@ -33,7 +33,7 @@ const PAGE1 = [
 const PAGE2 = [asset(14, { type: 'GLTF', name: 'Lamp', creatorId: ME })];
 
 before(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'x2x-cesium-'));
+  dir = await mkdtemp(join(tmpdir(), 'mm-cesium-'));
   server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const body = await readBody(req);

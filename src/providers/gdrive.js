@@ -25,7 +25,7 @@ import { open, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { ApiError, fetchWithRetry, sleep } from '../http.js';
 import { downloadToFile, statusCode } from './transport.js';
-import { MODEL_EXTENSIONS, SIDECAR_SCHEMA, canonicalModel, folderName, fromSidecar, row, summarize, toSidecar } from './metadata.js';
+import { MODEL_EXTENSIONS, canonicalModel, folderName, fromSidecar, row, summarize, toSidecar, isSidecar } from './metadata.js';
 
 const MiB = 1024 ** 2;
 const FOLDER = 'application/vnd.google-apps.folder';
@@ -679,7 +679,7 @@ export class GoogleDriveProvider {
     const folder = await this.client.child(rootId, String(id), { folder: true });
     const jsonFile = folder ? await this.client.child(folder.id, 'model.json') : null;
     const json = jsonFile ? await this.client.getJson(jsonFile.id) : null;
-    return Boolean(json?.schema === SIDECAR_SCHEMA || json?.name);
+    return isSidecar(json);
   }
 
   /** Moves the model's folder to the Drive trash (it can be restored from there). */

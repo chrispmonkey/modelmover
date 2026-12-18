@@ -15,7 +15,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { ApiError, sleep } from '../http.js';
 import { EMPTY_SHA256, UNSIGNED_PAYLOAD, sha256Hex, sign, uriEncode } from './sigv4.js';
-import { MODEL_EXTENSIONS, SIDECAR_SCHEMA, canonicalModel, folderName, fromSidecar, row, summarize, toSidecar } from './metadata.js';
+import { MODEL_EXTENSIONS, canonicalModel, folderName, fromSidecar, row, summarize, toSidecar, isSidecar } from './metadata.js';
 
 const MiB = 1024 ** 2;
 
@@ -446,7 +446,7 @@ export class S3Provider {
 
   async exists(id) {
     const json = await this.client.getJson(`${this.prefix}${id}/model.json`);
-    return Boolean(json?.schema === SIDECAR_SCHEMA || json?.name);
+    return isSidecar(json);
   }
 
   async removeModel(id) {

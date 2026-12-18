@@ -35,7 +35,7 @@ const files = () => ({
 });
 
 before(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'x2x-mmf-'));
+  dir = await mkdtemp(join(tmpdir(), 'mm-mmf-'));
   // A second server stands for signed storage, on another origin.
   const storage = createServer((req, res) => {
     state.storageAuth.push(req.headers.authorization ?? null);

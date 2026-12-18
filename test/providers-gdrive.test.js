@@ -51,7 +51,7 @@ function seed() {
 const meta = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, parents: f.parents, trashed: f.trashed, ownedByMe: f.ownedByMe, modifiedTime: f.modifiedTime, createdTime: f.modifiedTime, ...(f.content ? { size: String(f.content.length) } : {}) });
 
 before(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'x2x-gdrive-'));
+  dir = await mkdtemp(join(tmpdir(), 'mm-gdrive-'));
   seed();
   server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');

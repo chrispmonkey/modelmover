@@ -6,7 +6,7 @@ Move your 3D models between 3D platforms, marketplaces, AI generators, cloud dri
 
 Pick the models in a browser and watch each one travel: downloaded, uploaded, processed and ready. Everything is a copy: nothing on the source is ever deleted, changed or unpublished.
 
-![Model Mover's first step: one card per platform, each saying what it can be copied from and to](docs/start.png)
+![Model Mover's first step: platforms grouped and searchable on each side, popular routes above, and the chosen route summed up below](docs/start.png)
 
 - **Runs on your computer.** Keys go only to the services they belong to. They are held in the program's memory, never written to disk, never sent back to the page, and forgotten when you stop it.
 - **Shows you first.** A pre-flight check shows each side's limits, what each field becomes, and a practice run that lists what would be copied, skipped or refused. Nothing is downloaded or uploaded.
@@ -354,23 +354,22 @@ modelmover migrate --from thingiverse --to myminifactory --dry-run              
 
 ## The app
 
-The first time you open it, it walks you through six steps:
+The first time you open it, it walks you through five steps:
 
-1. **From.** One card per platform, showing what it can be a source of. Pick any of them: a folder, a drive, a generator, a marketplace. CGTrader can't be a source, so its card can't be picked here.
-2. **To.** The same cards, showing what each can receive. Platforms that can't take models, such as Polycam or Meshy, can't be picked here.
-3. **Connect.** Each side has a step-by-step guide that links to the exact settings page, names the access the key needs, checks fields as you type, and explains every refusal in plain words. What each platform asks for is under [Connecting each platform](#connecting-each-platform).
+1. **Route.** Where your models are now and where the copies go, side by side. Platforms are grouped (marketplaces, 3D platforms, storage, AI generators), each side has a search box, and the To side lists only platforms that can receive models. **Ready** marks platforms whose keys are already set, and popular routes such as Sketchfab → Lepoly fill in both sides with one click. A bar at the bottom shows what is copied and what arrives before you continue.
+2. **Connect.** Each side has a step-by-step guide that links to the exact settings page, names the access the key needs, checks fields as you type, and explains every refusal in plain words. What each platform asks for is under [Connecting each platform](#connecting-each-platform).
 
    ![Connecting Google Drive: the steps to get each credential on the left, the fields to paste them into on the right](docs/connect.png)
 
-4. **Check.** Limits and plans on both sides, what moves for this pair and what stays behind, and **Try a practice run**, which uploads nothing.
+3. **Check.** Limits and plans on both sides, what moves for this pair and what stays behind, and **Try a practice run**, which uploads nothing.
 
    ![Before anything moves: counts, limits, what each field becomes on the destination, and a practice run listing what would be copied](docs/check.png)
 
-5. **Pick and copy.** Filter by name, size or what has already arrived, pick models, choose the file format, and copy. Each card shows its model's progress.
+4. **Pick and copy.** Filter by name, size or what has already arrived, pick models, choose the file format, and copy. Each card shows its model's progress.
 
    ![Picking models: every model selected, filters above, and the destination with the Copy button on the right](docs/pick.png)
 
-6. **Verify.** Checks that the counts match on the destination. It lists failures with **Retry failed only**, opens a sample in the 3D viewer, and exports the record as CSV.
+5. **Verify.** Checks that the counts match on the destination. It lists failures with **Retry failed only**, opens a sample in the 3D viewer, and exports the record as CSV.
 
    ![Six models copied from one folder to another, each card marked as in the folder, with Verify on the right](docs/done.png)
 
@@ -519,4 +518,4 @@ The interface is in [`web/`](web).
 
 ## License
 
-Copyright 2026 Christopher Price. Apache License 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). Not affiliated with Sketchfab, Epic Games or Lepoly.
+Copyright 2026 Christopher Price. Apache License 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). Not affiliated with, endorsed by or sponsored by Sketchfab, Epic Games (Fab), Lepoly, Scenario, Polycam, echo3D, CGTrader, Autodesk, Hugging Face, Cesium, Meshy, Tripo, Hyper3D (Rodin), Google, Dropbox, Unity, Thingiverse, MyMiniFactory, Amazon Web Services, Cloudflare, Backblaze or MinIO. All product names and trademarks belong to their owners and are used only to say which platforms the app works with.

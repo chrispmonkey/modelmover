@@ -23,7 +23,7 @@ Most of a Fab library is other people's work. Fab's licenses let you use those a
 
 ## Using it
 
-In the app, pick **Fab (export folder)** on **From** and type the folder in **Fab export folder**. Fab can't be picked on **To**.
+In the app, pick **Fab (export folder)** on **From** and type the folder in **Fab export folder**. Fab isn't listed under **To**, since it can't receive models.
 
 On the command line:
 

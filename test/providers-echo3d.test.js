@@ -33,7 +33,7 @@ const db = () => ({
 const FILES = { 'S-robot': GLB, 'S-obj': OBJ, 'S-mtl': MTL, 'S-png': PNG };
 
 before(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'x2x-echo3d-'));
+  dir = await mkdtemp(join(tmpdir(), 'mm-echo3d-'));
   server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const body = await readBody(req);

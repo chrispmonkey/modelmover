@@ -24,7 +24,7 @@ const state = { tokens: 0, scopes: [], s3Auth: [], completes: [], listCalls: 0, 
 const readBody = (req) => new Promise((resolve) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => resolve(Buffer.concat(c))); });
 
 before(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'x2x-aps-'));
+  dir = await mkdtemp(join(tmpdir(), 'mm-aps-'));
   server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const body = await readBody(req);
@@ -120,7 +120,7 @@ before(async () => {
   // A model folder written by this app, a hand-made one, and loose files.
   store.set('models/Oak-chair/chair.glb', Buffer.from('glTF-oak'));
   store.set('models/Oak-chair/thumbnail.png', Buffer.from('png'));
-  store.set('models/Oak-chair/model.json', Buffer.from(JSON.stringify({ schema: 'sketchfab-to-lepoly/model@1', name: 'Oak chair', tags: ['wood'], collections: ['Furniture'], main: 'chair.glb', thumbnail: 'thumbnail.png', source: { provider: 'sketchfab', id: 'abc', url: 'https://sketchfab.com/3d-models/abc' } })));
+  store.set('models/Oak-chair/model.json', Buffer.from(JSON.stringify({ schema: 'modelmover/model@1', name: 'Oak chair', tags: ['wood'], collections: ['Furniture'], main: 'chair.glb', thumbnail: 'thumbnail.png', source: { provider: 'sketchfab', id: 'abc', url: 'https://sketchfab.com/3d-models/abc' } })));
   store.set('models/Lamp/lamp.obj', Buffer.from('o lamp'));
   store.set('models/Lamp/lamp.mtl', Buffer.from('newmtl x'));
   store.set('models/Lamp/model.json', Buffer.from(JSON.stringify({ title: 'Desk lamp', tags: 'metal, light' })));

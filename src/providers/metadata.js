@@ -12,7 +12,11 @@ import { ApiError } from '../http.js';
 export const APP_SOURCE = 'modelmover';
 /** What v1.0 called itself; uploads made by it are still recognised as ours. */
 export const LEGACY_APP_SOURCE = 'sketchfab-to-lepoly';
-export const SIDECAR_SCHEMA = 'sketchfab-to-lepoly/model@1';
+export const SIDECAR_SCHEMA = 'modelmover/model@1';
+/** What v1.0 wrote in model.json. Still read as ours. */
+export const LEGACY_SIDECAR_SCHEMA = 'sketchfab-to-lepoly/model@1';
+/** Whether a parsed model.json is one of ours (any version), or at least names its model. */
+export const isSidecar = (json) => Boolean(json?.schema === SIDECAR_SCHEMA || json?.schema === LEGACY_SIDECAR_SCHEMA || json?.name);
 
 /** Extensions that are a 3D model on their own (a .zip is a packed model). */
 export const MODEL_EXTENSIONS = ['.glb', '.gltf', '.obj', '.fbx', '.stl', '.ply', '.usdz', '.usda', '.usdc', '.blend', '.3mf', '.step', '.stp', '.iges', '.igs', '.dae', '.3ds', '.abc', '.x3d', '.wrl', '.zip'];

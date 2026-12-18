@@ -36,7 +36,7 @@ function startServer(env, cwd) {
 }
 
 test('MCP: handshake, tools, a practice run and a real copy, keys never shown', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'x2x-mcp-'));
+  const dir = await mkdtemp(join(tmpdir(), 'mm-mcp-'));
   try {
     for (const name of ['Rusty Barrel', 'Desk Lamp']) {
       await mkdir(join(dir, 'models'), { recursive: true });
