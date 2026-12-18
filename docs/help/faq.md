@@ -1,6 +1,6 @@
 # FAQ
 
-## Does it delete anything from Sketchfab?
+## Does it delete anything from the source?
 
 No. Every pair is a copy. Nothing at the source is deleted, changed or unpublished.
 
@@ -56,11 +56,11 @@ The program in the terminal does the work; the page only shows it. Open the page
 
 ## What if I stop the program?
 
-Run it again: models that arrived are skipped after checking they are still there, and the rest carry on. Uploads to Lepoly use idempotency keys, so a retry can't create a duplicate.
+Run it again: models that arrived are skipped after checking they are still there, and the rest carry on. Where the destination supports it (Lepoly's uploads use idempotency keys), a retry can't create a duplicate.
 
-## Can I run two moves at once?
+## Can I run two copies at once?
 
-One at a time per program. Pause the move before changing the source or destination.
+One at a time per program. Pause the copy before changing the source or destination.
 
 ## Does it cost anything?
 
@@ -74,6 +74,10 @@ Yes. **Try a practice run** on the Check step, or `--dry-run` in the terminal, l
 
 Only where you send them. For Sketchfab → Lepoly, a local copy of each file is also kept in the export folder unless you turn **Keep a copy** off.
 
-## Is it made by Sketchfab or Lepoly?
+## Is it made by any of these platforms?
 
 No. It isn't affiliated with, endorsed by or sponsored by Sketchfab, Epic Games (Fab), Lepoly, Scenario, Polycam, echo3D, CGTrader, Autodesk, Hugging Face, Cesium, Meshy, Tripo, Hyper3D (Rodin), Google, Dropbox, Unity, Thingiverse, MyMiniFactory, Amazon Web Services, Cloudflare, Backblaze or MinIO. All product names and trademarks belong to their owners and are used only to say which platforms the app works with.
+
+## Where are the security questions and fixes?
+
+[Security questions](/help/security-faq) covers where keys are kept, the link in your terminal, and who can use the app. [Troubleshooting](/help/troubleshooting#symptoms-causes-and-fixes) lists symptoms, their causes and the fix for each.

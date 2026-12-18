@@ -5,17 +5,54 @@ Each platform needs a key, a token or a secret. Pick whichever of these suits yo
 | Way | Good for | Set-up |
 | --- | --- | --- |
 | [Paste them in the app](#paste-them-in-the-app) | Most people, and a one-off move | None |
+| [Remember on this computer](#remember-on-this-computer) | Using the app again, with one or several accounts | Tick a box |
 | [A `.env` file](#a-env-file) | Running the command line again and again | A small text file |
 | [Environment variables](#environment-variables) | One command, or a script | None |
 | [A password manager](#a-password-manager) | Keys that are already in one | The manager's command-line tool |
 
-Whichever you choose, the app holds keys in memory only. It never writes them to disk, never shows them to the page, and sends each one only to the service it belongs to.
+Whichever you choose, the app holds keys in memory. It never writes them to a file, never shows them to the page, and sends each one only to the service it belongs to. They are saved, in your operating system's keychain, only if you tick Remember on this computer.
 
 ## Paste them in the app
 
-Run `modelmover` (or `npx github:chrispmonkey/modelmover`). The browser opens, and each connect step asks for its key, says where to find it, and checks it. Nothing is saved: when you stop the program, the keys are forgotten, and you paste them again next time.
+Run `modelmover` (or `npx github:chrispmonkey/modelmover`). The browser opens, and each connect step asks for its key, says where to find it, and checks it. Unless you tick Remember on this computer, nothing is saved: when you stop the program, the keys are forgotten, and you paste them again next time.
 
 Where you keep them in between is up to you: a password manager, your browser's saved passwords, or a note on a computer only you use. Don't keep them in a chat, an email or a shared document.
+
+## Remember on this computer
+
+Tick **Remember on this computer** under a connect step's key fields. Once the connection works (never before), the key is saved in:
+
+| System | Where | Tool the app runs |
+| --- | --- | --- |
+| macOS | Your login Keychain, as "Model Mover" items | `/usr/bin/security` |
+| Windows | Credential Manager, as "Model Mover/…" generic credentials | PowerShell, with the Windows credential functions |
+| Linux | The Secret Service (GNOME Keyring, KWallet) | `secret-tool` (package `libsecret-tools`) |
+
+The key goes to the tool on its standard input, never on its command line, so other programs on the computer can't see it in the process list. No shell is involved. If the tool is missing, the keychain is locked, or a key is too long for it (about 1,900 characters on macOS, 1,280 on Windows), the app says so in plain words and keeps the key in memory only.
+
+Next time, the saved account is ready: its platform shows **Ready**, and the connect step can be left empty. The command line and the MCP server use saved keys too. Keys in environment variables (or `.env`) win over saved ones.
+
+**Several accounts.** Each account is saved on its own (three Sketchfab accounts, two Dropboxes), with a name you can change. The account switchers in the header pick which one is the source and which the destination, and **Accounts** lists them all. On the command line and in the MCP server, a platform's only saved account is used as it is, its settings too (an S3 bucket, endpoint, region and prefix, a Drive or Dropbox folder, a Hugging Face repo…), so `--s3-bucket` and the like can be left out; an option you give wins. With several saved accounts for one platform, say which one with `--source-account` or `--destination-account`, by name or id:
+
+```sh
+modelmover keys list                                         # names and ids
+modelmover migrate --from local --from-dir ~/models --to s3 --destination-account Studio --dry-run
+```
+
+(In the MCP server, the same two settings: `source-account` and `destination-account`; its `list_accounts` tool lists the saved accounts, never their keys.) Keys in the environment win over every saved account.
+
+**Forgetting.** "Forget" next to a saved account, **Forget all saved keys** in Accounts, or:
+
+```sh
+modelmover keys list                     # the saved accounts: names and dates, never keys
+modelmover keys rename <account-id> Studio    # the id, or the account's current name
+modelmover keys forget <account-id>      # or its name, or a platform: all its saved accounts
+modelmover keys forget-all
+```
+
+An account whose keys come from environment variables (or `.env`) shows **Env** and has no Forget: Model Mover didn't save it. To remove it, unset the variable (or take it out of `.env`) and start Model Mover again.
+
+To turn it off for a run, use `--no-keychain`, or set `MODELMOVER_NO_KEYCHAIN=1`.
 
 ## A `.env` file
 
@@ -40,13 +77,13 @@ The command line reads a file named `.env` in the folder you run it from.
 Set the keys for one command only, so they aren't stored anywhere:
 
 ```sh
-SKETCHFAB_API_TOKEN=… LEPOLY_API_KEY=… modelmover migrate --library my-assets
+SKETCHFAB_API_TOKEN=… LEPOLY_API_KEY=… modelmover migrate --from sketchfab --to lepoly --library my-assets
 ```
 
 On Windows PowerShell:
 
 ```powershell
-$env:SKETCHFAB_API_TOKEN="…"; $env:LEPOLY_API_KEY="…"; modelmover migrate --library my-assets
+$env:SKETCHFAB_API_TOKEN="…"; $env:LEPOLY_API_KEY="…"; modelmover migrate --from sketchfab --to lepoly --library my-assets
 ```
 
 A key typed on the command line can end up in your shell history. To avoid that in bash or zsh, start the line with a space (if `HISTCONTROL=ignorespace` or zsh's `HIST_IGNORE_SPACE` is on), or read the key without echoing it:

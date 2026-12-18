@@ -341,12 +341,41 @@
 /* ---- side panel ---- */
 
 .vw-panel {
+  position: relative;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden; /* only the body scrolls */
   border-left: 1px solid var(--line);
   background: var(--surface);
 }
+/* The panel's left edge: drag (or ←/→, Home/End) to resize. An 8px hit area over the border. */
+.vw-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.vw-divider::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: transparent;
+  transition: background-color var(--d-fast, 120ms) ease;
+}
+.vw-divider:hover::after, .vw-root.is-resizing .vw-divider::after { background: var(--ink-3); }
+.vw-divider:focus-visible::after { background: var(--focus); }
+.vw-root.is-resizing { cursor: col-resize; user-select: none; }
+.vw-root.is-resizing .vw-canvas { pointer-events: none; }
 .vw-grab { display: none; }
 .vw-tabs {
   display: flex;
@@ -367,7 +396,25 @@
 }
 .vw-tab[aria-selected='true'] { background: var(--fill-2); color: var(--ink); font-weight: 500; }
 @media (hover: hover) and (pointer: fine) { .vw-tab:hover { color: var(--ink); } }
-.vw-panel-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: none; padding-bottom: 24px; }
+.vw-tabs, .vw-tab { min-width: 0; }
+.vw-tab { flex: 1 1 auto; padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vw-panel-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: clip; /* a guard: the children below are made to fit */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  outline: none;
+  padding-bottom: 24px;
+  overflow-wrap: anywhere;
+}
+.vw-panel-body * { min-width: 0; }
+/* The app keeps buttons on one line; in the panel, a switch's or swatch's words wrap instead. */
+.vw-panel-body :is(.vw-switch, .vw-swatch) { white-space: normal; }
+.vw-panel-body .vw-row-buttons .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.vw-panel-body :is(input, select, button, .dd) { max-width: 100%; }
 .vw-section { padding: 16px; border-bottom: 1px solid var(--line); }
 .vw-section:last-of-type { border-bottom: 0; }
 .vw-section h3 {
@@ -588,6 +635,7 @@ p.vw-muted { margin: 8px 0 0; }
   .vw-sheet-btn { display: inline-grid; }
   .vw-ibtn, .vw-tbtn { min-width: 44px; height: 44px; }
   .vw-body { grid-template-columns: minmax(0, 1fr); }
+  .vw-divider { display: none; }
   .vw-panel {
     position: fixed;
     left: 0;
@@ -738,3 +786,192 @@ p.vw-muted { margin: 8px 0 0; }
 .vw-light { display: grid; gap: 8px; }
 .vw-light.is-on { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .vw-light.is-on:last-child { border-bottom: 0; }
+
+/* ---- the Look panel's target: which side it shows and edits ---- */
+
+.vw-targets {
+  display: flex;
+  gap: 2px;
+  margin: 12px 16px 0;
+  padding: 2px;
+  border-radius: var(--r-control);
+  background: var(--fill);
+}
+.vw-targets button {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  min-height: 40px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: calc(var(--r-control) - 2px);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.vw-targets button > span { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vw-target-side { font-size: var(--t-meta); font-weight: 600; }
+.vw-target-look { font-size: var(--t-meta); }
+.vw-targets button[aria-pressed='true'] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
+.vw-targets button[aria-pressed='true'] .vw-target-side::after { content: ' · editing'; font-weight: 400; color: var(--ink-2); }
+.vw-targets button:focus-visible { outline: 2px solid var(--focus, var(--vw-measure)); outline-offset: 1px; }
+@media (hover: hover) and (pointer: fine) {
+  .vw-targets button[aria-pressed='false']:hover { color: var(--ink); }
+}
+
+/* The pane the panel edits, when it could be either. */
+.vw-caption.is-target { box-shadow: 0 0 0 2px var(--vw-measure), 0 1px 3px rgb(0 0 0 / 0.12); }
+
+/* A value from the file's own settings: a small dot, words for screen readers, a tooltip. */
+.vw-from { display: inline-flex; align-items: center; margin-left: 6px; vertical-align: middle; cursor: help; }
+.vw-from-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--vw-measure); }
+.vw-from-legend { display: flex; align-items: center; gap: 6px; }
+.vw-sr { position: absolute; top: 0; left: 0; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.vw-from, .vw-edited { position: relative; } /* holds its hidden words, so they never widen the panel */
+
+/* "Sketchfab-like": a toggle, its on state filled and ticked, not colour alone. */
+.vw-preset { display: inline-flex; align-items: center; gap: 6px; }
+.vw-preset.is-on { border-color: var(--ink); background: var(--ink); color: var(--surface); }
+.vw-preset.is-on:hover { background: var(--ink); color: var(--surface); opacity: 0.92; }
+.vw-preset:focus-visible { outline: 2px solid var(--focus, var(--vw-measure)); outline-offset: 2px; }
+
+/* The label on a pane is a button too: it picks that pane for the Look panel. */
+button.vw-badge-text { border: 0; color: var(--ink); font: inherit; font-size: var(--t-meta); font-weight: 600; cursor: pointer; }
+button.vw-badge-text:focus-visible { outline: 2px solid var(--vw-measure); outline-offset: 1px; }
+
+/* ---- materials panel (web/viewer-materials.js) ---- */
+
+.vw-mats > li { padding: 2px 0; }
+.vw-mat-head { position: relative; }
+.vw-mat-thumb, .vw-mat-head .vw-swatch { flex: none; width: 28px; height: 28px; border-radius: var(--r-control); object-fit: cover; }
+.vw-mat-thumb { background: var(--vw-checker); box-shadow: inset 0 0 0 1px var(--line); }
+.vw-edited { display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--ink-2); vertical-align: middle; }
+.vw-mat.is-open > .vw-mat-head { border-radius: var(--r-control) var(--r-control) 0 0; }
+.vw-mat-body { display: grid; gap: 4px; padding: 8px 6px 12px; border-left: 2px solid color-mix(in srgb, var(--vw-measure) 50%, transparent); margin: 0 0 4px 6px; }
+.vw-mat-note { margin: 0 0 4px; padding: 8px 10px; border-radius: var(--r-control); background: var(--fill); color: var(--ink-2); font-size: var(--t-meta); }
+.vw-mat-general { display: grid; gap: 0; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.vw-mat-general > .btn-text { justify-self: start; margin-top: 4px; font-size: var(--t-meta); }
+.vw-field-switch { display: flex; align-items: center; gap: 4px; }
+.vw-field-switch > .vw-switch { flex: 1; min-width: 0; }
+
+.vw-ch { display: grid; gap: 10px; padding: 6px 0 8px; border-bottom: 1px solid var(--line); }
+.vw-ch:last-child { border-bottom: 0; }
+.vw-ch-head { display: flex; align-items: center; gap: 4px; }
+.vw-ch-head > .vw-switch { flex: 1; min-width: 0; min-height: 32px; }
+.vw-ch-label { font-weight: 500; }
+.vw-ch:not(.is-on) .vw-ch-label { font-weight: 400; color: var(--ink-2); }
+.vw-ch-map { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 10px; align-items: start; }
+.vw-thumb {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--vw-checker);
+  cursor: zoom-in;
+}
+.vw-thumb.is-empty { background: var(--fill); cursor: default; }
+.vw-thumb:focus-visible { outline: 2px solid var(--focus, var(--vw-measure)); outline-offset: 1px; }
+.vw-thumb-c { display: block; max-width: 100%; max-height: 100%; }
+.vw-thumb-c.is-failed { opacity: 0.3; }
+.vw-ch-facts { display: grid; gap: 1px; min-width: 0; font-size: 13px; }
+.vw-ch-facts > * { min-width: 0; overflow-wrap: anywhere; }
+.vw-ch-map-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vw-ch-actions { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 2px; }
+.vw-ch-actions .btn-text { min-height: 24px; padding: 0; font-size: var(--t-meta); }
+.vw-seg-fill { display: flex; }
+.vw-seg-fill button { flex: 1; padding: 0 6px; }
+
+/* Transparent pixels over a checkerboard. */
+.vw-root {
+  --vw-checker: repeating-conic-gradient(rgb(0 0 0 / 0.09) 0 25%, transparent 0 50%) 0 0 / 12px 12px, var(--surface);
+}
+.vw-checker { background: var(--vw-checker); }
+
+.vw-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 0.4);
+  animation: vw-fade-in var(--d-pop) var(--ease-out);
+}
+@keyframes vw-fade-in { from { opacity: 0; } }
+.vw-preview-card {
+  display: grid;
+  gap: 12px;
+  width: min(720px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.25);
+}
+.vw-preview-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.vw-preview-head p { margin: 0; }
+.vw-preview-head .vw-muted { margin-top: 2px; }
+.vw-preview-frame { display: grid; place-items: center; min-height: 120px; max-height: min(62vh, 640px); overflow: hidden; border-radius: var(--r-control); box-shadow: inset 0 0 0 1px var(--line); }
+.vw-preview-canvas { display: block; max-width: 100%; max-height: min(62vh, 640px); object-fit: contain; image-rendering: auto; }
+.vw-preview .vw-muted { margin: 0; }
+@media (prefers-color-scheme: dark) {
+  .vw-root { --vw-checker: repeating-conic-gradient(rgb(255 255 255 / 0.08) 0 25%, transparent 0 50%) 0 0 / 12px 12px, var(--surface); }
+  .vw-preview { background: rgb(0 0 0 / 0.6); }
+}
+@media (max-width: 760px) {
+  .vw-thumb { width: 44px; height: 44px; }
+  .vw-ch-head > .vw-switch { min-height: 44px; }
+  .vw-ch-actions .btn-text { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vw-preview { animation: none; }
+}
+
+/* ---- effects and model controls (web/viewer-effects.js, web/viewer-shading.js) ---- */
+.vw-stage.is-focusing .vw-canvas { cursor: crosshair; }
+.vw-row-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.vw-row-buttons .btn[aria-pressed='true'] { background: var(--fill-2); color: var(--ink); }
+.vw-focus .vw-muted { margin: 2px 0 0; }
+.vw-swatches { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+/* The matcap buttons only: a material's colour dot (.vw-mat-head .vw-swatch) keeps its own size. */
+.vw-swatches .vw-swatch {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  padding: 6px 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--t-meta);
+  cursor: pointer;
+}
+.vw-swatches .vw-swatch canvas { flex: none; width: 36px; height: 36px; border-radius: 50%; }
+.vw-panel-body .vw-swatches .vw-swatch > span { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; overflow-wrap: normal; }
+.vw-swatches .vw-swatch[aria-pressed='true'] { border-color: var(--ink); color: var(--ink); font-weight: 500; box-shadow: inset 0 0 0 1px var(--ink); }
+.vw-swatches .vw-swatch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.vw-turns { display: grid; gap: 4px; margin-top: 6px; }
+.vw-turn-row { display: grid; grid-template-columns: 20px 1fr 1fr; align-items: center; gap: 6px; }
+.vw-turn-axis { color: var(--ink-2); font-size: var(--t-meta); font-weight: 600; text-align: center; }
+.vw-turn { min-height: 32px; padding: 0 8px; }
+.vw-seg-fill .vw-from { margin-left: 4px; }
+@media (hover: hover) and (pointer: fine) {
+  .vw-swatches .vw-swatch:hover { background: var(--fill); }
+}
+@media (max-width: 760px) {
+  .vw-turn { min-height: 44px; }
+}

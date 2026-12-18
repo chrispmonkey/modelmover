@@ -5,7 +5,7 @@
 // from any "?" button or with the ? key, both searchable.
 
 import { renderMarkdown, plainText } from '/markdown.js';
-import { h, api, ICON_HELP, svg, typing } from '/ui.js';
+import { h, api, ICON_HELP, svg, typing, slidePanel } from '/ui.js';
 
 let index = null; // [{ slug, title, group, summary, markdown, text }]
 async function articles() {
@@ -144,6 +144,7 @@ export async function openHelp(slug = null, anchor = null) {
   const content = h('div', { class: 'help-panel-body' });
   const full = h('a', { class: 'btn btn-text', href: '/help', target: '_blank', rel: 'noopener', text: 'Open in a new tab' });
   const close = h('button', { class: 'btn btn-text', type: 'button', text: 'Close', onclick: () => dismiss() });
+  let dismiss = () => {};
   let list = [];
   const show = (to, at) => {
     const article = list.find((a) => a.slug === to);
@@ -164,32 +165,11 @@ export async function openHelp(slug = null, anchor = null) {
       if (first) show(first.slug);
     },
   );
-  const dialog = h(
-    'dialog',
-    { class: 'help-panel', 'aria-label': 'Help' },
-    h('div', { class: 'help-panel-head' }, h('h2', { text: 'Help' }), full, close),
-    input,
-    content,
-  );
-  // It slides in from the right and back out. The panel is only closed for real once the slide has
-  // finished (or a moment after, if no transition runs: reduced motion, a background tab).
-  let closing = false;
-  const dismiss = () => {
-    if (closing || !dialog.open) return;
-    closing = true;
-    dialog.classList.remove('is-open');
-    dialog.classList.add('is-closing');
-    const done = () => dialog.open && dialog.close();
-    dialog.addEventListener('transitionend', (event) => event.target === dialog && done(), { once: true });
-    setTimeout(done, 320);
-  };
-  dialog.addEventListener('cancel', (event) => (event.preventDefault(), dismiss())); // Escape
-  dialog.addEventListener('close', () => dialog.remove());
-  dialog.addEventListener('click', (event) => event.target === dialog && dismiss()); // the backdrop
-  document.body.append(dialog);
-  dialog.showModal();
-  void dialog.offsetWidth; // start from the off-screen position, so the slide in runs
-  dialog.classList.add('is-open');
+  ({ dismiss } = slidePanel({
+    className: 'help-panel',
+    label: 'Help',
+    children: [h('div', { class: 'help-panel-head' }, h('h2', { text: 'Help' }), full, close), input, content],
+  }));
   content.replaceChildren(h('p', { class: 'hint', text: 'Loading…' }));
   try {
     list = await articles();

@@ -41,6 +41,7 @@ export const ARTICLES = [
   { slug: 'viewer', file: 'help/viewer.md', group: 'Using the app' },
   { slug: 'troubleshooting', file: 'help/troubleshooting.md', group: 'When something goes wrong' },
   { slug: 'privacy-security', file: 'help/privacy-security.md', group: 'When something goes wrong' },
+  { slug: 'security-faq', file: 'help/security-faq.md', group: 'When something goes wrong' },
   { slug: 'faq', file: 'help/faq.md', group: 'When something goes wrong' },
   { slug: 'cli', file: 'help/cli.md', group: 'Reference' },
 ];

@@ -105,3 +105,25 @@ test('help: links between articles point at articles that exist', async () => {
     for (const [, target] of markdown.matchAll(/\]\(\/help\/([a-z0-9-]+)/g)) assert.ok(slugs.has(target), `${slug} links to /help/${target}`);
   }
 });
+
+test('help: links to a section of an article point at a heading it has', async () => {
+  const headings = new Map();
+  for (const { slug } of ARTICLES) {
+    const { markdown } = await helpArticle(slug);
+    headings.set(slug, new Set([...markdown.matchAll(/^#{1,6}\s+(.+)$/gm)].map(([, text]) => slugify(text.replace(/[`*]/g, '')))));
+  }
+  for (const { slug } of ARTICLES) {
+    const { markdown } = await helpArticle(slug);
+    for (const [, target, anchor] of markdown.matchAll(/\]\(\/help\/([a-z0-9-]+)#([a-z0-9-]+)\)/g)) assert.ok(headings.get(target)?.has(anchor), `${slug} links to /help/${target}#${anchor}`);
+  }
+});
+
+test('help: the security questions and the fixes table can be found', async () => {
+  const index = await helpIndex({ full: true });
+  const security = index.find((a) => a.slug === 'security-faq');
+  assert.equal(security.title, 'Security questions');
+  for (const word of ['keychain', 'token', 'bookmark', 'MODELMOVER_TOKEN', 'forget-all']) assert.ok(security.markdown.includes(word), word);
+  const fixes = index.find((a) => a.slug === 'troubleshooting').markdown;
+  for (const symptom of ['Open Model Mover from the link in your terminal', 'Key not working', 'No such route', 'A copy is using this account']) assert.ok(fixes.includes(symptom), symptom);
+  assert.match(index.find((a) => a.slug === 'faq').markdown, /\/help\/security-faq/);
+});

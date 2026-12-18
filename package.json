@@ -1,7 +1,7 @@
 {
   "name": "modelmover",
   "version": "1.1.0",
-  "description": "Copy your 3D models between Sketchfab, Lepoly, local folders and S3-compatible storage. Runs on your computer; keys never leave it.",
+  "description": "Copy your 3D models between 20 platforms: Sketchfab, Lepoly, Thingiverse, Google Drive, Dropbox, S3, local folders and more. Runs on your computer; keys never leave it.",
   "type": "module",
   "bin": {
     "modelmover": "bin/modelmover.js",

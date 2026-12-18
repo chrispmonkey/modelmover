@@ -6,7 +6,7 @@ The app is a small program on this computer and a page in your browser. There is
 
 ## Your keys never leave this machine
 
-- Tokens and keys are held **in the program's memory only**. They are never written to disk, never sent back to the page, and forgotten when you disconnect or stop the program.
+- Tokens and keys are held **in the program's memory only**. They are never written to a file, never sent back to the page, and forgotten when you disconnect or stop the program, unless you tick **Remember on this computer**: then, once the connection works, they are saved in the operating system's keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service), handed to its tool on standard input rather than on a command line, and listed by name only. [Keeping your keys](/help/keys#remember-on-this-computer) has the details.
 - They go only to the service they belong to: the Sketchfab token to Sketchfab, the Lepoly key to Lepoly, the S3 keys to the endpoint you gave, and so on for every platform. Where a platform hands files over through another store, the key isn't sent on:
   - Autodesk Platform Services: the client id and secret go to Autodesk; files move through signed links to Autodesk's S3, without the token.
   - Cesium ion: the token goes to ion; uploads use the temporary storage credentials ion gives for each asset.
@@ -21,6 +21,7 @@ The app is a small program on this computer and a page in your browser. There is
 ## The local server only answers this browser
 
 - It listens on `127.0.0.1`, so other computers can't reach it.
+- It only answers the browser that opened the link printed in the terminal. Each start makes a new random secret (32 bytes) and puts it in that link, `http://localhost:4949/?token=…`. Opening the link turns the secret into a cookie that only this browser sends (`HttpOnly`, `SameSite=Strict`, named after the port), and takes it out of the address bar and the history. Every API request without it is refused, so other programs or other people on the computer can't use the app, and an old bookmark stops working when the app restarts. A script can send the secret as `Authorization: Bearer <secret>`. The secret is printed only in that link, nowhere else. For automation, `MODELMOVER_TOKEN` sets a fixed secret: make it long and random, since anyone with it can use the app. [Security questions](/help/security-faq) answers the common questions.
 - It refuses requests whose `Host` or `Origin` isn't its own, which stops other websites, and DNS rebinding, from using it.
 - Every request that changes something must be JSON (or carry the app's own header), which a page on another site can't send without asking first, and the app never says yes.
 

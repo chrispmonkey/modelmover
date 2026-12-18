@@ -8,6 +8,7 @@
 
 import { dropdown } from '/menu.js';
 import { open3d, textButton, thumbButton, versionSources } from '/view3d.js';
+import { showNoSession } from '/ui.js';
 
 const ACCEPT = ['.glb', '.gltf', '.obj', '.fbx', '.stl', '.ply', '.usdz', '.usda', '.usdc', '.zip', '.step', '.stp', '.iges', '.igs', '.blend'];
 const PAGE = 48;
@@ -110,6 +111,7 @@ async function lp(method, path, { query, body } = {}) {
   }
   const text = await response.text();
   const data = text ? JSON.parse(text) : null;
+  if (response.status === 401 && data?.error?.code === 'NO_SESSION') showNoSession(data.error.message);
   if (!response.ok) throw new LibError(response.status, data?.error);
   return {
     data,
@@ -799,7 +801,7 @@ export function mountLibrary(root, ctx = {}) {
       ? `Nothing in ${collection()?.name ?? library()?.name ?? 'this library'} matches “${state.query}”.`
       : state.collectionId
         ? 'This collection is empty. Select models in All models and add them here.'
-        : 'No models in this library yet. Upload some, or move them from Sketchfab.';
+        : 'No models in this library yet. Upload some, or copy them in from another platform on the Copy tab.';
     els.more.hidden = Boolean(state.query) || !state.cursor || state.loadingAssets;
     renderBulk();
   }

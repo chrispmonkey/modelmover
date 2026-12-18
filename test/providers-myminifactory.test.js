@@ -210,3 +210,29 @@ test('MyMiniFactory findUploaded: an older, published object of the same name is
   const model = canonicalModel({ sourceProvider: 'thingiverse', sourceId: '42', name: 'Knight' });
   assert.equal(await p.findUploaded(model, { since: new Date().toISOString() }), null);
 });
+
+test('MyMiniFactory sendBytes: every byte is sent even when the request reads the body late', async () => {
+  const p = mmf();
+  const a = join(dir, 'late-reader.stl');
+  const bytes = Buffer.alloc(3 * (1 << 20) + 7, 5);
+  await writeFile(a, bytes);
+  const realFetch = globalThis.fetch;
+  let received;
+  let counted = 0;
+  // A busy machine: fetch starts reading the body only after the file could already have been read through.
+  globalThis.fetch = async (url, init) => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const chunks = [];
+    for await (const chunk of init.body) chunks.push(Buffer.from(chunk));
+    received = Buffer.concat(chunks);
+    return new Response('{}', { status: 201 });
+  };
+  try {
+    await p.sendBytes('/file', 'u1', { path: a, fileName: 'late-reader.stl', sizeBytes: bytes.length }, { onBytes: (n) => (counted += n) });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(received.length, bytes.length, 'the whole file reached the request');
+  assert.ok(received.equals(bytes));
+  assert.equal(counted, bytes.length, 'progress counts every byte once');
+});

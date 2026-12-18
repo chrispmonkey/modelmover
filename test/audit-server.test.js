@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { Migrator } from '../src/migrator.js';
 import { ApiError } from '../src/http.js';
 import { createApp } from '../src/server.js';
+import { AUTH, SESSION } from './fakes.js';
 import { safeName } from '../src/util.js';
 
 /** A fake Sketchfab and Lepoly; each model's file is already in the export folder, so nothing is fetched. */
@@ -118,7 +119,7 @@ test('a model put back after a rate limit while processing is moved again, and t
 
 test('a request with a malformed Host header is refused, and the app keeps running', async () => {
   const outDir = await mkdtemp(join(tmpdir(), 'mm-audit-'));
-  const app = createApp({ outDir, env: {} });
+  const app = createApp({ sessionToken: SESSION,  outDir, env: {} });
   const { server, port } = await app.listen(40000 + Math.floor(Math.random() * 20000));
   const send = (raw) =>
     new Promise((resolve) => {
@@ -134,7 +135,7 @@ test('a request with a malformed Host header is refused, and the app keeps runni
     const outcome = await Promise.race([crashed.then((error) => `unhandled: ${error?.message}`), new Promise((resolve) => setTimeout(() => resolve('ok'), 100))]);
     assert.equal(outcome, 'ok');
     assert.match(first, / 403 /);
-    const second = await send(`GET /api/session HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: close\r\n\r\n`);
+    const second = await send(`GET /api/session HTTP/1.1\r\nHost: localhost:${port}\r\nAuthorization: ${AUTH.authorization}\r\nConnection: close\r\n\r\n`);
     assert.match(second, / 200 /);
   } finally {
     server.close();
@@ -144,14 +145,14 @@ test('a request with a malformed Host header is refused, and the app keeps runni
 
 /** A JSON call to the app, as its own page makes it. */
 function call(port, method, path, body) {
-  return fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }).then(async (res) => ({ status: res.status, data: await res.json() }));
+  return fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { 'content-type': 'application/json', ...AUTH }, body: body === undefined ? undefined : JSON.stringify(body) }).then(async (res) => ({ status: res.status, data: await res.json() }));
 }
 
 test('a local source is refused when the destination folder already connected is inside it', async () => {
   const root = await mkdtemp(join(tmpdir(), 'mm-audit-'));
   await mkdir(join(root, 'models'), { recursive: true });
   await writeFile(join(root, 'models', 'chair.glb'), Buffer.alloc(12, 1));
-  const app = createApp({ outDir: join(root, 'state'), env: {} });
+  const app = createApp({ sessionToken: SESSION,  outDir: join(root, 'state'), env: {} });
   const { server, port } = await app.listen(40000 + Math.floor(Math.random() * 20000));
   try {
     let r = await call(port, 'POST', '/api/connections', { side: 'destination', provider: 'local', credentials: { path: join(root, 'models', 'copies') } });
@@ -168,13 +169,13 @@ test('a local source is refused when the destination folder already connected is
 
 test('another site’s page can’t reach the API with a plain <img> or <script> GET', async () => {
   const outDir = await mkdtemp(join(tmpdir(), 'mm-audit-'));
-  const app = createApp({ outDir, env: {} });
+  const app = createApp({ sessionToken: SESSION,  outDir, env: {} });
   const { server, port } = await app.listen(40000 + Math.floor(Math.random() * 20000));
   // What a browser sends for <img src="http://localhost:PORT/api/view/sketchfab/…"> on another site:
   // no Origin, but Sec-Fetch-Site says where it comes from. Such a GET starts downloads and writes files.
   const get = (path, site, extra = {}) =>
     new Promise((resolve, reject) => {
-      const headers = { host: `localhost:${port}`, 'sec-fetch-site': site, 'sec-fetch-mode': 'no-cors', ...extra };
+      const headers = { host: `localhost:${port}`, 'sec-fetch-site': site, 'sec-fetch-mode': 'no-cors', ...AUTH, ...extra };
       request({ host: '127.0.0.1', port, path, headers }, (res) => (res.resume(), resolve(res.statusCode))).on('error', reject).end();
     });
   try {
@@ -191,7 +192,7 @@ test('another site’s page can’t reach the API with a plain <img> or <script>
 
 test('a route with nothing to answer answers null, even once a secret has been typed', async () => {
   const outDir = await mkdtemp(join(tmpdir(), 'mm-audit-'));
-  const app = createApp({ outDir, env: {}, bases: { sketchfab: 'http://127.0.0.1:9/sf' } });
+  const app = createApp({ sessionToken: SESSION,  outDir, env: {}, bases: { sketchfab: 'http://127.0.0.1:9/sf' } });
   const { server, port } = await app.listen(40000 + Math.floor(Math.random() * 20000));
   try {
     // A token typed (here, refused: nothing listens there) is kept to be hidden from every answer.

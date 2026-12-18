@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Christopher Price
 import { createServer } from 'node:http';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -18,6 +19,7 @@ import { confined, createViewerRoutes, findThree, serveVendor } from './viewer.j
 import { PROVIDERS, createProvider, listProviders, supportedPairs, SketchfabProvider, LepolyProvider } from './providers/index.js';
 import { canonicalModel } from './providers/metadata.js';
 import { helpArticle, helpIndex } from './help.js';
+import { newAccountId } from './keychain.js';
 import { defaultOutDir } from './util.js';
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
@@ -48,6 +50,11 @@ export const ENV_CREDENTIALS = {
   myminifactory: { token: ['MYMINIFACTORY_TOKEN'] },
   unity: { keyId: ['UNITY_KEY_ID'], secretKey: ['UNITY_SECRET_KEY'], organizationId: ['UNITY_ORGANIZATION_ID'] },
   gdrive: { clientId: ['GDRIVE_CLIENT_ID'], clientSecret: ['GDRIVE_CLIENT_SECRET'], refreshToken: ['GDRIVE_REFRESH_TOKEN'] },
+};
+// Every variable that can hold a key, Dropbox's included (it takes a refresh token or an access token).
+export const ENV_KEY_NAMES = {
+  ...ENV_CREDENTIALS,
+  dropbox: { refreshToken: ['DROPBOX_REFRESH_TOKEN'], appKey: ['DROPBOX_APP_KEY'], appSecret: ['DROPBOX_APP_SECRET'], accessToken: ['DROPBOX_ACCESS_TOKEN'] },
 };
 // Pages of the single-page app: served index.html, so a reload or a shared link lands in the right view.
 const PAGES = /^\/(help(\/[a-z0-9-]+)?|start)\/?$/;
@@ -107,17 +114,30 @@ const csv = (rows) => rows.map((row) => row.map((cell) => `"${String(cell ?? '')
 /**
  * The local app: serves the interface and a small JSON API on 127.0.0.1.
  *
- * Credentials live in this process's memory only (`vault`): they are sent to the service they belong
- * to and nowhere else, never back to the browser, never to disk. Two layers share them:
+ * Credentials live in this process's memory (`accounts`): they are sent to the service they belong to
+ * and nowhere else, never back to the browser, never to a file. A platform can have several accounts
+ * (three Sketchfab accounts, two Dropboxes); each side of a copy uses one. They come from the connect
+ * steps, the environment (one account per platform, "from environment"), or the OS keychain, where an
+ * account is saved only when the user asks ("Remember on this computer") and its connection worked
+ * (`keychain`, see ./keychain.js). Two layers share them:
  *   - the Sketchfab → Lepoly move (session, migrator: optimize, full quality later, the Lepoly tab);
  *   - any other source → destination pair (sides, transfer: ./providers/ and ./transfer.js).
  */
 // `bases` points the clients at other API roots, `providerConfig` adds settings per provider and
-// `threeDir` points at another copy of three; only the tests use them.
-export function createApp({ outDir, concurrency, env = process.env, bases = {}, providerConfig = {}, threeDir = findThree() } = {}) {
+// `threeDir` points at another copy of three; only the tests use them. `keychain` (from
+// ./keychain.js) saves keys when asked; without one, nothing is saved and the page doesn't offer it.
+// `sessionToken` fixes the session secret (the tests); else MODELMOVER_TOKEN, else a new random one.
+export function createApp({ outDir, concurrency, env = process.env, bases = {}, providerConfig = {}, threeDir = findThree(), keychain = null, sessionToken } = {}) {
+  // The session secret: only a browser that opened the link printed in the terminal (or a script
+  // sending it as a Bearer token) may use the API. New on every launch, so old cookies stop working.
+  const secret = String(sessionToken ?? (env.MODELMOVER_TOKEN?.trim() || randomBytes(32).toString('base64url')));
   const session = { sketchfab: null, lepoly: null, me: null, key: null, models: null, collectionsCount: null, plan: null };
   let migrator = null;
-  const vault = new Map(); // provider id → credentials, in memory only
+  // account id → { id, provider, label, origin: 'env' | 'keychain' | 'entered', credentials, who,
+  // verified (its connection worked), usedAt }. In memory only; saved ones are also in the keychain.
+  const accounts = new Map();
+  // The keychain as the page sees it: whether it can be used, and the saved accounts (id → entry).
+  const kc = { available: false, saved: new Map() };
   const sides = { source: null, destination: null }; // { id, provider, options, libraries }
   let transfer = null;
   let sourceModels = null;
@@ -133,9 +153,11 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     for (const [name, value] of Object.entries(credentials ?? {})) if (!PLAIN_FIELDS.includes(name) && typeof value === 'string' && value.trim().length >= 6) given.add(value.trim());
   }
   function secrets() {
-    for (const credentials of vault.values()) remember(credentials);
+    for (const account of accounts.values()) remember(account.credentials);
     // As typed, and as JSON writes it (a secret with a quote or a backslash in it is escaped there).
-    const forms = new Set([...given].flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]));
+    // A session secret too short to be one (a MODELMOVER_TOKEN of "dev") isn't hidden: it would be
+    // cut out of every word, and every answer, that holds it.
+    const forms = new Set([...given, ...(secret.length >= 6 ? [secret] : [])].flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]));
     return [...forms].sort((a, b) => b.length - a.length);
   }
   const scrub = (text) => secrets().reduce((out, secret) => out.split(secret).join('[hidden]'), text);
@@ -154,14 +176,42 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     });
   }
 
-  /** The Lepoly client of whatever is connected: the move's, else a Lepoly source or destination. */
-  function lepolyClient() {
-    return session.lepoly ?? [sides.destination, sides.source].find((s) => s?.id === 'lepoly')?.provider.client ?? null;
+  // Lepoly clients for accounts that are not a side (the Library tab can browse any Lepoly account held).
+  const libraryClients = new Map(); // key → Lepoly
+  /**
+   * The Lepoly account the Library tab (and the Lepoly routes) use: a Lepoly destination, else a
+   * Lepoly source, else the default Lepoly account held (one whose key wasn't refused). Null with none.
+   */
+  function libraryTarget() {
+    for (const side of ['destination', 'source']) {
+      const s = sides[side];
+      if (s?.id === 'lepoly') return { account: sideAccount(side), client: side === 'destination' && session.lepoly ? session.lepoly : s.provider.client };
+    }
+    if (session.lepoly) return { account: null, client: session.lepoly };
+    const held = [...accounts.values()].filter((a) => a.provider === 'lepoly' && a.status !== 'bad' && a.credentials?.key);
+    const account = held.includes(accountFor('lepoly')) ? accountFor('lepoly') : held[0];
+    if (!account) return null;
+    let client = libraryClients.get(account.credentials.key);
+    if (!client) libraryClients.set(account.credentials.key, (client = new Lepoly(account.credentials.key, bases.lepoly ? { base: bases.lepoly } : undefined)));
+    return { account, client };
+  }
+  /** The Lepoly client of whatever is connected: the move's, a Lepoly side, else a Lepoly account held. */
+  const lepolyClient = () => libraryTarget()?.client ?? null;
+
+  /** What the page needs for the Library tab: whose library, and whether several Lepoly accounts are held. */
+  function publicLibrary() {
+    const target = libraryTarget();
+    if (!target) return null;
+    const lepolyAccounts = [...accounts.values()].filter((a) => a.provider === 'lepoly');
+    const label = target.account?.label ?? target.account?.display ?? session.key?.space?.name ?? null;
+    return { account: target.account?.id ?? null, label, several: lepolyAccounts.length > 1 };
   }
 
   async function plan(libraryId, refresh) {
-    if (session.plan && !refresh) return session.plan;
     const lepoly = lepolyClient();
+    // The plan belongs to one account: another Lepoly account in use means asking again.
+    if (session.plan && !refresh && session.planOf === lepoly) return session.plan;
+    session.planOf = lepoly;
     const target = libraryId ?? (await lepoly.libraries())[0]?.id;
     if (!target) return null; // no library yet: nothing to announce into
     session.plan = await lepoly.plan(target);
@@ -188,13 +238,13 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     await migrator.loadManifest();
     if (mirror) {
       // The same two accounts, as the source and destination of the any-to-any layer.
-      vault.set('sketchfab', { token: sketchfabToken.trim() });
-      vault.set('lepoly', { key: lepolyKey.trim() });
+      const sf = accountWith('sketchfab', { token: sketchfabToken.trim() }, { who: me?.uid ?? me?.username, label: me?.username });
+      const lp = accountWith('lepoly', { key: lepolyKey.trim() }, { who: key?.id ?? key?.name, label: key?.space?.name ?? key?.name });
       const source = new SketchfabProvider({ ...(providerConfig.sketchfab ?? {}), client: sketchfab, ...(bases.sketchfab ? { base: bases.sketchfab } : {}) });
       const destination = new LepolyProvider({ ...(providerConfig.lepoly ?? {}), client: lepoly });
       await Promise.all([source.connect().catch(() => null), destination.connect().catch(() => null)]);
-      sides.source = { id: 'sketchfab', provider: source, options: {} };
-      sides.destination = { id: 'lepoly', provider: destination, options: {} };
+      sides.source = { id: 'sketchfab', provider: source, options: {}, accountId: sf.id };
+      sides.destination = { id: 'lepoly', provider: destination, options: {}, accountId: lp.id };
       transfer = null;
       sourceModels = null;
     }
@@ -242,8 +292,14 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       pair: pairKind(),
       source: publicSide('source'),
       destination: publicSide('destination'),
-      saved: [...vault.keys()],
-      library: Boolean(lepolyClient()),
+      // Platforms with keys held (any account), and for each, its default account's field names (never
+      // values, so a connect step can leave them empty) and where those keys came from.
+      saved: providersHeld(),
+      held: Object.fromEntries(providersHeld().map((id) => [id, Object.keys(accountFor(id).credentials)])),
+      keySources: Object.fromEntries(providersHeld().map((id) => [id, accountFor(id).origin])),
+      accounts: [...accounts.values()].map(publicAccount),
+      keychain: publicKeychain(),
+      library: publicLibrary(),
       outDir: migrator?.outDir ?? resolve(stateDir),
       formats: FORMATS,
       optimizer: optimizerAvailable(),
@@ -251,6 +307,246 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       pricingUrl: PRICING_URL,
     };
   }
+
+  // ---- accounts, and saving them in the OS keychain ------------------------------------------------
+
+  const providersHeld = () => [...new Set([...accounts.values()].map((a) => a.provider))].sort();
+  const sideAccount = (side) => (sides[side]?.accountId ? accounts.get(sides[side].accountId) ?? null : null);
+  const cleanLabel = (label) => (typeof label === 'string' && label.trim() ? label.trim().replace(/[\u0000-\u001f]/g, ' ').slice(0, 80) : null);
+  const secretNames = (provider) => PROVIDERS[provider]?.credentials.filter((c) => c.secret).map((c) => c.name) ?? [];
+  // Two sets of keys are one account when every secret matches. A folder has no secret: it is the
+  // same account when it is the same folder (each folder is an account of its own, for this session).
+  const sameSecrets = (provider, a, b) =>
+    secretNames(provider).length > 0
+      ? secretNames(provider).every((name) => (a?.[name] ?? '') === (b?.[name] ?? ''))
+      : Boolean(a?.path) && JSON.stringify(Object.entries(a ?? {}).sort()) === JSON.stringify(Object.entries(b ?? {}).sort());
+
+  /** A platform's default account: the one connected, else the environment's, else the latest used or saved. */
+  function accountFor(provider) {
+    for (const side of SIDES) if (sides[side]?.id === provider && sideAccount(side)) return sideAccount(side);
+    const when = (a) => String(a.usedAt ?? kc.saved.get(a.id)?.savedAt ?? '');
+    return [...accounts.values()].filter((a) => a.provider === provider).sort((a, b) => (a.origin === 'env' ? -1 : 0) - (b.origin === 'env' ? -1 : 0) || when(b).localeCompare(when(a)))[0] ?? null;
+  }
+
+  /** The account that already has these keys (the same user, or the same secrets), or a new one. */
+  function accountWith(provider, credentials, { who = null, label = null } = {}) {
+    let account = [...accounts.values()].find((a) => a.provider === provider && sameSecrets(provider, a.credentials, credentials));
+    if (!account) {
+      account = { id: newAccountId(), provider, label: cleanLabel(label), origin: 'entered', credentials, who: who === null || who === undefined ? null : String(who), verified: true, usedAt: null };
+      accounts.set(account.id, account);
+    }
+    account.usedAt = new Date().toISOString();
+    return account;
+  }
+
+  function publicAccount(a) {
+    const saved = kc.saved.get(a.id);
+    return {
+      id: a.id,
+      provider: a.provider,
+      name: PROVIDERS[a.provider]?.name ?? a.provider,
+      // An environment account is named like any other (its platform, or who it is); where its keys
+      // come from is said once, by `origin` and `envVars`.
+      label: a.label ?? PROVIDERS[a.provider]?.name ?? a.provider,
+      origin: a.origin,
+      fields: Object.keys(a.credentials),
+      connected: SIDES.filter((side) => sides[side]?.accountId === a.id),
+      active: accountFor(a.provider) === a,
+      saved: Boolean(saved),
+      savedAt: saved?.savedAt ?? null,
+      canSave: kc.available && a.origin !== 'env' && a.verified && secretNames(a.provider).length > 0,
+      // Who it is on the platform (a user name, or the folder or bucket it reaches), when known.
+      who: a.display ?? null,
+      // 'ready' (its connection worked), 'bad' (the platform refused the key) or 'unchecked'.
+      status: a.status ?? (a.verified ? 'ready' : 'unchecked'),
+      problem: a.status === 'bad' ? a.problem ?? null : null,
+      models: Number.isFinite(a.models) ? a.models : null,
+      canSource: Boolean(PROVIDERS[a.provider]?.capabilities.source),
+      canDestination: Boolean(PROVIDERS[a.provider]?.capabilities.destination),
+      envVars: a.origin === 'env' ? envVarsOf(a.provider) : null,
+    };
+  }
+
+  /** The environment variables an environment account was read from (names only). */
+  function envVarsOf(provider) {
+    const names = ENV_KEY_NAMES[provider] ?? {};
+    return Object.values(names).flatMap((list) => list.filter((name) => env[name])).slice(0, 4);
+  }
+
+  function publicKeychain() {
+    const saved = [...kc.saved].map(([id, e]) => ({ id, provider: e.provider, name: PROVIDERS[e.provider]?.name ?? e.provider, label: e.label ?? PROVIDERS[e.provider]?.name ?? e.provider, savedAt: e.savedAt }));
+    return { available: kc.available, where: keychain?.where ?? null, saved };
+  }
+
+  async function refreshSaved() {
+    kc.available = Boolean(keychain && (await keychain.available()));
+    if (!kc.available) return kc.saved.clear();
+    const list = await keychain.list();
+    if (list.ok) kc.saved = new Map(list.accounts.filter((a) => PROVIDERS[a.provider]).map((a) => [a.id, { provider: a.provider, label: a.label, savedAt: a.savedAt }]));
+  }
+
+  function findAccount(id) {
+    const account = accounts.get(String(id ?? ''));
+    if (!account) throw new ApiError('app', 404, 'UNKNOWN_ACCOUNT', 'No account has that id. GET /api/accounts lists them.');
+    return account;
+  }
+  const fromEnvironment = (account) => {
+    const vars = envVarsOf(account.provider);
+    const where = vars.length ? `the environment (${vars.join(', ')})` : 'the environment';
+    return { ok: false, error: `These ${PROVIDERS[account.provider].name} keys come from ${where}, not from Model Mover. To change or remove them, change or unset ${vars.length > 1 ? 'those variables' : 'that variable'} where it is set, then start Model Mover again.` };
+  };
+
+  // While a copy runs (or is pausing, or organizing), the accounts of its two sides stay as they are:
+  // their keys, and whether they are saved. A paused or finished copy lets them change.
+  const IN_USE = 'A copy is using this account. Pause or finish it first.';
+  const usedBySide = (account) => Boolean(account) && SIDES.some((side) => sides[side]?.accountId === account.id);
+  function refuseIfCopyUses(...list) {
+    if (busy() && list.some(usedBySide)) throw new ApiError('app', 409, 'ACCOUNT_IN_USE', IN_USE);
+  }
+  function refuseIfCopying() {
+    if (busy()) throw new ApiError('app', 409, 'ACCOUNT_IN_USE', 'A copy is using these accounts. Pause or finish it first.');
+  }
+
+  /**
+   * Saves an account whose connection worked. Resolves with { ok, savedAt } or { ok: false, error }
+   * in plain words; the error never quotes a value (scrub() also runs on everything sent).
+   */
+  async function rememberAccount(id) {
+    const account = findAccount(id);
+    const entry = PROVIDERS[account.provider];
+    if (account.origin === 'env') return fromEnvironment(account);
+    if (!kc.available) return { ok: false, error: 'This computer has no keychain Model Mover can use, so the key stays in memory only.' };
+    if (!secretNames(account.provider).length) return { ok: false, error: `${entry.name} has no key to save.` };
+    if (!account.verified) return { ok: false, error: `Connect this ${entry.name} account first: a key is saved only once it has worked.` };
+    const known = new Set(entry.credentials.map((c) => c.name));
+    const credentials = Object.fromEntries(Object.entries(account.credentials).filter(([name]) => known.has(name)));
+    const plain = entry.credentials.filter((c) => !c.secret).map((c) => c.name);
+    const result = await keychain.save({ id: account.id, provider: account.provider, label: account.label, who: account.who, credentials, plain });
+    if (!result.ok) return { ok: false, error: scrub(result.error ?? 'The key wasn’t saved.') };
+    kc.saved.set(account.id, { provider: account.provider, label: account.label, savedAt: result.savedAt });
+    return { ok: true, savedAt: result.savedAt };
+  }
+
+  async function renameAccount(id, label) {
+    const account = findAccount(id);
+    if (account.origin === 'env') return fromEnvironment(account);
+    const clean = cleanLabel(label);
+    if (!clean) return { ok: false, error: 'Give the account a name.' };
+    account.label = clean;
+    if (kc.saved.has(account.id)) {
+      const result = await keychain.rename(account.id, clean);
+      if (!result.ok) return { ok: false, error: scrub(result.error) };
+      kc.saved.get(account.id).label = clean;
+    }
+    return { ok: true };
+  }
+
+  /** Removes one saved account (or all) from the keychain. Connected ones keep working until the program stops. */
+  async function forgetAccounts(id) {
+    // An account only in this session: it leaves memory, unless a side uses it.
+    const only = id ? accounts.get(String(id)) : null;
+    // Keys from the environment aren't Model Mover's to forget, keychain or not.
+    if (only?.origin === 'env') return fromEnvironment(only);
+    if (id) refuseIfCopyUses(only);
+    else refuseIfCopyUses(...[...kc.saved.keys()].map((which) => accounts.get(which)));
+    if (only && !kc.saved.has(only.id)) {
+      const using = SIDES.find((side) => sides[side]?.accountId === only.id);
+      if (using) return { ok: false, error: `This account is the ${using} now. Switch to another account first.` };
+      accounts.delete(only.id);
+      return { ok: true };
+    }
+    if (!kc.available) return { ok: false, error: 'This computer has no keychain Model Mover can use.' };
+    if (id) {
+      const account = accounts.get(String(id));
+      if (!account && !kc.saved.has(String(id))) throw new ApiError('app', 404, 'UNKNOWN_ACCOUNT', 'No account has that id.');
+    }
+    const ids = id ? [String(id)] : [...kc.saved.keys()];
+    const result = id ? await keychain.forget(String(id)) : await keychain.forgetAll();
+    if (!result.ok) return { ok: false, error: scrub(result.error ?? 'The saved key wasn’t removed.') };
+    for (const which of ids) {
+      kc.saved.delete(which);
+      const account = accounts.get(which);
+      if (!account) continue;
+      if (SIDES.some((side) => sides[side]?.accountId === which)) account.origin = 'entered';
+      else accounts.delete(which);
+    }
+    return { ok: true };
+  }
+
+  /** At start: accounts saved in the keychain join the ones in memory (an environment account wins over its twin). */
+  async function loadSaved({ check = false } = {}) {
+    await refreshSaved();
+    if (!kc.available) {
+      if (check) checkAll();
+      return { available: false, loaded: [], errors: {} };
+    }
+    const all = await keychain.loadAll();
+    const loaded = [];
+    for (const saved of all.accounts ?? []) {
+      const entry = PROVIDERS[saved.provider];
+      if (!entry || accounts.has(saved.id)) continue;
+      const credentials = cleanCredentials(entry, saved.credentials);
+      if (!entry.credentials.every((field) => !field.required || credentials[field.name])) continue;
+      if ([...accounts.values()].some((a) => a.provider === saved.provider && a.origin === 'env' && sameSecrets(saved.provider, a.credentials, credentials))) continue;
+      accounts.set(saved.id, { id: saved.id, provider: saved.provider, label: saved.label, origin: 'keychain', credentials, who: saved.who, verified: true, status: 'unchecked', usedAt: null });
+      loaded.push({ id: saved.id, provider: saved.provider, label: saved.label });
+    }
+    if (check) checkAll();
+    return { available: true, loaded, errors: all.errors ?? {} };
+  }
+
+  /** In the background, one at a time: tests every account not checked yet, so the header can say which work. */
+  function checkAll() {
+    const queue = [...accounts.values()].filter((a) => a.status !== 'ready' && a.status !== 'bad');
+    (async () => {
+      for (const account of queue) if (accounts.has(account.id)) await testAccount(account).catch(() => {});
+    })();
+  }
+
+  /**
+   * Connects with a platform without using it as a side: checks the keys, and says who they belong to.
+   * Resolves with { ok, provider } or { ok: false, errors } (field → plain words).
+   */
+  async function tryConnect(id, side, credentials, rawOptions = {}) {
+    const entry = PROVIDERS[id];
+    const errors = {};
+    for (const field of entry.credentials) if (field.required && !credentials[field.name]) errors[field.name] = `Fill in the ${field.label.toLowerCase().replace(/ \(.*\)$/, '')}.`;
+    if (Object.keys(errors).length) return { ok: false, errors };
+    const options = cleanOptions(id, side, rawOptions);
+    const config = { ...(providerConfig[id] ?? {}), ...credentials, ...options };
+    if (bases[id]) config.base = bases[id];
+    if (FOLDER_SOURCES.has(id)) config.path = expandPath(credentials.path);
+    try {
+      const provider = createProvider(id, config);
+      await provider.connect();
+      return { ok: true, provider, options };
+    } catch (error) {
+      return { ok: false, errors: fieldErrors(id, error), code: error?.code ?? 'ERROR' };
+    }
+  }
+
+  /** Tests an account's keys as they are, and records whether they work. */
+  async function testAccount(account) {
+    const entry = PROVIDERS[account.provider];
+    const side = entry.capabilities.source ? 'source' : 'destination';
+    const result = await tryConnect(account.provider, side, account.credentials);
+    if (!accounts.has(account.id)) return result;
+    if (result.ok) Object.assign(account, { status: 'ready', problem: null, verified: true, display: displayOf(result.provider) ?? account.display, who: identity(result.provider) ?? account.who });
+    else markBad(account, result.errors);
+    return result;
+  }
+
+  function markBad(account, errors) {
+    account.status = 'bad';
+    account.problem = scrub(Object.values(errors ?? {})[0] ?? 'The platform refused this key.');
+  }
+
+  /** What to show under an account's name: the user name, else the folder, bucket or space it reaches. */
+  const displayOf = (provider) => {
+    const a = provider?.account ?? {};
+    const name = a.username ?? a.email ?? a.space?.name ?? a.name ?? provider?.scope ?? null;
+    return name === null || name === undefined ? null : String(name).slice(0, 120);
+  };
 
   function cleanCredentials(entry, raw = {}) {
     const out = {};
@@ -427,26 +723,26 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     if (!entry.capabilities[side]) throw new ApiError('app', 400, 'WRONG_SIDE', `${entry.name} can’t be the ${side}.`);
     if (busy()) throw new ApiError('app', 409, 'BUSY', 'Pause the move before changing where models come from or go.');
     remember(body.credentials);
-    // A field left empty falls back to what is held for this provider (so a saved secret needn't be retyped).
-    const credentials = { ...(vault.get(id) ?? {}), ...cleanCredentials(entry, body.credentials) };
-    const errors = {};
-    for (const field of entry.credentials) if (field.required && !credentials[field.name]) errors[field.name] = `Fill in the ${field.label.toLowerCase().replace(/ \(.*\)$/, '')}.`;
-    if (Object.keys(errors).length) return { ok: false, errors, help: entry.guide.help };
-    const options = cleanOptions(id, side, body.options);
-    const config = { ...(providerConfig[id] ?? {}), ...credentials, ...options };
-    if (['sketchfab', 'lepoly', 'scenario', 'polycam', 'echo3d', 'cgtrader', 'aps', 'huggingface', 'cesium', 'meshy', 'tripo', 'rodin', 'unity', 'thingiverse', 'myminifactory'].includes(id) && bases[id]) config.base = bases[id];
-    if (FOLDER_SOURCES.has(id)) {
-      config.path = expandPath(credentials.path);
-      const problem = await checkLocal(side, config.path);
+    // A connect adds or updates an account and selects it. It starts from the account named, else the
+    // one this side uses, else the platform's default; a field left empty keeps that account's value
+    // (so a saved secret needn't be retyped).
+    const named = body.account ? findAccount(body.account) : null;
+    if (named && named.provider !== id) throw new ApiError('app', 400, 'WRONG_ACCOUNT', `That account is for ${PROVIDERS[named.provider].name}, not ${entry.name}.`);
+    const base = named ?? (sides[side]?.id === id ? sideAccount(side) : null) ?? accountFor(id);
+    const typed = cleanCredentials(entry, body.credentials);
+    const credentials = { ...(base?.credentials ?? {}), ...typed };
+    const missing = entry.credentials.filter((field) => field.required && !credentials[field.name]);
+    if (!missing.length && FOLDER_SOURCES.has(id)) {
+      const problem = await checkLocal(side, expandPath(credentials.path));
       if (problem) return { ok: false, errors: problem, help: entry.guide.help };
     }
-    let provider;
-    try {
-      provider = createProvider(id, config);
-      await provider.connect();
-    } catch (error) {
-      return { ok: false, errors: fieldErrors(id, error), code: error?.code ?? 'ERROR', help: entry.guide.help };
+    const tried = await tryConnect(id, side, credentials, body.options);
+    if (!tried.ok) {
+      // An account used as it is, refused by the platform: its key no longer works.
+      if (base && !Object.keys(typed).length && !missing.length) markBad(base, tried.errors);
+      return { ok: false, errors: tried.errors, ...(tried.code ? { code: tried.code } : {}), help: entry.guide.help };
     }
+    const { provider, options } = tried;
     if (id === 'lepoly' && side === 'destination' && provider.account?.canUpload === false) {
       return { ok: false, errors: { key: 'This key can only read. To copy models into Lepoly, make a key with the edit or manage preset.' }, help: entry.guide.help };
     }
@@ -471,24 +767,81 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       libraries = (await provider.client.libraries().catch(() => [])).map((l) => ({ id: l.id, name: l.name, slug: l.slug ?? null, assetCount: l.assetCount ?? null }));
       if (options.libraryId && !libraries.some((l) => l.id === options.libraryId)) return { ok: false, errors: { libraryId: 'This key reaches no library with that id.' }, help: entry.guide.help };
     }
+    // Which account this is: the one it started from when nothing was typed; else the account of the
+    // same user (or with the same secrets), else a new one. An environment account is never changed.
+    const who = identity(provider);
+    let account = !Object.keys(typed).length && base ? base : [...accounts.values()].find((a) => a.provider === id && ((who && a.who === who) || sameSecrets(id, a.credentials, credentials))) ?? null;
+    if (account?.origin === 'env' && !sameSecrets(id, account.credentials, credentials)) account = null;
+    const isNew = !account;
+    account ??= { id: newAccountId(), provider: id, label: null, origin: 'entered', credentials, who: null, verified: false, usedAt: null };
     const before = { ...sides };
-    sides[side] = { id, provider, options, libraries };
-    vault.set(id, credentials);
+    const previous = { credentials: account.credentials };
+    sides[side] = { id, provider, options, libraries, accountId: account.id };
+    account.credentials = credentials;
+    if (isNew) accounts.set(account.id, account);
     if (side === 'source') sourceModels = null;
     transfer = null;
     const synced = await syncMove();
     if (!synced.ok) {
       Object.assign(sides, before);
+      if (isNew) accounts.delete(account.id);
+      else account.credentials = previous.credentials;
       return { ok: false, errors: synced.errors, help: entry.guide.help };
     }
-    return { ok: true, session: publicSession() };
+    Object.assign(account, { who: who ?? account.who, verified: true, status: 'ready', problem: null, display: displayOf(provider) ?? account.display, usedAt: new Date().toISOString() });
+    account.label = cleanLabel(body.label) ?? account.label ?? cleanLabel(defaultLabel(provider));
+    // Saved only now that the connection worked: when asked, or to keep a saved account up to date.
+    const saving = body.remember === true || (kc.saved.has(account.id) && Object.keys(typed).length > 0);
+    const remembered = saving ? await rememberAccount(account.id) : null;
+    return { ok: true, account: account.id, session: publicSession(), ...(remembered ? { remembered } : {}) };
   }
+
+  async function setRoute(from, to) {
+    refuseIfCopying();
+    if (from.id === to.id) throw new ApiError('app', 400, 'SAME_ACCOUNT', 'Pick two different accounts.');
+    // Checked before either side is let go: a refusal thrown halfway would leave both disconnected.
+    if (!PROVIDERS[from.provider].capabilities.source) throw new ApiError('app', 400, 'WRONG_SIDE', `${PROVIDERS[from.provider].name} can’t be the source.`);
+    if (!PROVIDERS[to.provider].capabilities.destination) throw new ApiError('app', 400, 'WRONG_SIDE', `${PROVIDERS[to.provider].name} can’t be the destination.`);
+    const before = { ...sides };
+    const restore = async () => {
+      Object.assign(sides, before);
+      sourceModels = null;
+      transfer = null;
+      await syncMove();
+    };
+    sides.source = sides.destination = null;
+    let first;
+    let second = null;
+    try {
+      first = await connectSide({ side: 'source', provider: from.provider, account: from.id });
+      second = first.ok ? await connectSide({ side: 'destination', provider: to.provider, account: to.id }) : null;
+    } catch (error) {
+      await restore();
+      throw error;
+    }
+    if (first.ok && second.ok) return second;
+    await restore();
+    const refused = first.ok ? second : first;
+    const which = first.ok ? to : from;
+    return { ok: false, account: which.id, errors: refused.errors, error: `${which.label ?? PROVIDERS[which.provider].name}: ${Object.values(refused.errors ?? {})[0] ?? 'it didn’t connect.'}`, session: publicSession() };
+  }
+
+  /** Who a connected account is, when the platform says (a user id or name), to tell accounts apart. */
+  function identity(provider) {
+    // An S3 key is an account of its own: two keys for one bucket are two accounts. The access key
+    // id isn't secret; with the endpoint, it says which key this is.
+    if (provider.id === 's3' && provider.client?.credentials?.accessKeyId) return `s3:${provider.client.endpoint?.host ?? ''}/${provider.client.credentials.accessKeyId}`;
+    const a = provider.account ?? {};
+    const who = a.id ?? a.uid ?? a.username ?? a.name ?? null;
+    return who === null || who === undefined ? null : String(who);
+  }
+  const defaultLabel = (provider) => provider.account?.username ?? provider.account?.name ?? provider.scope ?? null;
 
   /** Keeps the Sketchfab → Lepoly move bound to the connected pair, or lets it go. */
   async function syncMove() {
     if (pairKind() === 'migrator') {
-      const token = vault.get('sketchfab')?.token;
-      const key = vault.get('lepoly')?.key;
+      const token = sideAccount('source')?.credentials.token;
+      const key = sideAccount('destination')?.credentials.key;
       if (session.sketchfab?.token === token && session.lepoly?.key === key && migrator) return { ok: true };
       const result = await connect({ sketchfabToken: token, lepolyKey: key }, { mirror: false });
       if (!result.ok) return { ok: false, errors: { ...(result.errors.sketchfab ? { token: result.errors.sketchfab } : {}), ...(result.errors.lepoly ? { key: result.errors.lepoly } : {}) } };
@@ -502,13 +855,21 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     if (busy()) throw new ApiError('app', 409, 'BUSY', 'Pause the move before disconnecting.');
     const which = SIDES.includes(body.side) ? [body.side] : SIDES;
     for (const side of which) sides[side] = null;
-    // Forget the credentials of every provider no longer connected on either side.
-    for (const id of [...vault.keys()]) if (!SIDES.some((side) => sides[side]?.id === id)) vault.delete(id);
+    // Forget every account no longer connected on either side, except those saved in the keychain:
+    // they stay ready, as they would after a restart (Forget removes them).
+    dropUnused();
     if (!sides.source && !sides.destination) given.clear();
     if (which.includes('source')) sourceModels = null;
     transfer = null;
     await syncMove();
     return publicSession();
+  }
+
+  function dropUnused() {
+    for (const account of [...accounts.values()]) {
+      if (SIDES.some((side) => sides[side]?.accountId === account.id) || kc.saved.has(account.id)) continue;
+      accounts.delete(account.id);
+    }
   }
 
   function requirePair() {
@@ -541,6 +902,8 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
   async function sourceList(refresh = false) {
     if (!sides.source) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect where models come from first.');
     if (!sourceModels || refresh) sourceModels = await sides.source.provider.listModels();
+    const account = sideAccount('source');
+    if (account) account.models = sourceModels.length; // cheap: only when the list is already here
     return sourceModels;
   }
 
@@ -815,7 +1178,8 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       if (busy()) throw new ApiError('app', 409, 'BUSY', 'Pause the move before disconnecting.');
       forgetMove();
       Object.assign(sides, { source: null, destination: null });
-      vault.clear();
+      // Accounts saved in the keychain stay ready (Forget removes them); everything else is forgotten.
+      dropUnused();
       given.clear();
       transfer = null;
       sourceModels = null;
@@ -840,7 +1204,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       const lepoly = requireLepoly();
       const name = String(body.name ?? '').trim();
       if (!name) throw new ApiError('app', 400, 'NAME_REQUIRED', 'Give the library a name.');
-      return lepoly.createLibrary(name.slice(0, 100), `Models moved from ${sides.source ? PROVIDERS[sides.source.id].name : 'Sketchfab'}.`);
+      return lepoly.createLibrary(name.slice(0, 100), sides.source ? `Models copied from ${PROVIDERS[sides.source.id].name}.` : 'Made with Model Mover.');
     },
     'GET /api/plan': async (_body, url) => {
       requireLepoly();
@@ -966,9 +1330,124 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     },
     'POST /api/transfer/verify': async () => verify(),
     'GET /api/help': async (_body, url) => helpIndex({ full: url.searchParams.has('full') }),
+
+    // ---- accounts (several per platform), and saving them in the OS keychain. Ids, names and
+    // dates only, never a value. ----
+    'GET /api/accounts': async () => {
+      await refreshSaved();
+      return { accounts: [...accounts.values()].map(publicAccount), keychain: publicKeychain() };
+    },
+    // Uses an account as the source or the destination: a connect without typing anything.
+    'POST /api/accounts/use': async (body) => {
+      const account = findAccount(body.account);
+      refuseIfCopying();
+      const result = await connectSide({ side: body.side, provider: account.provider, account: account.id, options: body.options });
+      if (result.ok) return result;
+      return { ...result, account: account.id, error: `${account.label ?? PROVIDERS[account.provider].name}: ${Object.values(result.errors ?? {})[0] ?? 'it didn’t connect.'}`, session: publicSession() };
+    },
+    // Uses two accounts at once, as the source and the destination (a recent route, or the last one
+    // after a restart). Both sides are let go first (a folder can't be checked against itself), and
+    // put back as they were if either refuses.
+    'POST /api/accounts/route': async (body) => setRoute(findAccount(body.source), findAccount(body.destination)),
+    // Swaps the source and the destination accounts.
+    'POST /api/accounts/swap': async () => {
+      const from = sideAccount('source');
+      const to = sideAccount('destination');
+      if (!from || !to) throw new ApiError('app', 400, 'NOT_CONNECTED', 'Connect both sides first.');
+      return setRoute(to, from);
+    },
+    // Adds an account from the Accounts panel: its connection is tested first; no side changes.
+    'POST /api/accounts/add': async (body) => {
+      const entry = PROVIDERS[body.provider];
+      if (!entry) throw new ApiError('app', 400, 'UNKNOWN_PROVIDER', 'Pick a platform.');
+      remember(body.credentials);
+      const credentials = cleanCredentials(entry, body.credentials);
+      let tried = await tryConnect(body.provider, entry.capabilities.source ? 'source' : 'destination', credentials);
+      // A folder that doesn't exist yet can still be where models go: it is made then.
+      if (!tried.ok && FOLDER_SOURCES.has(body.provider) && entry.capabilities.destination) tried = await tryConnect(body.provider, 'destination', credentials);
+      if (!tried.ok) return { ok: false, errors: tried.errors, help: entry.guide.help };
+      const who = identity(tried.provider);
+      let account = [...accounts.values()].find((a) => a.provider === body.provider && a.origin !== 'env' && ((who && a.who === who && secretNames(body.provider).length) || sameSecrets(body.provider, a.credentials, credentials)));
+      refuseIfCopyUses(account);
+      if (!account) {
+        account = { id: newAccountId(), provider: body.provider, label: null, origin: 'entered', credentials, who, verified: true, usedAt: null };
+        accounts.set(account.id, account);
+      }
+      const before = account.credentials;
+      Object.assign(account, { credentials, who: who ?? account.who, verified: true, status: 'ready', problem: null, display: displayOf(tried.provider) ?? account.display });
+      account.label = cleanLabel(body.label) ?? account.label ?? cleanLabel(defaultLabel(tried.provider)) ?? entry.name;
+      // Saved when asked, or to keep a saved account's copy the same as what is used now.
+      const remembered = body.remember === true || (kc.saved.has(account.id) && JSON.stringify(Object.entries(before ?? {}).sort()) !== JSON.stringify(Object.entries(credentials).sort())) ? await rememberAccount(account.id) : null;
+      return { ok: true, account: account.id, session: publicSession(), ...(remembered ? { remembered } : {}) };
+    },
+    // Edits an account: a new name, new keys (tested before they replace the old ones; a field left
+    // empty keeps its value), Remember on or off. A side using it reconnects with the new keys.
+    'POST /api/accounts/update': async (body) => {
+      const account = findAccount(body.account);
+      if (account.origin === 'env') return { ...fromEnvironment(account), session: publicSession() };
+      const entry = PROVIDERS[account.provider];
+      remember(body.credentials);
+      const typed = cleanCredentials(entry, body.credentials);
+      if (Object.keys(typed).length) {
+        refuseIfCopyUses(account);
+        const using = SIDES.filter((side) => sides[side]?.accountId === account.id);
+        const credentials = { ...account.credentials, ...typed };
+        const tried = await tryConnect(account.provider, entry.capabilities.source ? 'source' : 'destination', credentials);
+        if (!tried.ok) return { ok: false, errors: tried.errors, help: entry.guide.help };
+        // The new keys work. A side using the account reconnects with them; if one can't (a folder
+        // that is now the other side, a key that can only read…), the account keeps its old keys and
+        // both sides are put back as they were, so the account and its sides always agree.
+        const previous = Object.fromEntries(['credentials', 'who', 'verified', 'status', 'problem', 'display'].map((key) => [key, account[key]]));
+        const before = { ...sides };
+        Object.assign(account, { credentials, who: identity(tried.provider) ?? account.who, verified: true, status: 'ready', problem: null, display: displayOf(tried.provider) ?? account.display });
+        for (const side of using) {
+          const result = await connectSide({ side, provider: account.provider, account: account.id, options: sides[side].options }).catch((error) => ({ ok: false, error: error.message }));
+          if (result.ok) continue;
+          Object.assign(account, previous);
+          Object.assign(sides, before);
+          sourceModels = null;
+          transfer = null;
+          await syncMove();
+          const why = result.error ?? Object.values(result.errors ?? {})[0] ?? 'it didn’t connect.';
+          return { ok: false, error: scrub(`The new keys work, but the ${side === 'source' ? 'source' : 'destination'} couldn’t use them: ${why} Nothing was changed: the account keeps its old keys.`), help: entry.guide.help, session: publicSession() };
+        }
+      }
+      if (body.label !== undefined && cleanLabel(body.label) && cleanLabel(body.label) !== account.label) {
+        const renamed = await renameAccount(account.id, body.label);
+        if (!renamed.ok) return { ...renamed, session: publicSession() };
+      }
+      let remembered = null;
+      if (body.remember === true && (!kc.saved.has(account.id) || Object.keys(typed).length)) remembered = await rememberAccount(account.id);
+      if (body.remember === false && kc.saved.has(account.id)) {
+        const result = await keychain.forget(account.id);
+        if (!result.ok) return { ok: false, error: scrub(result.error), session: publicSession() };
+        kc.saved.delete(account.id);
+        account.origin = 'entered';
+      }
+      if (remembered && !remembered.ok) return { ok: false, error: remembered.error, session: publicSession() };
+      return { ok: true, account: account.id, session: publicSession() };
+    },
+    // Tests an account's keys as they are, without using it.
+    'POST /api/accounts/test': async (body) => {
+      const account = findAccount(body.account);
+      const result = await testAccount(account);
+      return { ok: result.ok, ...(result.ok ? {} : { errors: result.errors }), session: publicSession() };
+    },
+    'POST /api/accounts/save': async (body) => {
+      if (body.label !== undefined) await renameAccount(body.account, body.label);
+      const result = await rememberAccount(body.account);
+      return { ...result, session: publicSession() };
+    },
+    'POST /api/accounts/rename': async (body) => ({ ...(await renameAccount(body.account, body.label)), session: publicSession() }),
+    'POST /api/accounts/forget': async (body) => ({ ...(await forgetAccounts(body.account)), session: publicSession() }),
+    'POST /api/accounts/forget-all': async () => {
+      const result = await forgetAccounts(null);
+      await refreshSaved();
+      return { ...result, session: publicSession() };
+    },
   };
 
-  const viewer = createViewerRoutes({ get: () => ({ session, migrator, lepoly: lepolyClient() }) });
+  const viewer = createViewerRoutes({ get: () => ({ session, migrator, lepoly: lepolyClient(), lepolyOf: (side) => (SIDES.includes(side) && sides[side]?.id === 'lepoly' ? sides[side].provider.client : null) }) });
 
   function requireSession() {
     if (!session.sketchfab || !session.lepoly) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect Sketchfab and Lepoly first.');
@@ -1026,10 +1505,60 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     sendStream(res, file, type);
   }
 
+  // ---- the session: the link in the terminal -------------------------------------------------------
+
+  const secretBuffer = Buffer.from(secret);
+  /** Whether `given` is the session secret, in constant time. */
+  function isSecret(given) {
+    const candidate = Buffer.from(String(given ?? ''));
+    if (candidate.length !== secretBuffer.length) {
+      timingSafeEqual(secretBuffer, secretBuffer); // the same work either way
+      return false;
+    }
+    return timingSafeEqual(candidate, secretBuffer);
+  }
+  // Cookies ignore ports, so each port's cookie has its own name: two apps on one machine don't mix.
+  const cookieName = (port) => `mm_session_${port}`;
+  function hasSession(req, port) {
+    const auth = String(req.headers.authorization ?? '');
+    if (auth.startsWith('Bearer ') && isSecret(auth.slice(7).trim())) return true;
+    const name = `${cookieName(port)}=`;
+    const cookie = String(req.headers.cookie ?? '').split(/;\s*/).find((c) => c.startsWith(name));
+    if (!cookie) return false;
+    try {
+      return isSecret(decodeURIComponent(cookie.slice(name.length)));
+    } catch {
+      return false; // a malformed cookie is no session
+    }
+  }
+  const NO_SESSION = 'Open Model Mover from the link in your terminal.';
+  const NO_SESSION_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Model Mover</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:#f6f6f4;color:#1c1c1a}main{max-width:32rem;padding:24px}h1{font-size:1.4rem;margin:0 0 8px}p{margin:0 0 8px;color:#55554f}code{font:14px ui-monospace,monospace}@media (prefers-color-scheme:dark){body{background:#151514;color:#eee}p{color:#aaa}}</style></head>
+<body><main><h1>Open Model Mover from the link in your terminal</h1><p>For your safety, this page only opens from the link Model Mover prints when it starts, such as <code>http://localhost:4949/?token=…</code>. Each start makes a new link, so an old bookmark or tab stops working.</p><p>Find the terminal window where Model Mover runs and open its link, or start it again with <code>modelmover</code>.</p></main></body></html>`;
+
   async function handle(req, res, port) {
     // Checked before anything reads the request: a malformed Host header must not reach new URL().
     if (!trusted(req, port)) return json(res, 403, { error: { code: 'FORBIDDEN', message: 'Open this app from http://localhost:' + port } });
     const url = new URL(req.url, `http://${req.headers.host}`);
+
+    // The link from the terminal: its token becomes a cookie, and leaves the address bar and history.
+    const api = url.pathname.startsWith('/api/');
+    if (!api && req.method === 'GET' && url.searchParams.has('token') && isSecret(url.searchParams.get('token'))) {
+      url.searchParams.delete('token');
+      res.writeHead(303, {
+        location: `${url.pathname}${url.search}`,
+        'set-cookie': `${cookieName(port)}=${encodeURIComponent(secret)}; HttpOnly; SameSite=Strict; Path=/`,
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+      });
+      return res.end();
+    }
+    const signedIn = hasSession(req, port);
+    if (api && !signedIn) return json(res, 401, { error: { code: 'NO_SESSION', message: NO_SESSION } });
+    if (!api && !signedIn && (url.pathname === '/' || PAGES.test(url.pathname))) {
+      res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'", 'referrer-policy': 'no-referrer' });
+      return res.end(NO_SESSION_PAGE);
+    }
 
     if (url.pathname === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
@@ -1127,6 +1656,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
   return {
     connect,
     connectSide,
+    loadSaved,
     async listen(port = 4949, host = '127.0.0.1') {
       for (let candidate = port; candidate < port + 20; candidate++) {
         // A request that fails outside its route's own error handling must not take the app down.
@@ -1137,20 +1667,23 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
           server.once('error', () => resolve(false));
           server.listen(candidate, host, () => resolve(true));
         });
-        if (ok) return { server, port: candidate, url: `http://localhost:${candidate}` };
+        // `link` carries the session secret: print it once for the person, and nowhere else.
+        if (ok) return { server, port: candidate, url: `http://localhost:${candidate}`, link: `http://localhost:${candidate}/?token=${encodeURIComponent(secret)}` };
       }
       throw new Error(`No free port between ${port} and ${port + 19}.`);
     },
     async connectFromEnv() {
+      // One account per platform, "from environment"; it is never saved, renamed or forgotten here.
+      const envAccount = (id, credentials) => accounts.set(`env-${id}`, { id: `env-${id}`, provider: id, label: null, origin: 'env', credentials, who: null, verified: false, usedAt: null });
       // Keys from the environment (a .env file, a password manager's `run`) are held for the
       // onboarding, which then doesn't ask for them again. A provider is held only when all its keys are set.
       for (const [id, fields] of Object.entries(ENV_CREDENTIALS)) {
         const values = Object.fromEntries(Object.entries(fields).map(([field, names]) => [field, names.map((n) => env[n]).find((v) => v?.trim())?.trim()]));
-        if (Object.values(values).every(Boolean)) vault.set(id, values);
+        if (Object.values(values).every(Boolean)) envAccount(id, values);
       }
       // Dropbox takes a refresh token with its app key, or an access token alone.
       const dropbox = Object.fromEntries(Object.entries({ refreshToken: env.DROPBOX_REFRESH_TOKEN, appKey: env.DROPBOX_APP_KEY, appSecret: env.DROPBOX_APP_SECRET, accessToken: env.DROPBOX_ACCESS_TOKEN }).filter(([, v]) => v?.trim()).map(([k, v]) => [k, v.trim()]));
-      if ((dropbox.refreshToken && dropbox.appKey) || dropbox.accessToken) vault.set('dropbox', dropbox);
+      if ((dropbox.refreshToken && dropbox.appKey) || dropbox.accessToken) envAccount('dropbox', dropbox);
       const sketchfabToken = env.SKETCHFAB_API_TOKEN || env.SKETCHFAB_TOKEN;
       const lepolyKey = env.LEPOLY_API_KEY;
       if (!sketchfabToken || !lepolyKey) return null;

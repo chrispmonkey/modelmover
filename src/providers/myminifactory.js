@@ -378,14 +378,21 @@ export class MyMiniFactoryProvider {
   async sendBytes(path, uploadId, file, { signal, onBytes = () => {} } = {}) {
     const url = new URL(this.base + path);
     url.searchParams.set('upload_id', uploadId);
+    // Counted as fetch pulls each chunk. A 'data' listener would set the stream flowing before fetch reads
+    // it, and under load the bytes could go by unread, sending an empty file.
     const stream = createReadStream(file.path, { highWaterMark: 1 << 20 });
-    stream.on('data', (chunk) => onBytes(chunk.length));
+    const body = (async function* counted() {
+      for await (const chunk of stream) {
+        onBytes(chunk.length);
+        yield chunk;
+      }
+    })();
     let response;
     try {
       response = await fetch(url, {
         method: 'POST',
         headers: { authorization: `Bearer ${this.token}`, 'content-type': IMAGE_TYPES[extOf(file.fileName)] ?? 'application/octet-stream', 'content-length': String(file.sizeBytes), 'content-disposition': `filename="${file.fileName.replace(/["\r\n\\]/g, '_')}"`, accept: 'application/json' },
-        body: stream,
+        body,
         duplex: 'half',
         signal,
       });

@@ -10,6 +10,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { createApp } from '../src/server.js';
+import { AUTH, SESSION } from './fakes.js';
+// Every request to the app carries the session secret (the fakes ignore the extra header).
+const fetch = (url, init = {}) => globalThis.fetch(url, { ...init, headers: { ...AUTH, ...(init.headers ?? {}) } });
+
 import { findThree, rewriteImports, vendorPath } from '../src/viewer.js';
 
 const UID_FULL = 'a'.repeat(32);
@@ -135,7 +139,7 @@ before(async () => {
   await writeFile(join(three, 'examples', 'jsm', 'README.md'), '# readme');
   await symlink(join(three, 'src', 'Three.js'), join(three, 'examples', 'jsm', 'escape.js'));
 
-  app = createApp({ outDir, threeDir: three, bases: { sketchfab: `${fakeBase}/sf`, lepoly: `${fakeBase}/lp` } });
+  app = createApp({ sessionToken: SESSION,  outDir, threeDir: three, bases: { sketchfab: `${fakeBase}/sf`, lepoly: `${fakeBase}/lp` } });
   const listening = await app.listen(40000 + Math.floor(Math.random() * 20000));
   app.server = listening.server;
   appUrl = `http://127.0.0.1:${listening.port}`;

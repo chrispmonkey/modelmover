@@ -6,9 +6,9 @@ Move your 3D models between 3D platforms, marketplaces, AI generators, cloud dri
 
 Pick the models in a browser and watch each one travel: downloaded, uploaded, processed and ready. Everything is a copy: nothing on the source is ever deleted, changed or unpublished.
 
-![Model Mover's first step: platforms grouped and searchable on each side, popular routes above, and the chosen route summed up below](docs/start.png)
+![Model Mover's first step: platforms grouped and searchable on each side, popular routes above, and Sketchfab → Lepoly summed up below](docs/start.png)
 
-- **Runs on your computer.** Keys go only to the services they belong to. They are held in the program's memory, never written to disk, never sent back to the page, and forgotten when you stop it.
+- **Runs on your computer.** Keys go only to the services they belong to. They are held in the program's memory, never written to a file, never sent back to the page, and forgotten when you stop it, unless you tick **Remember on this computer**, which saves them in your operating system's keychain.
 - **Shows you first.** A pre-flight check shows each side's limits, what each field becomes, and a practice run that lists what would be copied, skipped or refused. Nothing is downloaded or uploaded.
 - **Safe to stop.** Pause, stop, close the terminal, run it again tomorrow: what already arrived is skipped, and nothing is created twice.
 - **Knows your Lepoly plan.** It checks storage, the per-file limit and the daily allowance before anything moves. Every refusal comes with what it means and what to do.
@@ -55,18 +55,20 @@ claude mcp add modelmover -e LEPOLY_API_KEY=lp_… -e THINGIVERSE_TOKEN=… -- n
 
 Add only the keys for the platforms you use. Each platform's variables are in [Connecting each platform](#connecting-each-platform).
 
-It offers six tools:
+It offers eight tools:
 
 | Tool | What it does |
 | --- | --- |
 | `list_platforms` | Every platform, what it can be copied from and to, and whether its keys are set |
+| `list_accounts` | The saved accounts: name, platform, where the keys come from, status (never the keys) |
 | `list_models` | The models on one platform |
+| `get_sketchfab_scene` | A Sketchfab model's 3D settings, as a `modelmover/scene@1` scene |
 | `plan_copy` | The practice run |
-| `start_copy` | Starts a copy (runs in the background) |
+| `start_copy` | Starts a copy (runs in the background), or waits for it with progress; cancelling stops it |
 | `copy_status` | How a copy is going |
 | `stop_copy` | Stops a copy |
 
-Keys come only from the server's environment, never from the conversation, and the same rules hold: nothing on the source is deleted or changed, and nothing is published unless you ask. Set-up for other assistants, keys from a password manager, and an example are in [the MCP guide](docs/help/mcp.md).
+Keys come only from the server's environment or accounts saved with **Remember on this computer** (the settings `source-account` and `destination-account` pick one when several are saved; one saved in the app later works without a restart), never from the conversation, and the same rules hold: nothing on the source is deleted or changed, and nothing is published unless you ask. Set-up for other assistants, keys from a password manager, and an example are in [the MCP guide](docs/help/mcp.md).
 
 ## Quick start
 
@@ -89,13 +91,13 @@ npm start
 
 ## Command line
 
-Every pair works from the command line too. Each platform's section in [Connecting each platform](#connecting-each-platform) has its commands, and [Common recipes](#common-recipes) has whole pairs. The default pair, Sketchfab → Lepoly, also has the optimizer and `upgrade`:
+Every pair works from the command line too. Each platform's section in [Connecting each platform](#connecting-each-platform) has its commands, and [Common recipes](#common-recipes) has whole pairs. Sketchfab → Lepoly also has the optimizer and `upgrade` (with neither `--from` nor `--to`, that pair is used, as in 1.0):
 
 ```sh
 export SKETCHFAB_API_TOKEN=… LEPOLY_API_KEY=…
-modelmover list
-modelmover migrate --library my-assets --dry-run
-modelmover migrate --library my-assets --optimize --wait
+modelmover list --from sketchfab --to lepoly
+modelmover migrate --from sketchfab --to lepoly --library my-assets --dry-run
+modelmover migrate --from sketchfab --to lepoly --library my-assets --optimize --wait
 modelmover upgrade
 ```
 
@@ -103,7 +105,7 @@ modelmover upgrade
 
 | Option | |
 | --- | --- |
-| `--from`, `--to` | `sketchfab`, `lepoly`, `scenario`, `polycam` (from only), `echo3d`, `fab` (from only), `cgtrader` (to only), `aps`, `huggingface`, `cesium`, `meshy`, `tripo`, `rodin` (from only), `gdrive`, `dropbox`, `unity`, `thingiverse`, `myminifactory`, `local` or `s3`. Default: Sketchfab → Lepoly. |
+| `--from`, `--to` | `sketchfab`, `lepoly`, `scenario`, `polycam` (from only), `echo3d`, `fab` (from only), `cgtrader` (to only), `aps`, `huggingface`, `cesium`, `meshy`, `tripo`, `rodin` (from only), `gdrive`, `dropbox`, `unity`, `thingiverse`, `myminifactory`, `local` or `s3`. Give both; with neither, Sketchfab → Lepoly (the 1.0 pair), and one alone is refused. |
 | `--scenario-project` | The Scenario project (`proj_…`), when the key reaches several. |
 | `--cgtrader-category`, `--cgtrader-subcategory`, `--cgtrader-license`, `--cgtrader-price` | CGTrader as destination: where the drafts go; `royalty_free` (default), `editorial` or `custom`; the price in USD (default 0, free). |
 | `--aps-bucket`, `--aps-prefix`, `--aps-create-bucket`, `--aps-region` | The APS bucket key and the folder in it; make the bucket, in that region, if it doesn't exist. |
@@ -116,6 +118,7 @@ modelmover upgrade
 | `--thingiverse-category` | Thingiverse as destination: the category for new things (default Other). |
 | `--from-dir`, `--to-dir` | The folder for a local side (a `.zip` can be read). |
 | `--s3-bucket`, `--s3-endpoint`, `--s3-region`, `--s3-prefix` | The bucket for an S3 side. Leave the endpoint out for AWS; the region is `auto` for R2. |
+| `--source-account`, `--destination-account` | The saved account (its name or id, from `modelmover keys list`) to copy from and to. Needed only when several accounts of that platform are saved; with one, it is used. A saved account's settings (an S3 bucket, endpoint, region and prefix, a Drive folder…) are used when the option isn't given; an option given wins. Keys in the environment win over saved accounts. |
 | `--library` | Lepoly as destination: the library, created if none has that name. Lepoly as source: only these libraries. |
 | `--dry-run` | The practice run: what would move, be skipped or fail, and what each field becomes. |
 | `--models` | Only these models, by id or exact name. |
@@ -424,7 +427,8 @@ modelmover migrate --from thingiverse --to myminifactory --dry-run              
 
 You don't need a password manager. Use whichever of these suits you; [Keeping your keys](docs/help/keys.md) walks through each one.
 
-- **Paste them in the app.** Run `modelmover` and paste each key when its connect step asks. Nothing is saved; they're forgotten when the program stops.
+- **Paste them in the app.** Run `modelmover` and paste each key when its connect step asks. They're forgotten when the program stops, unless you tick **Remember on this computer**.
+- **Remember on this computer.** Ticked, a key is saved in the macOS Keychain, the Windows Credential Manager or the Linux Secret Service (`secret-tool`) once its connection works, and is ready next time, in the app, the command line and the MCP server. Off by default. You can keep several accounts per platform. `modelmover keys list` shows what is saved (never the keys), `modelmover keys forget <account|platform>` and `keys forget-all` remove them, and `--no-keychain` or `MODELMOVER_NO_KEYCHAIN=1` turns it off. Environment variables win over saved keys.
 - **A `.env` file.** Copy `.env.example` to `.env`, fill in the keys you need, and run `chmod 600 .env`. It is read from the folder you run in, and git ignores it.
 - **Environment variables for one command**, such as `LEPOLY_API_KEY=… modelmover list --from lepoly`.
 - **Any password manager with a command-line tool.** The keys go in as environment variables, so none is written to a file:
@@ -439,6 +443,8 @@ LEPOLY_API_KEY="$(pass show lepoly/api-key)" modelmover                         
 
 Keys from the environment also fill in the app's connect steps, so you don't paste them again.
 
+![The Accounts panel: two Sketchfab and two Lepoly accounts, each Ready, with Edit, Add another and How keys are kept](docs/accounts.png)
+
 ## The app
 
 The first time you open it, it walks you through five steps:
@@ -446,38 +452,51 @@ The first time you open it, it walks you through five steps:
 1. **Route.** Where your models are now and where the copies go, side by side. Platforms are grouped (marketplaces, 3D platforms, storage, AI generators), each side has a search box, and the To side lists only platforms that can receive models. **Ready** marks platforms whose keys are already set, and popular routes such as Sketchfab → Lepoly fill in both sides with one click. A bar at the bottom shows what is copied and what arrives before you continue.
 2. **Connect.** Each side has a step-by-step guide that links to the exact settings page, names the access the key needs, checks fields as you type, and explains every refusal in plain words. What each platform asks for is under [Connecting each platform](#connecting-each-platform).
 
-   ![Connecting Google Drive: the steps to get each credential on the left, the fields to paste them into on the right](docs/connect.png)
+   ![Connecting Sketchfab: the steps to get the API token on the left, the field to paste it into on the right](docs/connect.png)
 
 3. **Check.** Limits and plans on both sides, what moves for this pair and what stays behind, and **Try a practice run**, which uploads nothing.
 
-   ![Before anything moves: counts, limits, what each field becomes on the destination, and a practice run listing what would be copied](docs/check.png)
+   ![Before anything moves: counts, limits on both sides, what moves and what stays behind, and a practice run listing what would be copied](docs/check.png)
 
 4. **Pick and copy.** Filter by name, size or what has already arrived, pick models, choose the file format, and copy. Each card shows its model's progress.
 
-   ![Picking models: every model selected, filters above, and the destination with the Copy button on the right](docs/pick.png)
+   Big catalogs come in pages: switch between **Grid** and **List**, show 24 to 200 models per page, and move between pages from the top or the bottom. **Select all** picks every model, not only the page you see.
+
+   ![Picking models: 62 Sketchfab models selected, filters above, and the Lepoly plan, destination library, quality and format on the right](docs/pick.png)
+
+   ![The list view on page 2 of 3, 24 models per page, with the pager and the page-size menu at the bottom](docs/catalog-list.png)
 
 5. **Verify.** Checks that the counts match on the destination. It lists failures with **Retry failed only**, opens a sample in the 3D viewer, and exports the record as CSV.
 
-   ![Six models copied from one folder to another, each card marked as in the folder, with Verify on the right](docs/done.png)
+   ![62 models copied from Sketchfab to Lepoly, each card marked as in Lepoly, with Verify on the right](docs/done.png)
 
 For example, to copy Meshy generations to Lepoly, pick **Meshy** on From and **Lepoly** on To, paste the Meshy API key and the Lepoly key, run the check, then choose a library and the models. To back up Thingiverse, pick **Thingiverse** and **Local folder**, paste the user access token, and give a folder.
 
-Keys for any platform that are set in the environment when the app starts (see [Your keys](#your-keys)) are held for its connect step: its key fields say **Saved: leave empty to use it**, and only the other fields, such as a bucket or folder, need filling in. A platform counts as set when all its keys are; Dropbox needs a refresh token with its app key, or an access token. If `SKETCHFAB_API_TOKEN` and `LEPOLY_API_KEY` are both set, the app skips the walkthrough and opens on the Move tab for Sketchfab → Lepoly. Change the source or destination at any time from the menu in the header.
+Keys for any platform that are set in the environment when the app starts (see [Your keys](#your-keys)) are held for its connect step: its key fields say **Saved: leave empty to use it**, and only the other fields, such as a bucket or folder, need filling in. A platform counts as set when all its keys are; Dropbox needs a refresh token with its app key, or an access token. If `SKETCHFAB_API_TOKEN` and `LEPOLY_API_KEY` are both set, the app skips the walkthrough and opens on the Move tab for Sketchfab → Lepoly. Change the source or destination at any time from the header.
+
+**Switching accounts.** After the first run, the header shows **From** and **To** switchers. Each lists your accounts grouped by platform (with **Ready**, **Key not working** or **Env**, and the model count when it is known), your recent routes, **Add account…** and **Manage accounts…**. Picking one switches at once, with no steps; a running copy is paused first, after asking. ⇄ swaps the two sides when models can go the other way. **Accounts**, beside Help, opens a panel where you add accounts (each key is tested before it is kept), rename them, give one a new key, turn Remember on or off, forget one, or forget every saved key. Keys from the environment show there read-only. The steps you have done stay clickable, so you can go back to Route, Connect or Check. After a restart, the app reconnects the last route used if both accounts are still there (saved, or from the environment). Recent routes are kept in this browser as account ids only, never keys.
+
+![The To switcher open: Sketchfab and Lepoly accounts grouped by platform, each marked Ready, with Add account and Manage accounts below](docs/accounts-switch.png)
 
 Sketchfab → Lepoly also has:
 
-![Moving 69 models: each card shows where its model is between Sketchfab and Lepoly](docs/moving.png)
+![Moving 62 models from Sketchfab to Lepoly, 22 done: each card shows where its model is](docs/moving.png)
 
 - **Optimized now, full quality later.** Send a lighter GLB now (textures at most 2048 px, simplified meshes) and keep the full-quality file. Later, send it as a new version of the same asset.
-- **The Lepoly library tab.** Browse libraries, upload, rename and describe assets, manage versions and collections, and delete. Anything that deletes asks first.
+
+The **Lepoly library tab** appears whenever you have a Lepoly account, whatever the pair (named after the account, as **Library · name**, when you have several). Browse libraries, upload, rename and describe assets, manage versions and collections, and delete. Anything that deletes asks first.
 
 The **3D viewer** opens any model, from either side of the move, without leaving the app. It can compare the original and the copy side by side, change the lighting, inspect textures and wireframes, measure, and save a screenshot.
+
+![The 3D viewer on a table lamp, with the Look panel open: the model's Sketchfab settings on, environment, strength and lights](docs/viewer-look.png)
+
+![The Materials tab: each of the lamp's three materials (brass, shade and bulb) with its settings](docs/viewer-materials.png)
 
 ## Common recipes
 
 In the app, pick the first platform on **From** and the second on **To**. On the command line, set the keys named in brackets (see [Your keys](#your-keys)), run the command, and drop `--dry-run` once the practice run looks right.
 
-- **Sketchfab → Lepoly** (`SKETCHFAB_API_TOKEN`, `LEPOLY_API_KEY`): `modelmover migrate --library my-assets --dry-run`
+- **Sketchfab → Lepoly** (`SKETCHFAB_API_TOKEN`, `LEPOLY_API_KEY`): `modelmover migrate --from sketchfab --to lepoly --library my-assets --dry-run`
 - **A folder → Google Drive** (`GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`, `GDRIVE_REFRESH_TOKEN`): `modelmover migrate --from local --from-dir ~/models --to gdrive --gdrive-folder 3D/Models --dry-run`
 - **Meshy generations → Lepoly** (`MESHY_API_KEY`, `LEPOLY_API_KEY`): `modelmover migrate --from meshy --to lepoly --library meshy --dry-run`
 - **Thingiverse → a local backup** (`THINGIVERSE_TOKEN`): `modelmover migrate --from thingiverse --to local --to-dir ~/thingiverse-backup --dry-run`
@@ -500,15 +519,19 @@ Press `?` anywhere in the app, or open `http://localhost:4949/help`. The help is
 - optimized now, full quality later
 - the Lepoly library
 - the 3D viewer
-- troubleshooting
+- [troubleshooting](docs/help/troubleshooting.md), with a table of symptoms, causes and fixes
 - privacy and security
+- [security questions](docs/help/security-faq.md): where keys are kept, the link in your terminal, who can use the app
 - FAQ
 - the CLI reference
 
+![The help panel open on Security questions: where keys are kept and whether they are encrypted](docs/help-security.png)
+
 ## Security
 
+- **A session secret per launch.** At start the app makes a random 32-byte secret and prints it once, inside the link it opens (`http://localhost:4949/?token=…`). Opening the link turns it into an `HttpOnly`, `SameSite=Strict` cookie named after the port and redirects to the same page without it, so it leaves the address bar and history. Every `/api/` route, the 3D viewer's included, answers 401 without the cookie (or `Authorization: Bearer <secret>`, for scripts); the app's pages say to open the terminal's link. Static files (scripts, styles, icons) hold no data and stay public. The secret is compared in constant time, is new on every start (old cookies stop working), and appears in no other output, error or log. `MODELMOVER_TOKEN` sets a fixed one for automation: make it long and random. The command line and the MCP server don't use the HTTP API, so they need none of this.
 - The local server listens on `127.0.0.1` only. It rejects requests whose `Host` or `Origin` isn't its own, so other sites can't reach it and DNS rebinding doesn't work. Requests that change anything must be JSON or carry the app’s own header.
-- Keys and secrets stay in the server's memory. They are never written to disk and never sent back to the page. They are also filtered out of every response, event stream, log line and CSV, and the tests check this.
+- Keys and secrets stay in the server's memory. They are never written to a file and never sent back to the page; they are saved in the operating system's keychain only when you tick Remember on this computer, and only once the connection works. The keychain tools are run without a shell, and the key goes to them on standard input, not on the command line. They are also filtered out of every response, event stream, log line and CSV, and the tests check this.
 - The page runs under a strict Content Security Policy and loads nothing from other sites. Lepoly is reached through an allow-list of its documented API routes, on the server side.
 - Markdown in the help is rendered by a small built-in renderer that allows no raw HTML and only safe links.
 

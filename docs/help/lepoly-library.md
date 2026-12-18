@@ -1,6 +1,6 @@
 # Your Lepoly library
 
-The **Lepoly library** tab works on everything your Lepoly key reaches, through the [Lepoly API](https://api.lepoly.com/v1/quickstart). It appears whenever Lepoly is connected, as the source or the destination.
+The **Lepoly library** tab works on everything your Lepoly key reaches, through the [Lepoly API](https://api.lepoly.com/v1/quickstart). It appears whenever you have a Lepoly account, whatever the pair: the Lepoly destination's account, else the Lepoly source's, else your default Lepoly account. With several Lepoly accounts the tab is named after the one it shows (**Library · Studio**); switch accounts in the header or the Accounts panel to see another. Without a Lepoly account there is no tab, and if the last one goes while you are on it, the app goes back to **Copy**.
 
 ## What you can do
 

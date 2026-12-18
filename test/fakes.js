@@ -6,6 +6,9 @@ import { createHash, createHmac } from 'node:crypto';
 import { canonicalRequest, signingKey } from '../src/providers/sigv4.js';
 import { crc32 } from '../src/zip.js';
 
+// The app's session secret in the tests: every API request sends it as a Bearer token.
+export const SESSION = 'test-session-secret-0123456789abcdefghijklmnop';
+export const AUTH = { authorization: `Bearer ${SESSION}` };
 export const S3_KEYS = { accessKeyId: 'AKIDTESTONLY', secretAccessKey: 'test-secret-not-real' };
 
 const read = (req) =>
@@ -122,7 +125,8 @@ export async function startFakes() {
     if (p.startsWith('/lp/')) {
       const lp = p.slice(3);
       const L = state.lepoly;
-      if (lp === '/key') return json(200, { name: 'k', preset: 'manage', scopes: ['asset.create', 'asset.update', 'asset.delete'], space: { name: 'Space', slug: 'space' } });
+      // A key with "studio" in it belongs to a second space, for two Lepoly accounts at once.
+      if (lp === '/key') return json(200, { name: 'k', preset: 'manage', scopes: ['asset.create', 'asset.update', 'asset.delete'], space: String(req.headers.authorization).includes('studio') ? { name: 'Studio', slug: 'studio' } : { name: 'Space', slug: 'space' } });
       if (lp === '/libraries') return json(200, { data: [{ id: 'L1', slug: 'lib-one', name: 'Lib One' }] });
       if (lp === '/libraries/L1/collections' && req.method === 'GET') return json(200, { data: [{ id: 'C1', name: 'Furniture', description: 'Things to sit on' }] });
       if (lp === '/libraries/L1/collections/C1/assets') return json(200, { data: [{ id: 'A1' }, { id: 'A2' }] });
@@ -316,4 +320,106 @@ export async function startFakes() {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
   return { base, state, files, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+// ---- a fake OS keychain, behind a fake child_process.spawn ----------------------------------------
+
+/**
+ * A spawn() that answers like the platform's keychain tool, keeping items in `store` (a Map of
+ * "service|account" → value). `calls` records every command, its arguments, environment and stdin.
+ * `behave(call)` may return 'hang' (never answers), 'missing' (ENOENT) or a { code, stdout, stderr }
+ * to override the tool for one call.
+ */
+const LINE_MAX = 4096; // `security -i` reads each command line into a buffer this size
+export function fakeKeychainSpawn(platform, { behave = () => null } = {}) {
+  const store = new Map();
+  const calls = [];
+  const quoted = (s) => (/^[\x20-\x7e]*$/.test(s) && !/["\\]/.test(s) ? `"${s}"` : `0x${Buffer.from(s, 'utf8').toString('hex').toUpperCase()}  "${s.replace(/\n/g, '\\012')}"`);
+
+  const tools = {
+    darwin(call) {
+      const [cmd, ...rest] = call.args;
+      const flag = (list, name) => list[list.indexOf(name) + 1];
+      if (cmd === 'default-keychain') return { code: 0, stdout: '    "/Users/test/Library/Keychains/login.keychain-db"\n' };
+      if (cmd === '-i') {
+        // One command per line: add-generic-password -U -s "svc" -a "acct" -l "svc" -D "API key" -X <hex>.
+        // Like the real tool, a line is read into a 4,096-byte buffer: a longer one is cut there (the
+        // value saved short, and silently), and the rest is read as another, unknown, command.
+        let code = 0;
+        for (const whole of call.input.split('\n').filter(Boolean)) {
+          const line = whole.slice(0, LINE_MAX - 1);
+          const m = line.match(/^add-generic-password -U -s "([^"]+)" -a "([^"]+)" -l "[^"]+" -D "API key" -X ([0-9a-f]*)$/);
+          if (!m) {
+            code = 2;
+            continue;
+          }
+          store.set(`${m[1]}|${m[2]}`, Buffer.from(m[3].slice(0, m[3].length - (m[3].length % 2)), 'hex').toString('utf8'));
+          code = 0;
+        }
+        return { code };
+      }
+      const key = `${flag(rest, '-s')}|${flag(rest, '-a')}`;
+      if (cmd === 'find-generic-password') return store.has(key) ? { code: 0, stdout: 'keychain: "x"\n', stderr: `password: ${quoted(store.get(key))}\n` } : { code: 44, stderr: 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n' };
+      if (cmd === 'delete-generic-password') return store.delete(key) ? { code: 0 } : { code: 44 };
+      return { code: 1 };
+    },
+    linux(call) {
+      const [cmd, ...rest] = call.args;
+      const attr = (name) => rest[rest.indexOf(name) + 1];
+      const key = `${attr('service')}|${attr('account')}`;
+      if (cmd === 'store') return store.set(key, call.input), { code: 0 };
+      if (cmd === 'lookup') return store.has(key) ? { code: 0, stdout: `${store.get(key)}\n` } : { code: 1 };
+      if (cmd === 'clear') return store.delete(key), { code: 0 };
+      return { code: 1 };
+    },
+    win32(call) {
+      const req = JSON.parse(call.input);
+      const [service, ...account] = String(req.target ?? '').split('/');
+      const key = `${service}|${account.join('/')}`;
+      if (req.op === 'probe') return { code: 0 };
+      if (req.op === 'get') return store.has(key) ? { code: 0, stdout: Buffer.from(store.get(key), 'utf8').toString('base64') } : { code: 3 };
+      if (req.op === 'set') {
+        const value = Buffer.from(req.value, 'base64').toString('utf8');
+        // CredWrite refuses a blob over 2,560 bytes (CRED_MAX_CREDENTIAL_BLOB_SIZE); it is UTF-16.
+        if (Buffer.byteLength(value, 'utf16le') > 2560) return { code: 1 };
+        return store.set(key, value), { code: 0 };
+      }
+      if (req.op === 'remove') return store.delete(key), { code: 0 };
+      return { code: 1 };
+    },
+  };
+
+  const spawn = (command, args, options) => {
+    const listeners = { stdout: [], stderr: [], close: [], error: [] };
+    const stream = (name) => ({ on: (event, fn) => event === 'data' && listeners[name].push(fn) });
+    const call = { command, args, env: options?.env, shell: options?.shell, input: '' };
+    calls.push(call);
+    const child = {
+      stdout: stream('stdout'),
+      stderr: stream('stderr'),
+      killed: false,
+      kill() {
+        child.killed = true;
+      },
+      on: (event, fn) => listeners[event]?.push(fn),
+      stdin: {
+        on() {},
+        end(data) {
+          call.input = data === undefined ? '' : String(data);
+          setImmediate(() => {
+            const override = behave(call);
+            if (override === 'hang') return;
+            if (override === 'missing') return listeners.error.forEach((fn) => fn(Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' })));
+            const r = override ?? tools[platform](call);
+            if (r.stdout) listeners.stdout.forEach((fn) => fn(Buffer.from(r.stdout)));
+            if (r.stderr) listeners.stderr.forEach((fn) => fn(Buffer.from(r.stderr)));
+            listeners.close.forEach((fn) => fn(r.code ?? 0));
+          });
+        },
+      },
+    };
+    call.child = child;
+    return child;
+  };
+  return { spawn, store, calls };
 }

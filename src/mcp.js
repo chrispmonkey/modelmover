@@ -4,11 +4,25 @@
 //
 // - JSON-RPC 2.0, one message per line on stdin/stdout. stdout carries protocol messages only:
 //   everything else (console.log included) goes to stderr.
-// - Keys come only from the environment, exactly as on the command line. No tool takes a key as an
-//   argument, and any key's value that might appear in a result is replaced by "[redacted]".
+// - Keys come from the environment, exactly as on the command line, or from the OS keychain where the
+//   app saved them ("Remember on this computer"; the environment wins, --no-keychain turns it off).
+//   No tool takes a key as an argument, and any key's value that might appear in a result is replaced
+//   by "[redacted]".
 // - Reading is free; copying is one explicit tool (start_copy), which runs in the background and is
 //   followed with copy_status. plan_copy is the practice run. Nothing ever deletes from a source, and
 //   publishing (Sketchfab, Thingiverse) happens only when asked for.
+// - Saved accounts: list_accounts names them (never a key), and settings["source-account"] /
+//   ["destination-account"] choose one by name or id, as --source-account does on the command line.
+// - The keychain is first read on the first tool call, never for initialize or tools/list (a locked
+//   keychain can take seconds to answer, or ask for a password). Its list of accounts is kept, read
+//   again only on list_accounts { refresh: true } or for an account a tool names that isn't known yet
+//   (at most every 10 s); an account saved in the app since the start has its keys read when used.
+// - Every tool has an outputSchema; its result's structuredContent matches it, and the same JSON is in
+//   a text block for older clients. A failed call (isError) carries the text only.
+// - A tools/call with _meta.progressToken gets notifications/progress (at most four a second, always
+//   increasing); notifications/cancelled stops the request and nothing is sent for it. Cancelling a
+//   start_copy that waits stops the copy, as stop_copy does. MCP tasks (2025-11-25, experimental) aren't
+//   offered: start_copy + copy_status already work that way.
 
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -16,8 +30,12 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { PROVIDERS } from './providers/index.js';
-import { ENV_CREDENTIALS } from './server.js';
-import { UsageError, connectSource, pickPair, prepareTransfer } from './cli.js';
+import { ENV_CREDENTIALS, ENV_KEY_NAMES } from './server.js';
+import { withSavedKeys } from './keychain.js';
+import { UsageError, connectSource, pickPair, prepareTransfer, useSavedAccounts } from './cli.js';
+import { Sketchfab } from './sketchfab.js';
+import { formatBytes } from './util.js';
+import { SCENE_FORMAT, fromSketchfabOptions } from '../web/sketchfab-scene.js';
 
 export const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -61,6 +79,8 @@ export const SETTINGS = {
   'no-tags': ['boolean', 'Leave tags out of descriptions where the destination has no tag field.'],
   'no-collections': ['boolean', 'Do not recreate collections on the destination.'],
   concurrency: ['string', 'How many models move at once, 1 to 4 (default 2).'],
+  'source-account': ['string', 'The saved account (its name or id) to copy from, when several are saved for that platform in this computer\'s keychain. Its settings, such as an S3 bucket, are used where none is given.'],
+  'destination-account': ['string', 'The saved account (its name or id) to copy to, when several are saved for that platform. Its settings are used where none is given.'],
 };
 
 const settingsSchema = {
@@ -72,7 +92,125 @@ const settingsSchema = {
 const platformIds = Object.keys(PROVIDERS);
 const sourceIds = platformIds.filter((id) => PROVIDERS[id].capabilities.source);
 const destinationIds = platformIds.filter((id) => PROVIDERS[id].capabilities.destination);
+const SKETCHFAB_UID = /^[a-f0-9]{32}$/i;
+const accountSetting = (side) => ({ type: 'string', description: SETTINGS[`${side}-account`][1] });
 const modelsSchema = { type: 'array', items: { type: 'string' }, description: 'Only these models, by id or exact name (from list_models). All of them when left out.', maxItems: 1000 };
+
+// ---- what each tool returns (outputSchema) ------------------------------------------------------
+
+const T = {
+  str: { type: 'string' },
+  strOrNull: { type: ['string', 'null'] },
+  int: { type: 'integer' },
+  num: { type: 'number' },
+  bool: { type: 'boolean' },
+  strings: { type: 'array', items: { type: 'string' } },
+};
+/** An object with these properties; all required unless `optional` names them. */
+const shape = (properties, optional = [], extra = {}) => ({ type: 'object', properties, required: Object.keys(properties).filter((k) => !optional.includes(k)), ...extra });
+const sideSchema = shape({ id: T.str, name: T.str, scope: { type: ['string', 'null'] } }, ['scope']);
+const copySchema = (more = {}, optionalMore = []) =>
+  shape(
+    {
+      ...more,
+      from: T.str,
+      to: T.str,
+      status: { type: 'string', description: 'idle, running, blocked (at a limit), paused (stopped) or done.' },
+      finished: { type: 'boolean', description: 'true once nothing more will happen without another start_copy.' },
+      total: T.int,
+      counts: shape({ queued: T.int, downloading: T.int, uploading: T.int, processing: T.int, done: T.int, failed: T.int, skipped: T.int }, [], { additionalProperties: T.int }),
+      bytes: shape({ total: T.num, downloaded: T.num, uploaded: T.num }),
+      startedAt: T.strOrNull,
+      finishedAt: T.strOrNull,
+      blocked: { type: 'string', description: 'Why the copy stopped at a limit, and what to do.' },
+      failed: { type: 'array', items: shape({ name: T.str, error: T.str }), description: 'Up to 50 failed models, each with what to do about it.' },
+      error: T.str,
+      stoppedBy: { type: 'string', description: '"cancelled" when the request that waited for it was cancelled.' },
+      records: { type: 'string', description: 'The file that records what went where.' },
+    },
+    ['blocked', 'failed', 'error', 'stoppedBy', ...optionalMore],
+  );
+
+export const OUTPUT_SCHEMAS = {
+  list_platforms: shape({
+    platforms: {
+      type: 'array',
+      items: shape(
+        {
+          id: T.str,
+          name: T.str,
+          summary: T.str,
+          source: { type: ['string', 'null'], description: 'What it gives as a source, or null when it can\'t be one.' },
+          destination: { type: ['string', 'null'], description: 'What it takes as a destination, or null.' },
+          keys: { ...T.strings, description: 'The environment variables for its keys (empty: it needs none).' },
+          keysSet: T.bool,
+          keysFrom: { type: ['string', 'null'], enum: ['env', 'keychain', null] },
+          account: { type: 'string', description: 'The saved account used when none is named.' },
+          savedAccounts: T.int,
+          chooseAccount: T.bool,
+        },
+        ['account', 'savedAccounts', 'chooseAccount'],
+      ),
+    },
+    note: T.str,
+  }),
+  list_accounts: shape({
+    accounts: {
+      type: 'array',
+      items: shape(
+        {
+          id: { type: ['string', 'null'], description: 'The saved account\'s id (null for keys from the environment).' },
+          name: T.strOrNull,
+          platform: T.str,
+          platformName: T.str,
+          who: T.strOrNull,
+          origin: { type: 'string', enum: ['keychain', 'env'] },
+          status: T.str,
+          savedAt: T.strOrNull,
+          usedWithoutNaming: T.bool,
+          problem: T.str,
+          variables: T.strings,
+        },
+        ['savedAt', 'usedWithoutNaming', 'problem', 'variables'],
+      ),
+    },
+    keychain: shape({ on: T.bool, where: T.strOrNull, available: T.bool, readAt: T.strOrNull, note: T.str, error: T.str }, ['where', 'available', 'readAt', 'note', 'error']),
+    refreshed: { type: 'boolean', description: 'Whether the keychain\'s list was read for this call.' },
+    note: T.str,
+  }),
+  list_models: shape({
+    platform: T.str,
+    scope: T.strOrNull,
+    total: T.int,
+    offset: T.int,
+    models: { type: 'array', items: shape({ id: T.str, name: T.str, sizeBytes: { type: ['number', 'null'] }, url: T.strOrNull, tags: T.strings, license: { description: 'The license, as the platform gives it, or null.' } }) },
+    nextOffset: { type: ['integer', 'null'], description: 'The offset of the next page, or null on the last.' },
+  }),
+  get_sketchfab_scene: shape({ uid: T.str, format: { type: 'string', enum: [SCENE_FORMAT] }, scene: { type: ['object', 'null'], description: `A ${SCENE_FORMAT} scene (docs/viewer-scene.md), or null.` }, reason: T.str }, ['reason']),
+  plan_copy: shape(
+    {
+      from: sideSchema,
+      to: { ...sideSchema, properties: { ...sideSchema.properties, library: T.str } },
+      totals: shape({ models: T.int, transfer: T.int, skip: T.int, fail: T.int, bytes: T.num }, ['bytes']),
+      fields: { type: 'object', description: 'For each field: how many are kept, changed, moved, put in model.json or left behind, and what it becomes.', additionalProperties: { type: 'object' } },
+      staysBehind: T.strings,
+      models: { type: 'array', items: shape({ id: T.str, name: T.str, sizeBytes: { type: ['number', 'null'] }, action: { type: 'string', enum: ['copy', 'skip', 'refuse'] }, reason: T.strOrNull, warnings: T.strings }) },
+      more: { type: 'integer', description: 'How many models past the first 200 are not listed.' },
+      note: T.str,
+    },
+    ['more'],
+  ),
+  start_copy: copySchema({ job_id: T.str, next: T.str }),
+  copy_status: {
+    anyOf: [
+      shape({ copies: { type: 'array', items: shape({ job_id: T.str, from: T.str, to: T.str, startedAt: T.str, status: T.str }) } }),
+      copySchema({ job_id: T.str }),
+    ],
+  },
+  stop_copy: copySchema({ job_id: T.str, note: T.str }),
+};
+// outputSchema's root must be an object schema: copy_status's two shapes go under it.
+OUTPUT_SCHEMAS.copy_status = { type: 'object', ...OUTPUT_SCHEMAS.copy_status };
 
 // ---- the tools ---------------------------------------------------------------------------------
 
@@ -80,8 +218,22 @@ export const TOOLS = [
   {
     name: 'list_platforms',
     title: 'List platforms',
-    description: 'Every platform Model Mover can copy from and to, and whether its keys are set in the server\'s environment. Call this first to see which pairs can be used.',
+    description: 'Every platform Model Mover can copy from and to, whether its keys are set, and where they come from (the server\'s environment, or saved in this computer\'s keychain). Never the keys themselves. Call this first to see which pairs can be used.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'list_accounts',
+    title: 'List saved accounts',
+    description: 'The accounts saved in this computer\'s keychain (the app\'s "Remember on this computer"), and the platforms whose keys come from the server\'s environment: for each, its id, nickname, platform, who it is (when the platform says), where its keys come from (origin: keychain or env) and its status. Never a key. With several saved accounts for one platform, name one in settings["source-account"] or settings["destination-account"] (its name or id) on list_models, plan_copy and start_copy.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        platform: { type: 'string', enum: platformIds, description: 'Only this platform\'s accounts.' },
+        refresh: { type: 'boolean', default: false, description: 'Read the keychain\'s list again (at most every 10 s), for accounts saved or changed in the app since. Without it, the list read first is used.' },
+      },
+      additionalProperties: false,
+    },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
@@ -97,6 +249,21 @@ export const TOOLS = [
         limit: { type: 'integer', minimum: 1, maximum: 500, default: 100, description: 'At most this many models.' },
       },
       required: ['platform'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: 'get_sketchfab_scene',
+    title: 'Sketchfab scene settings',
+    description: `A Sketchfab model's 3D settings from Sketchfab's editor (camera, background, lights, environment, post-processing effects, materials), converted to Model Mover's scene format, ${SCENE_FORMAT} (docs/viewer-scene.md). Reads only. Needs the Sketchfab key; works for the key owner's models and others it can see. Sketchfab doesn't document where these settings come from, so a model can come back with none (scene: null and a reason). Copies don't carry these settings: this is for showing or comparing a model's look.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        uid: { type: 'string', description: 'The Sketchfab model id: 32 letters and digits, as in the model\'s address (list_models with platform sketchfab lists them).' },
+        settings: { type: 'object', description: 'Which saved Sketchfab account to read with, when several are saved.', properties: { 'source-account': accountSetting('source') }, additionalProperties: false },
+      },
+      required: ['uid'],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
@@ -121,7 +288,7 @@ export const TOOLS = [
   {
     name: 'start_copy',
     title: 'Copy models',
-    description: 'Starts copying models from one platform to another, in the background, and returns a job id at once; follow it with copy_status. A copy, never a move: nothing on the source is deleted or changed. Models already copied by an earlier run are skipped, so running it again is safe. New models arrive as drafts, unpublished or private unless settings.publish is true. Only one copy runs at a time. Ask the user before calling this.',
+    description: 'Starts copying models from one platform to another, in the background, and returns a job id; follow it with copy_status. With wait_seconds, it answers when the copy is over or that time is up, sending progress if the call has a progressToken; cancelling that call stops the copy as stop_copy does. A copy, never a move: nothing on the source is deleted or changed. Models already copied by an earlier run are skipped, so running it again is safe. New models arrive as drafts, unpublished or private unless settings.publish is true. Only one copy runs at a time. Ask the user before calling this.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -129,6 +296,7 @@ export const TOOLS = [
         to: { type: 'string', enum: destinationIds, description: 'Where the copies go.' },
         models: modelsSchema,
         settings: settingsSchema,
+        wait_seconds: { type: 'integer', minimum: 0, maximum: 3600, default: 0, description: 'Wait up to this long for the copy to finish before answering (0: answer at once).' },
       },
       required: ['from', 'to'],
       additionalProperties: false,
@@ -138,7 +306,7 @@ export const TOOLS = [
   {
     name: 'copy_status',
     title: 'Copy status',
-    description: 'How a copy is going: counts, bytes moved, and each failed model with what to do about it. Without a job id, lists every copy this server has run. wait_seconds waits for the copy to finish (up to 60 s) before answering, so you can poll less often.',
+    description: 'How a copy is going: counts, bytes moved, and each failed model with what to do about it. Without a job id, lists every copy this server has run. wait_seconds waits for the copy to finish (up to 60 s) before answering, so you can poll less often, with progress when the call has a progressToken; cancelling the call only stops the wait.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -161,7 +329,7 @@ export const TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
-];
+].map((tool) => ({ ...tool, outputSchema: OUTPUT_SCHEMAS[tool.name] }));
 
 // ---- input checking (the subset of JSON Schema the tools use) -----------------------------------
 
@@ -218,25 +386,272 @@ export function redactor(env) {
   return (text) => secrets.reduce((out, secret) => out.split(secret).join('[redacted]'), text);
 }
 
+/**
+ * A command-line message in this server's words: "--s3-bucket" is settings["s3-bucket"], `modelmover
+ * keys list` is list_accounts, and keys go in the server's environment, not a .env file of the shell.
+ */
+export function inMcpWords(message) {
+  return message
+    .replace(/(?<![\w-])--([a-z][a-z0-9-]*)/g, (whole, name) => (SETTINGS[name] ? `settings["${name}"]` : whole))
+    .replace(/(See (the saved ones|them) with: )?modelmover keys list/g, 'list_accounts shows the saved ones')
+    .replace(/See them with: modelmover list/g, 'list_models shows them.')
+    .replace(/ \(or put (it|them) in a \.env file\)/g, " in the MCP server's environment (its config's \"env\"), then restart it");
+}
+
 // ---- the server -------------------------------------------------------------------------------
+
+const REREAD_MS = 10_000; // the keychain's list of accounts is read again at most this often
+const PROGRESS_MS = 250; // at most four progress notifications a second
+
+/** Raised when a request was cancelled: nothing is sent for it. */
+class Cancelled extends Error {}
 
 /**
  * Creates the request handler. `send` receives each outgoing message (an object). Exposed for tests;
  * runMcpServer() wires it to stdio.
+ *
+ *   env        the server's environment (its keys win over every saved account)
+ *   loadKeys   resolves with what keychain.js withSavedKeys returns. Called on the first tool call,
+ *              never for initialize or tools/list, so a keychain that asks or is locked can't hold up
+ *              the handshake; tool calls wait for it.
+ *   keychain   keychain.js's keychain, or null when turned off. Its list of accounts (no keys) is read
+ *              once and kept; it is read again only for list_accounts { refresh: true } or when a tool
+ *              names an account that isn't known yet (at most every 10 s), and an account saved since
+ *              then has its keys read only when a tool uses it.
+ *   sketchfab  makes the Sketchfab client get_sketchfab_scene uses (tests pass a fake).
+ *   prepare    cli.js prepareTransfer (tests pass one with a fake Transfer).
+ * keySources / keyAccounts / keyChoices: keys already merged into `env` (without loadKeys).
  */
-export function createMcpServer({ env = process.env, outDir = env.MODELMOVER_OUT || join(homedir(), 'modelmover-export'), send, log = (text) => process.stderr.write(`${text}\n`) } = {}) {
-  const redact = redactor(env);
-  const jobs = new Map(); // job id → { id, pair, transfer, startedAt, error }
+export function createMcpServer({ env = process.env, keySources = {}, keyAccounts = {}, keyChoices = {}, loadKeys = null, keychain = null, sketchfab = (token) => new Sketchfab(token), prepare = prepareTransfer, outDir = env.MODELMOVER_OUT || join(homedir(), 'modelmover-export'), send, log = (text) => process.stderr.write(`${text}\n`), now = () => Date.now() } = {}) {
+  const baseEnv = { ...env }; // the environment as given: rebuilt keys start from it
+  let keys = { env, sources: keySources, accounts: keyAccounts, choices: keyChoices, errors: {}, error: null };
+  let index = null; // the keychain's saved accounts ({ id, provider, label, who, savedAt }), once read
+  let indexError = null;
+  let lastRead = -Infinity;
+
+  // Every key ever held is hidden, saved accounts' included, and stays hidden after a re-read.
+  const secrets = new Map();
+  const remember = () => {
+    for (const [name, value] of Object.entries(keys.env)) secrets.set(`ENV ${name}`, value);
+    for (const list of Object.values(keys.choices)) for (const a of list) for (const [field, value] of Object.entries(a.credentials ?? {})) secrets.set(`KEY ${a.id} ${field}`, value);
+  };
+  let redact = (text) => text;
+  const rebuildRedactor = () => {
+    remember();
+    // The names say "KEY", so redactor() treats every one as a secret (a short value is left alone).
+    redact = redactor(Object.fromEntries([...secrets].filter(([name, v]) => typeof v === 'string' && (name.startsWith('KEY ') || SECRET_NAME.test(name))).map(([name, v]) => [`KEY ${name}`, v])));
+  };
+  rebuildRedactor();
+
+  let ready = null;
+  const keysReady = () =>
+    (ready ??= loadKeys
+      ? Promise.resolve()
+          .then(loadKeys)
+          .then(
+            (saved) => {
+              keys = { env: saved.env, sources: saved.sources ?? {}, accounts: saved.accounts ?? {}, choices: saved.choices ?? {}, errors: saved.errors ?? {}, error: saved.error ?? null };
+              rebuildRedactor();
+            },
+            (error) => (keys = { ...keys, error: `The saved keys weren't read: ${error?.message ?? error}` }),
+          )
+      : Promise.resolve());
+
+  const envSets = (id) => Object.values(ENV_KEY_NAMES[id] ?? {}).some((vars) => vars.some((name) => baseEnv[name]?.trim()));
+  const matches = (wanted) => (a) => a.id === wanted || (a.label ?? '').toLowerCase() === String(wanted).toLowerCase();
+
+  /** The environment again, with the newest loaded saved account of each platform it doesn't set. */
+  function rebuildKeys() {
+    if (!loadKeys) return; // keys were merged by the caller
+    const merged = { ...baseEnv };
+    const sources = {};
+    const accounts = {};
+    for (const id of Object.keys(ENV_KEY_NAMES)) if (envSets(id)) sources[id] = 'env';
+    for (const [id, list] of Object.entries(keys.choices)) {
+      list.sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt)));
+      if (sources[id] === 'env' || !list.length) continue;
+      let used = false;
+      for (const [field, vars] of Object.entries(ENV_KEY_NAMES[id] ?? {})) {
+        if (!list[0].credentials?.[field]) continue;
+        merged[vars[0]] = list[0].credentials[field];
+        used = true;
+      }
+      if (used) {
+        sources[id] = 'keychain';
+        accounts[id] = { id: list[0].id, label: list[0].label };
+      }
+    }
+    keys = { ...keys, env: merged, sources, accounts };
+    rebuildRedactor();
+  }
+
+  /** Reads the keychain's list of accounts (no keys), at most every 10 s, so a bad name can't hammer it. */
+  async function readIndex() {
+    if (!keychain) return false;
+    if (now() - lastRead < REREAD_MS) return false;
+    lastRead = now();
+    const available = await keychain.available().catch(() => false);
+    const listed = available ? await keychain.list() : { ok: false, error: 'There is no keychain Model Mover can use on this computer.' };
+    if (!listed.ok) {
+      indexError = listed.error ?? 'The keychain didn’t answer.';
+      return false;
+    }
+    index = listed.accounts ?? [];
+    indexError = null;
+    // Forgotten in the app: no longer offered. Renamed: the new name works.
+    const ids = new Map(index.map((a) => [a.id, a]));
+    for (const [id, list] of Object.entries(keys.choices)) keys.choices[id] = list.filter((c) => ids.has(c.id)).map((c) => ({ ...c, label: ids.get(c.id).label ?? null }));
+    rebuildKeys();
+    return true;
+  }
+
+  /** Reads one saved account's keys, saved since the server started. */
+  async function loadAccount(entry) {
+    const r = await keychain.load(entry.id);
+    if (!r.ok || !r.account) {
+      keys.errors[entry.id] = r.error ?? 'Its keys are no longer in the keychain.';
+      return;
+    }
+    delete keys.errors[entry.id];
+    (keys.choices[entry.provider] ??= []).push({ id: r.account.id, label: r.account.label ?? null, savedAt: r.account.savedAt ?? null, credentials: { ...r.account.credentials } });
+    log(`Read the keys of the saved ${PROVIDERS[entry.provider]?.name ?? entry.provider} account ${entry.label ?? entry.id}.`);
+  }
+
+  /**
+   * Before a tool uses a platform's saved account: when the one named (or, unnamed, any for a platform
+   * with no keys at all) isn't known yet, look in the list of accounts, read it again if it isn't
+   * there (at most every 10 s), and read that account's keys. The environment always wins.
+   */
+  async function ensureAccounts(sides) {
+    if (!keychain || !loadKeys) return;
+    let changed = false;
+    for (const [id, wanted] of sides) {
+      if (!id || !Object.keys(ENV_KEY_NAMES[id] ?? {}).length || envSets(id)) continue;
+      const known = keys.choices[id] ?? [];
+      if (wanted ? known.some(matches(wanted)) : known.length) continue;
+      const fresh = () => (index ?? []).filter((a) => a.provider === id && (!wanted || matches(wanted)(a)) && !known.some((c) => c.id === a.id));
+      if (!fresh().length) await readIndex();
+      const found = fresh();
+      // A name two accounts share is left to useSavedAccounts, which says so.
+      for (const entry of found) await loadAccount(entry);
+      changed ||= found.length > 0;
+    }
+    if (changed) rebuildKeys();
+  }
+  const sidesOf = (pair, settings = {}) => {
+    if (pair.from === pair.to) return [[pair.from, settings['source-account'] ?? settings['destination-account']]];
+    return [[pair.from, settings['source-account']], [pair.to, settings['destination-account']]];
+  };
+
+  // The keys and settings of the saved account each side uses (one named, or the only one).
+  const savedFor = (pair, args) => useSavedAccounts(pair, args, { env: keys.env, sources: keys.sources, choices: keys.choices }, ENV_KEY_NAMES);
+  const jobs = new Map(); // job id → { id, from, to, transfer, startedAt, error }
+  const inflight = new Map(); // request id → { controller, progress, cancelled }
   let initialized = false;
 
   const reply = (id, result) => send({ jsonrpc: '2.0', id, result });
   const fail = (id, code, message, data) => send({ jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } });
 
-  /** A tool result: the data as structuredContent, and the same as JSON text for older clients. */
-  const result = (data, isError = false) => {
+  /** A tool result: the data as structuredContent (it matches the tool's outputSchema), and as JSON text for older clients. */
+  const result = (data) => {
     const text = redact(JSON.stringify(data, null, 2));
-    return { content: [{ type: 'text', text }], structuredContent: JSON.parse(text), ...(isError ? { isError: true } : {}) };
+    return { content: [{ type: 'text', text }], structuredContent: JSON.parse(text) };
   };
+  /** A failed tool call: text only, so a client checking outputSchema has nothing to check. */
+  const failure = (data) => ({ content: [{ type: 'text', text: redact(JSON.stringify(data, null, 2)) }], isError: true });
+
+  /**
+   * notifications/progress for one request with a progressToken: each one's progress is larger than
+   * the last's, at most four a second, and none after the response (close() sends what is pending).
+   */
+  function progressFor(token) {
+    if (token === undefined || token === null || (typeof token !== 'string' && typeof token !== 'number')) return null;
+    let last = -Infinity;
+    let sentAt = -Infinity;
+    let pending = null;
+    let timer = null;
+    let closed = false;
+    const flush = () => {
+      timer = null;
+      if (!pending || closed) return;
+      send({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: token, ...pending } });
+      sentAt = now();
+      pending = null;
+    };
+    return {
+      report(progress, total, message) {
+        if (closed || !(progress > last)) return;
+        last = progress;
+        pending = { progress, ...(Number.isFinite(total) && total > 0 ? { total } : {}), ...(message ? { message: redact(message) } : {}) };
+        const wait = sentAt + PROGRESS_MS - now();
+        if (wait <= 0) flush();
+        else timer ??= setTimeout(flush, wait);
+        timer?.unref?.();
+      },
+      /** Sends what is pending (keeping to four a second), then nothing more: await it before answering. */
+      async close() {
+        if (timer) clearTimeout(timer);
+        timer = null;
+        const wait = sentAt + PROGRESS_MS - now();
+        if (pending && wait > 0) await new Promise((r) => setTimeout(r, wait));
+        flush();
+        closed = true;
+      },
+      cancel() {
+        if (timer) clearTimeout(timer);
+        closed = true;
+      },
+    };
+  }
+
+  /** Progress every second while a read runs (no total: how long it has taken so far). */
+  function heartbeat(ctx, what) {
+    if (!ctx.progress) return () => {};
+    const started = now();
+    ctx.progress.report(0, undefined, `${what}…`);
+    const timer = setInterval(() => {
+      const seconds = Math.round((now() - started) / 1000);
+      ctx.progress.report(seconds, undefined, `${what}… ${seconds} s`);
+    }, 1000);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }
+
+  /** Waits for a copy to settle, up to `seconds`, sending its progress; resolves 'settled', 'timeout' or 'cancelled'. */
+  async function waitForCopy(job, seconds, ctx) {
+    const report = () => {
+      if (!ctx.progress) return;
+      const s = job.transfer.summary();
+      const finished = s.counts.done + s.counts.skipped + s.counts.failed;
+      const bytes = s.totalBytes ? `, ${formatBytes(s.uploadedBytes)} of ${formatBytes(s.totalBytes)}` : '';
+      ctx.progress.report(finished, s.total, `${finished} of ${s.total}: ${s.counts.done} copied, ${s.counts.skipped} already there, ${s.counts.failed} failed${bytes}`);
+    };
+    report();
+    if (seconds <= 0 || job.transfer.status !== 'running') return 'settled';
+    const ticker = setInterval(report, PROGRESS_MS);
+    ticker.unref?.();
+    let timer;
+    let onAbort;
+    try {
+      return await Promise.race([
+        job.transfer.settled().then(() => 'settled'),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve('timeout'), seconds * 1000);
+          timer.unref?.();
+        }),
+        new Promise((resolve) => {
+          onAbort = () => resolve('cancelled');
+          if (ctx.signal.aborted) onAbort();
+          else ctx.signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]);
+    } finally {
+      clearInterval(ticker);
+      clearTimeout(timer);
+      ctx.signal.removeEventListener('abort', onAbort);
+      report();
+    }
+  }
 
   const argsFor = ({ from, to, settings = {} }) => {
     const args = { ...settings, out: outDir };
@@ -245,55 +660,161 @@ export function createMcpServer({ env = process.env, outDir = env.MODELMOVER_OUT
     for (const [name, [type]] of Object.entries(SETTINGS)) if (type === 'boolean' && args[name] === undefined) args[name] = false;
     return args;
   };
+  const checkCancelled = (ctx) => {
+    if (ctx.signal.aborted) throw new Cancelled();
+  };
 
   const tools = {
     async list_platforms() {
       const platforms = platformIds.map((id) => {
         const p = PROVIDERS[id];
         const fields = Object.values(ENV_CREDENTIALS[id] ?? {}); // each field: the variables that can hold it
-        let keys = fields.map((names) => names.join(' or '));
-        let keysSet = fields.every((names) => names.some((name) => env[name]?.trim()));
+        const { env } = keys;
+        let names = fields.map((list) => list.join(' or '));
+        let keysSet = fields.every((list) => list.some((name) => env[name]?.trim()));
         if (id === 'dropbox') {
-          keys = ['DROPBOX_REFRESH_TOKEN and DROPBOX_APP_KEY (and DROPBOX_APP_SECRET), or DROPBOX_ACCESS_TOKEN'];
+          names = ['DROPBOX_REFRESH_TOKEN and DROPBOX_APP_KEY (and DROPBOX_APP_SECRET), or DROPBOX_ACCESS_TOKEN'];
           keysSet = Boolean((env.DROPBOX_REFRESH_TOKEN?.trim() && env.DROPBOX_APP_KEY?.trim()) || env.DROPBOX_ACCESS_TOKEN?.trim());
         }
-        return { id, name: p.name, summary: p.summary, source: p.capabilities.source ? p.asSource : null, destination: p.capabilities.destination ? p.asDestination : null, keys, keysSet };
+        // A folder (local, Fab) needs no key: ready, with nowhere for keys to come from.
+        const keysFrom = keysSet && names.length ? keys.sources[id] ?? 'env' : null;
+        const saved = keys.choices[id]?.length ?? 0;
+        return {
+          id,
+          name: p.name,
+          summary: p.summary ?? '',
+          source: p.capabilities.source ? p.asSource ?? '' : null,
+          destination: p.capabilities.destination ? p.asDestination ?? '' : null,
+          keys: names,
+          keysSet,
+          keysFrom,
+          ...(keysFrom === 'keychain' && keys.accounts[id] ? { account: keys.accounts[id].label ?? keys.accounts[id].id } : {}),
+          ...(saved > 1 && keysFrom === 'keychain' ? { savedAccounts: saved, chooseAccount: true } : {}),
+        };
       });
-      return { platforms, note: 'Keys are read from the environment the MCP server runs in (see "Your keys" in the README, and docs/help/keys.md). Platforms with keysSet false need them added there, then the server restarted.' };
+      return { platforms, note: 'Keys are read from the environment the MCP server runs in, or from keys saved in this computer\'s keychain with the app\'s "Remember on this computer" (the environment wins). keysFrom says which, never the value. Platforms with keysSet false need keys added in one of those places: keys in the environment need a restart, and an account saved in the app later is found when a tool names it or after list_accounts with refresh: true. Where chooseAccount is true, several accounts are saved: list_accounts names them, and settings["source-account"] or ["destination-account"] picks one. See docs/help/keys.md.' };
     },
 
-    async list_models({ platform, settings, offset = 0, limit = 100 }) {
-      const source = await connectSource(platform, argsFor({ from: platform, settings }), env);
-      const models = await source.listModels();
-      const page = models.slice(offset, offset + limit).map((m) => ({ id: m.sourceId, name: m.name, sizeBytes: m.sizeBytes ?? null, url: m.url ?? null, tags: m.tags ?? [], license: m.license ?? null }));
-      return { platform: source.name, scope: source.scope ?? null, total: models.length, offset, models: page, nextOffset: offset + page.length < models.length ? offset + page.length : null };
-    },
-
-    async plan_copy({ from, to, models, settings }) {
-      const pair = pickPair({ from, to });
-      const args = { ...argsFor({ from, to, settings }), 'dry-run': true };
-      const prepared = await prepareTransfer(pair, args, { env, log });
-      const chosen = pickModels(prepared.models, models);
-      const report = await prepared.transfer.dryRun(chosen, prepared.options);
-      const rows = report.models.slice(0, 200).map((m) => ({ id: m.sourceId, name: m.name, sizeBytes: m.sizeBytes ?? null, action: { transfer: 'copy', skip: 'skip', fail: 'refuse' }[m.action], reason: m.reason, warnings: (m.warnings ?? []).map((w) => w.text) }));
+    async list_accounts({ platform, refresh = false } = {}) {
+      const wanted = (id) => !platform || id === platform;
+      const accounts = [];
+      let keychainInfo;
+      let refreshed = false;
+      if (!keychain) keychainInfo = { on: false, note: 'Saved keys are turned off for this server (--no-keychain or MODELMOVER_NO_KEYCHAIN).' };
+      else {
+        // The list is kept once read: macOS asks at most once for it, and again only when asked to.
+        if (index === null || refresh) refreshed = await readIndex();
+        const waitSeconds = Math.ceil((lastRead + REREAD_MS - now()) / 1000);
+        keychainInfo = {
+          on: true,
+          where: keychain.where ?? null,
+          available: index !== null,
+          readAt: Number.isFinite(lastRead) ? new Date(lastRead).toISOString() : null,
+          ...(refresh && !refreshed && !indexError && waitSeconds > 0 ? { note: `The list was read less than 10 seconds ago; ask again in ${waitSeconds} s to read it anew.` } : {}),
+          ...(indexError || keys.error ? { error: indexError ?? keys.error } : {}),
+        };
+        for (const a of index ?? []) {
+          if (!wanted(a.provider)) continue;
+          const choices = keys.choices[a.provider] ?? [];
+          const loaded = choices.some((c) => c.id === a.id);
+          const several = (index ?? []).filter((b) => b.provider === a.provider).length > 1;
+          const status = keys.errors[a.id] ? 'unreadable' : envSets(a.provider) ? 'environment wins' : loaded ? 'ready' : 'ready: its keys are read when a tool first uses it';
+          accounts.push({
+            id: a.id,
+            name: a.label ?? null,
+            platform: a.provider,
+            platformName: PROVIDERS[a.provider]?.name ?? a.provider,
+            who: a.who ?? null,
+            origin: 'keychain',
+            status,
+            savedAt: a.savedAt ?? null,
+            ...(status.startsWith('ready') ? { usedWithoutNaming: !several } : {}),
+            ...(keys.errors[a.id] ? { problem: keys.errors[a.id] } : {}),
+          });
+        }
+      }
+      for (const id of platformIds) {
+        if (!envSets(id) || !wanted(id)) continue;
+        const variables = Object.values(ENV_KEY_NAMES[id] ?? {}).flat().filter((name) => baseEnv[name]?.trim());
+        accounts.push({ id: null, name: null, platform: id, platformName: PROVIDERS[id].name, who: null, origin: 'env', status: 'ready', variables, usedWithoutNaming: true });
+      }
       return {
-        from: report.source,
-        to: { ...report.destination, ...(prepared.library ? { library: prepared.library.name } : {}) },
-        totals: report.totals,
-        fields: report.fields,
-        staysBehind: report.dropped,
-        models: rows,
-        ...(report.models.length > rows.length ? { more: report.models.length - rows.length } : {}),
-        note: 'Nothing was downloaded or uploaded.',
+        accounts,
+        keychain: keychainInfo,
+        refreshed,
+        note: 'Never a key. The environment wins over saved accounts. A saved account with usedWithoutNaming false is one of several for its platform: name it (its name or id) in settings["source-account"] or settings["destination-account"]. This list is kept after it is first read; refresh: true reads it again (at most every 10 s), and an account saved in the app since is found when a tool names it.',
       };
     },
 
-    async start_copy({ from, to, models, settings }) {
+    async list_models({ platform, settings, offset = 0, limit = 100 }, ctx) {
+      await ensureAccounts([[platform, settings?.['source-account']]]);
+      const keyed = savedFor({ from: platform, to: null }, argsFor({ from: platform, settings }));
+      const stop = heartbeat(ctx, `Listing the models on ${PROVIDERS[platform].name}`);
+      try {
+        const source = await connectSource(platform, keyed.args, keyed.env);
+        checkCancelled(ctx);
+        const models = await source.listModels();
+        const page = models.slice(offset, offset + limit).map((m) => ({ id: String(m.sourceId), name: String(m.name ?? ''), sizeBytes: Number.isFinite(m.sizeBytes) ? m.sizeBytes : null, url: m.url ?? null, tags: (m.tags ?? []).map(String), license: m.license ?? null }));
+        return { platform: source.name, scope: source.scope ?? null, total: models.length, offset, models: page, nextOffset: offset + page.length < models.length ? offset + page.length : null };
+      } finally {
+        stop();
+      }
+    },
+
+    async get_sketchfab_scene({ uid, settings = {} }, ctx) {
+      if (!SKETCHFAB_UID.test(uid)) throw new UsageError('uid is a Sketchfab model id: 32 letters and digits, as in the model\'s address. list_models with platform sketchfab lists them.');
+      await ensureAccounts([['sketchfab', settings['source-account']]]);
+      const keyed = savedFor({ from: 'sketchfab', to: null }, { ...settings });
+      const token = keyed.env.SKETCHFAB_API_TOKEN || keyed.env.SKETCHFAB_TOKEN;
+      if (!token) throw new UsageError('Set SKETCHFAB_API_TOKEN (or put it in a .env file).');
+      const id = uid.toLowerCase();
+      let options;
+      try {
+        options = await sketchfab(token).viewerOptions(id, { signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)]) });
+      } catch (error) {
+        if (error?.status === 404) return { uid: id, format: SCENE_FORMAT, scene: null, reason: 'Sketchfab has no 3D settings for this model, or the key can\'t see it.' };
+        throw error;
+      }
+      if (!options) return { uid: id, format: SCENE_FORMAT, scene: null, reason: 'Sketchfab sent no 3D settings for this model.' };
+      return { uid: id, format: SCENE_FORMAT, scene: fromSketchfabOptions(options) };
+    },
+
+    async plan_copy({ from, to, models, settings }, ctx) {
+      const pair = pickPair({ from, to });
+      await ensureAccounts(sidesOf(pair, settings));
+      const keyed = savedFor(pair, { ...argsFor({ from, to, settings }), 'dry-run': true });
+      const stop = heartbeat(ctx, `Planning ${PROVIDERS[from].name} → ${PROVIDERS[to].name}`);
+      try {
+        const prepared = await prepare(pair, keyed.args, { env: keyed.env, log });
+        checkCancelled(ctx);
+        const chosen = pickModels(prepared.models, models);
+        const report = await prepared.transfer.dryRun(chosen, prepared.options);
+        const rows = report.models.slice(0, 200).map((m) => ({ id: String(m.sourceId), name: String(m.name ?? ''), sizeBytes: Number.isFinite(m.sizeBytes) ? m.sizeBytes : null, action: { transfer: 'copy', skip: 'skip', fail: 'refuse' }[m.action], reason: m.reason ?? null, warnings: (m.warnings ?? []).map((w) => String(w.text)) }));
+        return {
+          from: report.source,
+          to: { ...report.destination, ...(prepared.library ? { library: prepared.library.name } : {}) },
+          totals: report.totals,
+          fields: report.fields,
+          staysBehind: report.dropped,
+          models: rows,
+          ...(report.models.length > rows.length ? { more: report.models.length - rows.length } : {}),
+          note: 'Nothing was downloaded or uploaded.',
+        };
+      } finally {
+        stop();
+      }
+    },
+
+    async start_copy({ from, to, models, settings, wait_seconds = 0 }, ctx) {
       const running = [...jobs.values()].find((j) => j.transfer?.busy);
       if (running) throw new UsageError(`A copy is already running (${running.id}). Wait for it with copy_status, or stop it with stop_copy.`);
       const pair = pickPair({ from, to });
-      const prepared = await prepareTransfer(pair, argsFor({ from, to, settings }), { env, log });
+      await ensureAccounts(sidesOf(pair, settings));
+      const keyed = savedFor(pair, argsFor({ from, to, settings }));
+      const prepared = await prepare(pair, keyed.args, { env: keyed.env, log });
       const chosen = pickModels(prepared.models, models);
+      // Cancelled while connecting: nothing starts.
+      checkCancelled(ctx);
       // A copy stopped at a limit would carry on by itself later, and its models processing are still
       // followed: stop it, so two copies never write the same records (this one carries on its work).
       for (const j of jobs.values()) if (j.transfer.status === 'blocked') j.transfer.stop();
@@ -303,16 +824,23 @@ export function createMcpServer({ env = process.env, outDir = env.MODELMOVER_OUT
       prepared.transfer.on('error', (error) => (job.error = error.message));
       await prepared.transfer.start(chosen, prepared.options);
       log(`Copy ${id}: ${chosen.length} models from ${job.from} to ${job.to}.`);
-      return { job_id: id, ...status(job), next: 'Call copy_status with this job_id (wait_seconds up to 60) until status is done or blocked.' };
+      if ((await waitForCopy(job, wait_seconds, ctx)) === 'cancelled') {
+        // The request was cancelled: the same as stop_copy. The models on their way finish or are
+        // abandoned before anything is written for them; what arrived stays, nothing is deleted.
+        job.transfer.stop();
+        job.stoppedBy = 'cancelled';
+        log(`Copy ${id}: stopped, its request was cancelled.`);
+        throw new Cancelled();
+      }
+      return { job_id: id, ...status(job), next: status(job).finished ? 'The copy is over: see counts and failed.' : 'Call copy_status with this job_id (wait_seconds up to 60) until finished is true.' };
     },
 
-    async copy_status({ job_id, wait_seconds = 0 }) {
+    async copy_status({ job_id, wait_seconds = 0 }, ctx) {
       if (!job_id) return { copies: [...jobs.values()].map((j) => ({ job_id: j.id, from: j.from, to: j.to, startedAt: j.startedAt, status: j.transfer.summary().status })) };
       const job = jobs.get(job_id);
       if (!job) throw new UsageError(`No copy has the id ${job_id}. copy_status without a job_id lists them.`);
-      if (wait_seconds > 0 && job.transfer.status === 'running') {
-        await Promise.race([job.transfer.settled(), new Promise((r) => setTimeout(r, wait_seconds * 1000).unref?.())]);
-      }
+      // Cancelling a wait only stops waiting: the copy carries on (stop_copy stops it).
+      if ((await waitForCopy(job, wait_seconds, ctx)) === 'cancelled') throw new Cancelled();
       return { job_id, ...status(job) };
     },
 
@@ -327,8 +855,9 @@ export function createMcpServer({ env = process.env, outDir = env.MODELMOVER_OUT
   function status(job) {
     const s = job.transfer.summary();
     const items = [...job.transfer.items.values()];
-    const failed = items.filter((i) => i.stage === 'failed').slice(0, 50).map((i) => ({ name: i.name, error: i.error?.explained ? `${i.error.explained.title}. ${i.error.explained.action}` : `${i.error?.code ?? 'ERROR'}: ${i.error?.message ?? 'failed'}` }));
-    const done = s.status === 'done' || (!job.transfer.busy && s.counts.queued === 0 && !s.blocked);
+    const failed = items.filter((i) => i.stage === 'failed').slice(0, 50).map((i) => ({ name: String(i.name ?? ''), error: i.error?.explained ? `${i.error.explained.title}. ${i.error.explained.action}` : `${i.error?.code ?? 'ERROR'}: ${i.error?.message ?? 'failed'}` }));
+    // Over: done, or stopped (stop_copy, a cancel), but not waiting out a limit to carry on by itself.
+    const done = s.status === 'done' || (!job.transfer.busy && !s.blocked);
     return {
       from: job.from,
       to: job.to,
@@ -342,6 +871,7 @@ export function createMcpServer({ env = process.env, outDir = env.MODELMOVER_OUT
       ...(s.blocked ? { blocked: s.blocked.explained ? `${s.blocked.explained.title}. ${s.blocked.explained.action}` : `${s.blocked.code}: ${s.blocked.message}` } : {}),
       ...(failed.length ? { failed } : {}),
       ...(job.error ? { error: job.error } : {}),
+      ...(job.stoppedBy ? { stoppedBy: job.stoppedBy } : {}),
       records: join(resolve(outDir), 'transfers.json'),
     };
   }
@@ -353,17 +883,45 @@ export function createMcpServer({ env = process.env, outDir = env.MODELMOVER_OUT
     try {
       input = checkInput(tool.inputSchema, params.arguments);
     } catch (error) {
-      if (error instanceof InvalidParams) return reply(id, result({ error: error.message }, true));
+      if (error instanceof InvalidParams) return reply(id, failure({ error: error.message }));
       throw error;
     }
+    const controller = new AbortController();
+    const ctx = { signal: controller.signal, progress: progressFor(params?._meta?.progressToken), cancelled: false };
+    const entry = { ctx, controller };
+    inflight.set(id, entry);
+    // A cancelled request stops waiting at once; what it started stops by its own path (see start_copy).
+    const cancelled = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(new Cancelled()), { once: true }));
+    cancelled.catch(() => {});
     try {
-      reply(id, result(await tools[tool.name](input)));
+      const work = keysReady().then(() => tools[tool.name](input, ctx));
+      work.catch(() => {}); // after a cancel, its end is nobody's business
+      const data = await Promise.race([work, cancelled]);
+      if (ctx.cancelled) return;
+      await ctx.progress?.close();
+      if (ctx.cancelled) return;
+      reply(id, result(data));
     } catch (error) {
+      // A cancelled request gets no response at all (MCP: cancellation).
+      if (ctx.cancelled || error instanceof Cancelled) return;
+      await ctx.progress?.close();
       // Errors the model can act on (a missing key, a wrong folder, a refused token) come back as tool
       // results, so it can tell the user or try again; they are not protocol errors.
       log(redact(`${tool.name}: ${error.code ?? error.name}: ${error.message}`));
-      reply(id, result({ error: error.message, ...(error.code ? { code: error.code } : {}) }, true));
+      reply(id, failure({ error: inMcpWords(String(error.message)), ...(error.code ? { code: error.code } : {}) }));
+    } finally {
+      inflight.delete(id);
     }
+  }
+
+  /** notifications/cancelled: stops that request, if it is still running. Unknown or finished ids are ignored. */
+  function cancel(params) {
+    const entry = inflight.get(params?.requestId);
+    if (!entry || entry.ctx.cancelled) return;
+    entry.ctx.cancelled = true;
+    entry.ctx.progress?.cancel();
+    log(`Request ${params.requestId} cancelled${params.reason ? `: ${redact(String(params.reason))}` : ''}.`);
+    entry.controller.abort();
   }
 
   /** Handles one incoming message (already parsed). */
@@ -376,7 +934,8 @@ export function createMcpServer({ env = process.env, outDir = env.MODELMOVER_OUT
     if (!method) return; // a response to something we never send
     if (!isRequest) {
       if (method === 'notifications/initialized') initialized = true;
-      return; // notifications/cancelled and others: nothing to answer
+      if (method === 'notifications/cancelled') cancel(params);
+      return; // others: nothing to answer
     }
     switch (method) {
       case 'initialize': {
@@ -387,7 +946,7 @@ export function createMcpServer({ env = process.env, outDir = env.MODELMOVER_OUT
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'modelmover', title: 'Model Mover', version: VERSION },
           instructions:
-            'Model Mover copies a user\'s own 3D models between platforms (Sketchfab, Lepoly, Thingiverse, Google Drive, S3 and more). Start with list_platforms to see which have keys set. Before copying, run plan_copy and show the user what would happen; call start_copy only once they agree, then follow it with copy_status. Copies never delete or change anything on the source.',
+            'Model Mover copies a user\'s own 3D models between platforms (Sketchfab, Lepoly, Thingiverse, Google Drive, S3 and more). Start with list_platforms to see which have keys set (list_accounts names the saved accounts, when a platform has several). Before copying, run plan_copy and show the user what would happen; call start_copy only once they agree, then follow it with copy_status (or give start_copy wait_seconds and a progressToken to follow it in one call). Copies never delete or change anything on the source.',
         });
       }
       case 'ping':
@@ -406,13 +965,21 @@ export function createMcpServer({ env = process.env, outDir = env.MODELMOVER_OUT
 }
 
 /** Runs the server on stdin/stdout until stdin closes. */
-export async function runMcpServer({ env = process.env } = {}) {
+export async function runMcpServer({ env = process.env, keychain = null } = {}) {
   // stdout is the protocol channel: anything printed by mistake would corrupt it.
   const toStderr = (...parts) => process.stderr.write(`${parts.map(String).join(' ')}\n`);
   console.log = toStderr;
   console.info = toStderr;
   const write = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
-  const server = createMcpServer({ env, send: write });
+  // Keys saved in the keychain join the environment where it has none; the redactor then hides them
+  // too. Read on the first tool call, so the handshake never waits for (or prompts from) the keychain.
+  const loadKeys = async () => {
+    const saved = await withSavedKeys(env, keychain, ENV_KEY_NAMES);
+    if (saved.error) toStderr(`Saved keys weren't read: ${saved.error}`);
+    for (const [id, error] of Object.entries(saved.errors)) toStderr(`Saved keys for ${id} weren't read: ${error}`);
+    return saved;
+  };
+  const server = createMcpServer({ env, loadKeys, keychain, send: write });
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const pending = new Set();
   for await (const line of lines) {

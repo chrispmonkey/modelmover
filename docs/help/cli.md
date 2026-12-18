@@ -16,12 +16,16 @@ npx github:chrispmonkey/modelmover <command> [options]
 | `upgrade` | Sketchfab → Lepoly only: sends the held-back full-quality files |
 | `remove --models <ids> --yes` | Sketchfab → Lepoly only: deletes moved models from Lepoly |
 | `mcp` | Runs as an MCP server on stdin/stdout, for AI assistants ([guide](/help/mcp)) |
+| `keys list` | The accounts saved in this computer's keychain: id, platform, name, who and when. Never a key. |
+| `keys rename <account> <name>` | Gives a saved account (its id, or its current name) another name |
+| `keys forget <account\|platform>` | Removes a saved account, or every saved account of a platform |
+| `keys forget-all` | Removes every key Model Mover saved |
 
 ## Choosing the pair
 
-The default is Sketchfab → Lepoly. Name another with `--from` and `--to`: `sketchfab`, `lepoly`, `scenario`, `polycam` (from only), `echo3d`, `fab` (from only), `cgtrader` (to only), `aps`, `huggingface`, `cesium`, `meshy`, `tripo`, `rodin` (from only), `gdrive`, `dropbox`, `unity`, `thingiverse`, `myminifactory`, `local` or `s3`.
+Name the pair with `--from` and `--to` (both: one alone is refused). With neither, the original pair, Sketchfab → Lepoly, is used, so 1.0 scripts keep working. The platforms: `sketchfab`, `lepoly`, `scenario`, `polycam` (from only), `echo3d`, `fab` (from only), `cgtrader` (to only), `aps`, `huggingface`, `cesium`, `meshy`, `tripo`, `rodin` (from only), `gdrive`, `dropbox`, `unity`, `thingiverse`, `myminifactory`, `local` or `s3`.
 
-The command line takes one project, collection, bucket, repo or folder per platform, so it refuses Sketchfab → Sketchfab and the same platform on both sides for Scenario, echo3D, Cesium ion, Autodesk Platform Services, Hugging Face, Google Drive, Dropbox and S3. Copy through a local folder instead (or, for S3, use the app).
+The command line takes one project, collection, bucket, repo or folder per platform, so it refuses Sketchfab → Sketchfab and the same platform on both sides for Scenario, echo3D, Cesium ion, Unity, Thingiverse, MyMiniFactory, Autodesk Platform Services, Hugging Face, Google Drive, Dropbox and S3. Copy through a local folder instead (or, for S3, use the app).
 
 The adapters for CGTrader, Autodesk Platform Services, Hugging Face, Cesium ion, Meshy, Tripo, Rodin, Google Drive, Dropbox, Unity, Thingiverse and MyMiniFactory haven't been tried against live accounts yet. Start with `--dry-run`, then `--models` with one model.
 
@@ -77,6 +81,15 @@ Credentials come from the environment, never from options, so they don't end up 
 
 A `.env` file in the current folder is read too; `.env.example` lists every variable. To pass keys from a password manager (1Password, Bitwarden, Doppler, macOS Keychain, pass…) or without one, see [Keeping your keys](/help/keys).
 
+Keys saved with the app's **Remember on this computer** are used too, from the OS keychain. The environment wins: a platform with any of its variables set takes nothing saved.
+
+| Option | |
+| --- | --- |
+| `--source-account <name or id>`, `--destination-account <name or id>` | The saved account to copy from, and the one to copy to (names and ids: `modelmover keys list`). Needed only when several accounts of that platform are saved; with one, it is used. Its settings (an S3 bucket, endpoint, region and prefix, a Drive or Dropbox folder, a Hugging Face repo…) are used where you don't give the option. Refused for a folder (no keys), for a platform none is saved for, and when the environment sets that platform's keys. |
+| `--no-keychain` | Don't read or save keys in the keychain for this run. `MODELMOVER_NO_KEYCHAIN=1` does the same. |
+
+Other variables: `MODELMOVER_TOKEN` fixes the app's session secret for automation (the command line and the MCP server don't use it), and `MODELMOVER_OUT` is where the MCP server keeps its records.
+
 ## Moving
 
 | Option | |
@@ -96,7 +109,7 @@ A `.env` file in the current folder is read too; `.env.example` lists every vari
 
 ```sh
 # Sketchfab → Lepoly, as before
-modelmover migrate --library my-assets
+modelmover migrate --from sketchfab --to lepoly --library my-assets
 
 # Back up everything in Lepoly to a folder
 modelmover migrate --from lepoly --to local --to-dir ~/lepoly-backup --yes
@@ -108,7 +121,7 @@ S3_ACCESS_KEY_ID=… S3_SECRET_ACCESS_KEY=… modelmover migrate \
   --s3-bucket models --s3-prefix sketchfab/ --dry-run
 
 # Sketchfab → S3, only two models
-modelmover migrate --to s3 --s3-bucket my-bucket --s3-region eu-west-1 --models abc123,def456 --yes
+modelmover migrate --from sketchfab --to s3 --s3-bucket my-bucket --s3-region eu-west-1 --models abc123,def456 --yes
 
 # A Scenario project's 3D assets → Lepoly
 SCENARIO_API_KEY=… SCENARIO_API_SECRET=… modelmover migrate \
@@ -122,7 +135,7 @@ ECHO3D_API_KEY=… ECHO3D_CLIENT_ID=… ECHO3D_CLIENT_SECRET=… modelmover migr
   --from local --from-dir ~/models --to echo3d --dry-run
 
 # Sketchfab → CGTrader drafts: practice run, then one model
-CGTRADER_ACCESS_TOKEN=… modelmover migrate --to cgtrader \
+CGTRADER_ACCESS_TOKEN=… modelmover migrate --from sketchfab --to cgtrader \
   --cgtrader-category furniture --cgtrader-subcategory chair --dry-run
 
 # Recent Tripo generations → Lepoly, looking back two weeks
@@ -134,6 +147,10 @@ modelmover migrate --from dropbox --dropbox-path /3D/Models \
 
 # A Unity project → Cesium ion, kept as glTF
 modelmover migrate --from unity --unity-project … --to cesium --cesium-gltf --dry-run
+
+# Two Sketchfab accounts saved: back up the one named Studio
+modelmover keys list
+modelmover migrate --from sketchfab --source-account Studio --to local --to-dir ~/studio-backup --yes
 ```
 
-Exit code is 0 when every model arrived, 1 when some failed or the move stopped, 2 for a mistake in the command.
+Exit code is 0 when every model arrived, 1 when some failed or the move stopped (or the keychain couldn't be used), 2 for a mistake in the command.

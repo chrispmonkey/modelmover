@@ -4,7 +4,7 @@
 // check before anything moves (limits, what travels, a practice run that uploads nothing). Picking,
 // copying and verifying happen in the catalog (web/app.js), which carries on the same steps.
 
-import { h, api, withPending, bytes, plural, svg, ICON_CHECK } from '/ui.js';
+import { h, api, withPending, bytes, plural, svg, confirmDialog, ICON_CHECK } from '/ui.js';
 import { dropdown } from '/menu.js';
 import { helpButton, helpLink } from '/help.js';
 import { slugify } from '/markdown.js';
@@ -21,7 +21,10 @@ export const STEPS = [
 const DOC_NAMES = { sketchfab: 'Sketchfab', lepoly: 'Lepoly', local: 'Local folder', s3: 'S3 / R2 / B2' };
 export const pairAnchor = (from, to) => (from === to ? null : slugify(`${DOC_NAMES[from]} → ${DOC_NAMES[to]}`));
 
-/** The five steps, with the current one marked; done steps can be revisited when `go` is given. */
+/**
+ * The five steps, with the current one marked (aria-current). A done step is a button back to it when
+ * `go` has a function for it; steps still ahead are plain text, never links.
+ */
 export function stepper(current, go) {
   const at = STEPS.findIndex(([id]) => id === current);
   return h(
@@ -30,17 +33,45 @@ export function stepper(current, go) {
     STEPS.map(([id, label], i) => {
       const state = i < at ? 'done' : i === at ? 'current' : 'next';
       const inner = [h('span', { class: 'step-n', 'aria-hidden': 'true' }, state === 'done' ? svg(ICON_CHECK) : String(i + 1)), h('span', { class: 'step-label', text: label })];
+      const said = { done: 'done', current: 'current step', next: 'not yet' }[state];
       return h(
         'li',
         { class: `step is-${state}`, 'aria-current': state === 'current' ? 'step' : null },
-        state === 'done' && go?.[id] ? h('button', { type: 'button', class: 'step-btn', onclick: go[id], 'aria-label': `${label} (done): change` }, inner) : inner,
+        state === 'done' && go?.[id]
+          ? h('button', { type: 'button', class: 'step-btn', onclick: go[id], 'aria-label': `Step ${i + 1}, ${label}, done. Go back to it`, title: `Back to ${label}` }, inner)
+          : [...inner, h('span', { class: 'visually-hidden', text: `, ${said}` })],
       );
     }),
   );
 }
 
+/** Where saved keys live and which accounts are saved, from the session (names only, never values). */
+const keychainOf = (session) => session?.keychain ?? { available: false, saved: [] };
+/** The account a platform uses now (connected, or its default), from the session's list. */
+const activeAccount = (session, provider) => session?.accounts?.find((a) => a.provider === provider && a.active) ?? null;
+const accountName = (a) => (a.label && a.label !== a.name ? `${a.name} (${a.label})` : a.name);
+const listNames = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+
+/** Asks, then forgets every saved key. Resolves with the new session, or null when the user said no. */
+export async function forgetAllSaved(session) {
+  const kc = keychainOf(session);
+  let next = null;
+  const ok = await confirmDialog({
+    title: 'Forget every saved key?',
+    body: h('p', { text: `This removes the keys for ${listNames(kc.saved.map(accountName))} from ${kc.where ? kc.where.replace(/^in /, '') : 'the keychain'}. Platforms connected now keep working until you stop the program; next time you paste their keys again, or tick Remember.` }),
+    action: 'Forget all',
+    pending: 'Forgetting…',
+    work: async () => {
+      const result = await api('/api/accounts/forget-all', {});
+      if (!result.ok) throw new Error(result.error);
+      next = result.session;
+    },
+  });
+  return ok ? next : null;
+}
+
 // How the Route step groups platforms, and the short line each tile shows (the full text is in the summary).
-const GROUPS = [
+export const GROUPS = [
   ['Marketplaces', ['sketchfab', 'thingiverse', 'myminifactory', 'cgtrader', 'fab']],
   ['3D platforms', ['lepoly', 'unity', 'cesium', 'aps', 'echo3d', 'scenario', 'polycam']],
   ['Storage', ['local', 's3', 'gdrive', 'dropbox', 'huggingface']],
@@ -79,14 +110,14 @@ const POPULAR = [
 const MONO = { sketchfab: 'SF', thingiverse: 'TV', myminifactory: 'MM', cgtrader: 'CG', fab: 'FB', lepoly: 'LP', unity: 'UN', cesium: 'CI', aps: 'AD', echo3d: 'E3', scenario: 'SC', polycam: 'PC', local: 'LF', s3: 'S3', gdrive: 'GD', dropbox: 'DB', huggingface: 'HF', meshy: 'ME', tripo: 'TR', rodin: 'HR' };
 // Platforms with a logo file in web/logos/ (see its README for sources); the rest show initials.
 const LOGOS = new Set(['aps', 'cesium', 'dropbox', 'fab', 'gdrive', 'huggingface', 'lepoly', 'meshy', 'myminifactory', 'polycam', 'rodin', 'scenario', 'sketchfab', 'thingiverse', 'tripo', 'unity']);
-const mark = (p) =>
+export const mark = (p) =>
   LOGOS.has(p.id)
     ? h('span', { class: 'route-mono has-logo', 'aria-hidden': 'true' }, h('img', { src: `/logos/${p.id}.svg`, alt: '', width: 20, height: 20, loading: 'lazy', decoding: 'async' }))
     : h('span', { class: 'route-mono', 'aria-hidden': 'true', text: initials(p) });
 const initials = (p) => MONO[p.id] ?? p.name.slice(0, 2).toUpperCase();
 
 let catalog = null; // { providers, pairs }
-async function providers() {
+export async function providers() {
   catalog ??= await api('/api/providers');
   return catalog;
 }
@@ -111,13 +142,19 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
     flow.session = next;
     onSession?.(next);
   };
+  // The done steps in the step bar lead back. Connect opens the source when both sides are connected
+  // (its page offers the destination too), else the side still to connect.
   const go = {
     route: () => show('route'),
-    connect: () => show(nextConnect() === 'check' ? 'destination' : nextConnect()),
+    connect: () => show('connect'),
   };
+  // A line for the next screen ("Saved in your Mac's Keychain"), shown once under the step bar.
+  let flash = null;
 
   function frame(stepId, ...content) {
-    root.replaceChildren(h('div', { class: 'onboard' }, stepper(stepId, go), ...content));
+    const note = flash ? h('p', { class: `flash${flash.bad ? ' is-bad' : ''}`, role: 'status', text: flash.text }) : null;
+    flash = null;
+    root.replaceChildren(h('div', { class: 'onboard' }, stepper(stepId, go), note, ...content));
     root.querySelector('h1')?.focus({ preventScroll: true });
     window.scrollTo({ top: 0 });
   }
@@ -132,6 +169,7 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
   }
 
   function show(step) {
+    if (step === 'connect') step = nextConnect() === 'check' ? 'source' : nextConnect();
     if (step === 'route' || step === 'from' || step === 'to') return pickRoute(step === 'to' ? 'to' : 'from');
     if (step === 'source') return connect('source');
     if (step === 'destination') return connect('destination');
@@ -227,10 +265,19 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
         return;
       }
       const toPaste = [f, t].filter((p) => p.credentials?.some((c) => c.secret) && !isReady(p.id)).map((p) => p.name);
+      // Going back and picking another platform drops what depended on the old one: say so first.
+      const was = { from: flow.session.source?.provider, to: flow.session.destination?.provider };
+      const changes = [
+        was.from && was.from !== f.id ? `The source changes from ${byId[was.from]?.name ?? was.from} to ${f.name}: the models you picked are cleared, and you’ll connect ${f.name} next.` : null,
+        was.to && was.to !== t.id ? `Copies will go to ${t.name} instead of ${byId[was.to]?.name ?? was.to}: the copy settings for ${byId[was.to]?.name ?? was.to} are cleared.` : null,
+      ].filter(Boolean);
+      next.textContent = changes.length ? 'Change the route' : 'Continue';
       summary.replaceChildren(
         h('div', { class: 'route-summary-pair' }, h('b', { text: `${f.name} → ${t.name}` }), h('span', { class: 'hint', text: toPaste.length ? `You’ll add the ${toPaste.join(' and ')} key${toPaste.length > 1 ? 's' : ''} next.` : 'Keys are set for both: nothing to paste.' })),
         h('div', {}, h('span', { class: 'route-k', text: 'What’s copied' }), h('span', { text: f.asSource })),
         h('div', {}, h('span', { class: 'route-k', text: 'What arrives' }), h('span', { text: t.asDestination })),
+        // replaceChildren() writes a null as the text "null": leave it out instead.
+        ...(changes.length ? [h('div', { class: 'route-change', role: 'note' }, changes.map((text) => h('p', { text })))] : []),
         next,
       );
     }
@@ -263,9 +310,36 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
       h('div', { class: 'route-cols' }, column('from'), h('span', { class: 'route-arrow', 'aria-hidden': 'true', text: '→' }), column('to')),
       summary,
       h('p', { class: 'hint' }, 'Not sure what travels? ', helpLink('what-moves', 'See what moves between each pair'), '. New here? ', helpLink('getting-started', 'How it works, in five steps'), '.'),
+      savedLine(),
     );
     draw();
     if (focusSide === 'to' && flow.from) cols.to.querySelector('input')?.focus({ preventScroll: true });
+  }
+
+  /** "Keys for X are saved in your Mac's Keychain · Forget all", when any are. */
+  function savedLine() {
+    const kc = keychainOf(flow.session);
+    if (!kc.available || !kc.saved.length) return null;
+    const line = h(
+      'p',
+      { class: 'hint saved-line' },
+      `Keys saved on this computer (${kc.where}): ${listNames(kc.saved.map(accountName))}. `,
+      h('button', {
+        class: 'btn btn-text',
+        type: 'button',
+        text: 'Forget all saved keys',
+        onclick: async () => {
+          const next = await forgetAllSaved(flow.session);
+          if (!next) return;
+          setSession(next);
+          flash = { text: 'Every saved key was removed from this computer.' };
+          pickRoute('from');
+        },
+      }),
+      ' · ',
+      helpLink('keys', 'How saving works', 'remember-on-this-computer'),
+    );
+    return line;
   }
 
   // ---- 3: connect a side ----
@@ -274,7 +348,9 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
     const id = side === 'source' ? flow.from : flow.to;
     const p = byId[id];
     if (!p) return show(side === 'source' ? 'from' : 'to');
-    const saved = flow.session.saved?.includes(id);
+    const held = new Set(flow.session.held?.[id] ?? []);
+    const here = flow.session[side]?.provider === id ? flow.session[side] : null; // this side, connected to it now
+    const other = side === 'source' ? 'destination' : 'source';
     const fields = {};
     const errors = {};
     const general = h('p', { class: 'error-text', role: 'alert' });
@@ -304,7 +380,10 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
 
     const fieldEls = p.credentials.map((c) => {
       const inputId = `cred-${c.name}`;
-      const savedHere = saved && c.secret;
+      // A held value (pasted earlier, from the environment or saved) can be left empty. A folder is shown
+      // as it is, since the page already knows it.
+      const folder = here && c.name === 'path' && (id === 'local' || id === 'fab') ? here.scope : null;
+      const savedHere = held.has(c.name) && !folder;
       const input = h('input', {
         class: 'input',
         id: inputId,
@@ -314,6 +393,7 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
         spellcheck: 'false',
         autocapitalize: 'off',
         placeholder: savedHere ? 'Saved: leave empty to use it' : c.placeholder ?? '',
+        value: folder ?? '',
         'aria-describedby': `${inputId}-error`,
         onblur: () => validate(c, false),
         oninput: () => {
@@ -343,13 +423,55 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
     function validate(c, required) {
       const value = fields[c.name].value.trim();
       let problem = '';
-      if (!value && c.required && required && !(saved && c.secret)) problem = `Fill in the ${c.label.toLowerCase().replace(/ \(.*\)$/, '')}.`;
+      if (!value && c.required && required && !held.has(c.name)) problem = `Fill in the ${c.label.toLowerCase().replace(/ \(.*\)$/, '')}.`;
       else if (value && c.pattern && !new RegExp(c.pattern).test(value)) problem = c.problem ?? 'This doesn’t look right.';
       errors[c.name].textContent = problem;
       if (problem) fields[c.name].setAttribute('aria-invalid', 'true');
       else fields[c.name].removeAttribute('aria-invalid');
       return !problem;
     }
+
+    // Remember on this computer: offered when the OS keychain can be used and there is a key to keep.
+    const kc = keychainOf(flow.session);
+    const hasSecret = p.credentials.some((c) => c.secret);
+    const rememberBox = h('input', { type: 'checkbox', name: 'remember', 'aria-describedby': 'remember-where' });
+    const rememberEl = h('div', { class: 'remember' });
+    function drawRemember() {
+      if (!kc.available || !hasSecret) return rememberEl.replaceChildren();
+      const account = activeAccount(flow.session, id);
+      if (account?.saved) {
+        const forget = h('button', {
+          class: 'btn btn-text',
+          type: 'button',
+          text: 'Forget',
+          'aria-label': `Forget the ${accountName(account)} key saved on this computer`,
+          onclick: async () => {
+            try {
+              const result = await withPending(forget, 'Forgetting…', () => api('/api/accounts/forget', { account: account.id }));
+              if (!result.ok) throw new Error(result.error);
+              setSession(result.session);
+              Object.assign(kc, keychainOf(result.session));
+              drawRemember();
+              rememberEl.querySelector('input')?.focus();
+              rememberStatus.textContent = `Forgot the ${p.name} key on this computer.`;
+            } catch (error) {
+              rememberStatus.textContent = error.message;
+            }
+          },
+        });
+        return rememberEl.replaceChildren(
+          h('p', { class: 'remember-saved' }, svg(ICON_CHECK), h('span', { text: account.label && account.label !== p.name ? `Saved on this computer as ${account.label}` : 'Saved on this computer' }), ' · ', forget),
+          h('p', { class: 'hint', text: `In ${kc.where.replace(/^in /, '')}. A new key for this account replaces it.` }),
+          // A key of another account, pasted here, is a new account: it is saved only if asked.
+          h('label', { class: 'option' }, rememberBox, h('span', { class: 't', text: 'Also remember another account’s key pasted here' }), h('span', { class: 'd', id: 'remember-where', text: `Saved ${kc.where}, never in a file, once the connection works.` })),
+        );
+      }
+      rememberEl.replaceChildren(
+        h('label', { class: 'option' }, rememberBox, h('span', { class: 't', text: 'Remember on this computer' }), h('span', { class: 'd', id: 'remember-where' }, `Saved ${kc.where}, never in a file, once the connection works. `, helpLink('keys', 'How it works', 'remember-on-this-computer'))),
+      );
+    }
+    const rememberStatus = h('p', { class: 'hint', role: 'status' });
+    drawRemember();
 
     const submit = h('button', { class: 'btn btn-primary btn-wide', type: 'submit', text: `Connect ${p.name}` });
     const form = h(
@@ -368,7 +490,8 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
           const options = {};
           for (const o of p.options ?? []) if (fields[`option:${o.name}`]) options[o.name] = fields[`option:${o.name}`].checked;
           try {
-            const result = await withPending(submit, 'Checking…', () => api('/api/connections', { side, provider: id, credentials, options }));
+            const remember = rememberBox.isConnected && rememberBox.checked;
+            const result = await withPending(submit, 'Checking…', () => api('/api/connections', { side, provider: id, credentials, options, ...(remember ? { remember: true } : {}) }));
             if (!result.ok) {
               let first = null;
               for (const [name, text] of Object.entries(result.errors ?? {})) {
@@ -384,6 +507,8 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
             }
             // Secrets don't stay in the page once the program holds them.
             for (const c of p.credentials) if (c.secret) fields[c.name].value = '';
+            if (result.remembered?.ok) flash = { text: `Connected. The ${p.name} key is saved ${kc.where}.` };
+            else if (result.remembered) flash = { text: `Connected, but the ${p.name} key wasn’t saved: ${result.remembered.error}`, bad: true };
             setSession(result.session);
             redo.delete(side);
             show(flow.to ? nextConnect() : 'to');
@@ -396,11 +521,41 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
       variantPicker,
       fieldEls,
       optionEls.length ? h('div', { class: 'options' }, optionEls) : null,
+      rememberEl,
+      rememberStatus,
       general,
       generalHelp,
       submit,
-      h('p', { class: 'privacy', text: p.credentials.some((c) => c.secret) ? 'Checked with the service, then held in the program’s memory on this computer only. Never written to disk, never sent back to this page, forgotten when you stop the program.' : 'Nothing to sign in to: the app reads and writes only inside this folder.' }),
+      h('p', {
+        class: 'privacy',
+        text: !hasSecret
+          ? 'Nothing to sign in to: the app reads and writes only inside this folder.'
+          : kc.available
+            ? 'Checked with the service, then held in the program’s memory. Never written to a file, never sent back to this page. Forgotten when you stop the program, unless you tick Remember.'
+            : 'Checked with the service, then held in the program’s memory on this computer only. Never written to a file, never sent back to this page, forgotten when you stop the program.',
+      }),
     );
+
+    // Connected to this platform already (going back to change a key, say): carry on without retyping.
+    const nowEl = here
+      ? h(
+          'div',
+          { class: 'connected-now', role: 'status' },
+          h('p', {}, svg(ICON_CHECK), h('span', {}, 'Connected now', here.account?.username || here.account?.name ? [': ', h('b', { text: here.account.username ?? here.account.name })] : '', '. Paste another key below to change it.')),
+          h('button', {
+            class: 'btn',
+            type: 'button',
+            text: 'Keep it and continue',
+            onclick: () => {
+              redo.delete(side);
+              show(flow.to ? nextConnect() : 'to');
+            },
+          }),
+        )
+      : null;
+    const otherSide = flow.session[other]
+      ? h('button', { class: 'btn btn-text', type: 'button', text: other === 'destination' ? `Change the destination (${byId[flow.session.destination.provider]?.name}) instead` : `Change the source (${byId[flow.session.source.provider]?.name}) instead`, onclick: () => show(other) })
+      : null;
 
     const steps = h(
       'ol',
@@ -421,9 +576,9 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
           h('p', { class: 'lede', text: `${p.name} is ${sideWord}. ${side === 'source' ? p.asSource : p.asDestination}.` }),
           steps,
           h('p', { class: 'scope' }, h('b', { text: 'What it needs. ' }), p.guide.scope),
-          h('p', { class: 'hint' }, helpLink(p.guide.help, `More about connecting ${p.name}`), ' · ', h('button', { class: 'btn btn-text', type: 'button', text: side === 'source' ? 'Pick another source' : 'Pick another destination', onclick: () => show(side === 'source' ? 'from' : 'to') })),
+          h('p', { class: 'hint' }, helpLink(p.guide.help, `More about connecting ${p.name}`), ' · ', h('button', { class: 'btn btn-text', type: 'button', text: side === 'source' ? 'Pick another source' : 'Pick another destination', onclick: () => show(side === 'source' ? 'from' : 'to') }), otherSide ? [' · ', otherSide] : null),
         ),
-        form,
+        h('div', { class: 'connect-side' }, nowEl, form),
       ),
     );
     (variantPicker ? form.querySelector('.dd') : fields[p.credentials[0].name])?.focus({ preventScroll: true });

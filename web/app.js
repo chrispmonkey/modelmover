@@ -5,12 +5,30 @@
 // optimize, full quality later); any other pair on /api/source and /api/transfer, in the same catalog.
 
 import { dropdown } from '/menu.js';
+import { fadingScrollbars } from '/scrollbars.js';
+
+fadingScrollbars();
 import { inLepoly, moveSources, open3d, thumbButton } from '/view3d.js';
-import { h, svg, api, withPending, bytes, plural, compact, confirmDialog, typing, ICON_CHECK, ICON_MOVE, ICON_LIBRARY, ICON_SEARCH, ICON_HELP, ICON_ROUTE } from '/ui.js';
+import { h, svg, api, withPending, bytes, plural, compact, confirmDialog, typing, ICON_CHECK, ICON_MOVE, ICON_LIBRARY, ICON_SEARCH, ICON_HELP, libraryTabLabel, showNoSession } from '/ui.js';
 import { startOnboarding, stepper } from '/onboarding.js';
+import { routeSwitchers, accountsButton, openAccountsPanel, noteRoute, lastRoute, nameOf } from '/accounts.js';
 import { helpButton, helpLink, mountHelpPage, openHelp } from '/help.js';
+import { PAGE_SIZES, validPageSize, pageCount, pageSlice, pageNumbers, rangeBetween, showingText, hiddenSelected, columnSort, nextColumnSort } from '/paging.js';
 
 const app = document.getElementById('app');
+// Per-browser conveniences (the layout, the page size): fine to lose, so storage may fail quietly.
+const readPref = (key) => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+const writePref = (key, value) => {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch {}
+};
 const accountsEl = document.getElementById('accounts');
 
 const state = {
@@ -27,6 +45,10 @@ const state = {
   sort: 'newest',
   lastPicked: null,
   shiftPick: false,
+  layout: readPref('mm.catalog.layout') === 'list' ? 'list' : 'grid', // grid · list
+  pageSize: validPageSize(readPref('mm.catalog.pageSize')),
+  page: 1,
+  pageOrder: [], // the uids on the page in view, in order: what a shift-click range runs over
   plan: null,
   preflight: [],
   view: 'move', // move · library
@@ -44,10 +66,10 @@ const state = {
 const isTransfer = () => state.session?.pair === 'transfer';
 // How each platform is named in running text ("In Lepoly", "In the folder").
 const SHORT = { sketchfab: 'Sketchfab', lepoly: 'Lepoly', local: 'the folder', s3: 'the bucket', scenario: 'Scenario', polycam: 'Polycam', echo3d: 'echo3D', fab: 'the Fab folder', cgtrader: 'CGTrader', aps: 'APS', huggingface: 'the repo', cesium: 'Cesium ion', meshy: 'Meshy', tripo: 'Tripo', rodin: 'Rodin', gdrive: 'Google Drive', dropbox: 'Dropbox', unity: 'Unity', thingiverse: 'Thingiverse', myminifactory: 'MyMiniFactory' };
-const src = () => ({ local: 'the source folder', s3: 'the source bucket', fab: 'the Fab export folder', gdrive: 'the source Drive folder', dropbox: 'the source Dropbox folder' })[state.session?.source?.provider] ?? SHORT[state.session?.source?.provider] ?? 'Sketchfab';
-const dst = () => SHORT[state.session?.destination?.provider] ?? 'Lepoly';
+const src = () => ({ local: 'the source folder', s3: 'the source bucket', fab: 'the Fab export folder', gdrive: 'the source Drive folder', dropbox: 'the source Dropbox folder' })[state.session?.source?.provider] ?? SHORT[state.session?.source?.provider] ?? state.session?.source?.name ?? 'the source';
+const dst = () => SHORT[state.session?.destination?.provider] ?? state.session?.destination?.name ?? 'the destination';
 const cap = (text) => text.charAt(0).toUpperCase() + text.slice(1);
-const destIs = (id) => (state.session?.destination?.provider ?? 'lepoly') === id;
+const destIs = (id) => state.session?.destination?.provider === id;
 const baseName = (path) => String(path ?? '').split(/[\\/]/).filter(Boolean).pop() ?? '';
 
 /** One side, briefly: whose account or which folder or bucket. */
@@ -102,9 +124,9 @@ function transferSources(model, item) {
   const sources = [];
   const landed = item && (item.stage === 'done' || item.stage === 'skipped') ? item.destId ?? item.assetId : model.migrated?.destId;
   if (s.source?.provider === 'local' && VIEWABLE.has(model.format)) sources.push({ id: 'source', label: 'Original', detail: 'In the source folder', url: `/api/transfer/view?side=source&id=${encodeURIComponent(model.uid)}` });
-  if (s.source?.provider === 'lepoly') sources.push({ id: 'source', label: 'Original, in Lepoly', detail: 'The current version', url: `/api/view/lepoly/${encodeURIComponent(model.uid)}/current` });
+  if (s.source?.provider === 'lepoly') sources.push({ id: 'source', label: 'Original, in Lepoly', detail: 'The current version', url: `/api/view/lepoly/${encodeURIComponent(model.uid)}/current?side=source` });
   if (landed && s.destination?.provider === 'local' && VIEWABLE.has(item?.format ?? model.format)) sources.push({ id: 'dest', label: 'The copy', detail: 'In the destination folder', url: `/api/transfer/view?id=${encodeURIComponent(model.uid)}` });
-  if (landed && s.destination?.provider === 'lepoly') sources.push({ id: 'dest', label: 'The copy, in Lepoly', detail: 'The current version', url: `/api/view/lepoly/${encodeURIComponent(landed)}/current` });
+  if (landed && s.destination?.provider === 'lepoly') sources.push({ id: 'dest', label: 'The copy, in Lepoly', detail: 'The current version', url: `/api/view/lepoly/${encodeURIComponent(landed)}/current?side=destination` });
   return sources;
 }
 const viewSources = (model, item) => (isTransfer() ? transferSources(model, item) : moveSources(model, item));
@@ -126,12 +148,16 @@ const SIZE_BUCKETS = {
   large: { label: 'Over 50 MB', test: (n) => n > 50 * MB },
   over: { label: 'Over the plan’s file limit', test: (n) => Boolean(state.plan?.maxUploadBytes) && n > state.plan.maxUploadBytes },
 };
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }); // "Model 2" before "Model 10"
 const SORTS = {
   newest: ['Newest first', (a, b) => String(b.createdAt).localeCompare(String(a.createdAt))],
   oldest: ['Oldest first', (a, b) => String(a.createdAt).localeCompare(String(b.createdAt))],
   largest: ['Largest first', (a, b) => formatSize(b) - formatSize(a)],
   smallest: ['Smallest first', (a, b) => formatSize(a) - formatSize(b)],
-  name: ['Name, A to Z', (a, b) => a.name.localeCompare(b.name)],
+  name: ['Name, A to Z', (a, b) => byName.compare(a.name, b.name)],
+  'name-desc': ['Name, Z to A', (a, b) => byName.compare(b.name, a.name)],
+  'most-faces': ['Most faces', (a, b) => (b.faceCount ?? 0) - (a.faceCount ?? 0)],
+  'fewest-faces': ['Fewest faces', (a, b) => (a.faceCount ?? 0) - (b.faceCount ?? 0)],
 };
 const timeOf = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
@@ -164,7 +190,8 @@ function renderAccounts() {
     return;
   }
   if (!s?.pair) {
-    accountsEl.append(help);
+    // The first run has the steps; Accounts shows once there is an account to manage.
+    accountsEl.append(...(s?.accounts?.length ? [accountsButton(() => openAccounts())] : []), help);
     return;
   }
   const tab = (view, label, icon) =>
@@ -174,37 +201,108 @@ function renderAccounts() {
       svg(icon),
       h('span', { class: 'tab-label', text: label }),
     );
-  els.tabs = h('nav', { class: 'tabs', 'aria-label': 'View' }, tab('move', isTransfer() ? 'Copy' : 'Move', ICON_MOVE), s.library ? tab('library', 'Lepoly library', ICON_LIBRARY) : null);
-  const route = isTransfer() || !s.sketchfab ? `${sideLabel('source')} → ${sideLabel('destination')}` : `${s.sketchfab.username} on Sketchfab → ${s.lepoly?.space?.name ?? 'Lepoly'}`;
-  const menu = dropdown({
-    label: `From ${route}. Change the source or destination`,
-    mode: 'menu',
-    text: route,
-    className: 'route-menu',
-    options: [
-      { value: 'source', label: 'Change where models come from…' },
-      { value: 'destination', label: 'Change where they go…' },
-      { value: 'disconnect', label: 'Disconnect both', separator: true },
-    ],
-    onChange: async (value) => {
-      if (value === 'source') return renderOnboarding('from');
-      if (value === 'destination') return renderOnboarding('to');
-      try {
-        await api('/api/disconnect', {});
-        location.href = '/';
-      } catch (error) {
-        alertInline(error.message);
-      }
+  els.tabs = h('nav', { class: 'tabs', 'aria-label': 'View' }, tab('move', isTransfer() ? 'Copy' : 'Move', ICON_MOVE), s.library ? tab('library', libraryTabLabel(s.library), ICON_LIBRARY) : null);
+  // The Library tab follows the Lepoly account: gone with it (back to Copy), or showing the new one.
+  if (state.view === 'library') {
+    if (!s.library) queueMicrotask(() => switchView('move'));
+    else if (s.library.account !== state.libraryAccount) queueMicrotask(() => switchView('library', true));
+  }
+  // The route: one switcher per side, the swap between them, then Accounts and Help.
+  const manage = accountsButton(() => openAccounts());
+  accountsEl.append(els.tabs, manage, help);
+  const drawn = (els.routeDrawn = {});
+  routeSwitchers({
+    session: s,
+    onPick: (side, id) => switchAccount(side, id),
+    onRoute: (from, to) => switchRoute(from, to),
+    onSwap: () => switchRoute(null, null, true),
+    onAdd: () => openAccounts({ add: true }),
+    onManage: () => openAccounts(),
+  })
+    .then((route) => {
+      if (els.routeDrawn !== drawn || !manage.isConnected) return;
+      manage.before(route);
+      // After a switch from the keyboard, focus goes back to the switcher it started from.
+      if (state.focusSwitcher) route.querySelectorAll('.acct-switch, .acct-swap')[{ source: 0, swap: 1, destination: 2 }[state.focusSwitcher]]?.focus();
+      state.focusSwitcher = null;
+    })
+    .catch(() => {});
+}
+
+/** The Accounts panel, over the page. Changes to the side accounts reload the catalog. */
+function openAccounts(start = {}) {
+  openAccountsPanel(
+    {
+      session: state.session,
+      onSession: (session) => {
+        const kept = keptNow();
+        state.session = session;
+        renderAccounts();
+        if (kept && state.view === 'move' && (kept.source !== sideKey('source') || kept.destination !== sideKey('destination'))) returnToCatalog(session, kept);
+      },
+      onDisconnect: async () => {
+        try {
+          await api('/api/disconnect', {});
+          location.href = '/';
+        } catch (error) {
+          alertInline(error.message);
+        }
+      },
     },
-  });
-  menu.title = route;
-  menu.prepend(svg(ICON_ROUTE));
-  accountsEl.append(els.tabs, menu, help);
+    start,
+  ).catch((error) => alertInline(error.message));
+}
+
+/** Uses another account as one side, straight away; a running copy is paused first, after asking. */
+async function switchAccount(side, id) {
+  if (!(await readyToLeave('switch'))) return;
+  state.focusSwitcher = side;
+  const kept = keptNow();
+  try {
+    const result = await api('/api/accounts/use', { account: id, side });
+    return settleSwitch(result, kept);
+  } catch (error) {
+    alertInline(error.message);
+  }
+}
+
+/** Uses two accounts at once (a recent route), or swaps the two sides. */
+async function switchRoute(from, to, swap = false) {
+  if (!(await readyToLeave('switch'))) return;
+  state.focusSwitcher = swap ? 'swap' : 'source';
+  const kept = keptNow();
+  try {
+    const result = swap ? await api('/api/accounts/swap', {}) : await api('/api/accounts/route', { source: from, destination: to });
+    return settleSwitch(result, kept);
+  } catch (error) {
+    alertInline(error.message);
+  }
+}
+
+function settleSwitch(result, kept) {
+  if (result.ok) return returnToCatalog(result.session, kept);
+  // Refused: nothing changed, but the account may now show its key isn't working.
+  if (result.session) {
+    state.session = result.session;
+    renderAccounts();
+  }
+  const bad = state.session.accounts?.find((a) => a.id === result.account);
+  const message = result.error ?? Object.values(result.errors ?? {})[0] ?? 'That account didn’t connect.';
+  const note = h(
+    'div',
+    { class: 'error-text switch-error', role: 'alert' },
+    h('span', { text: message }),
+    ' ',
+    bad && bad.origin !== 'env' ? h('button', { class: 'btn btn-text', type: 'button', text: 'Update key', onclick: () => (note.remove(), openAccounts({ edit: bad.id })) }) : null,
+    h('button', { class: 'btn btn-text', type: 'button', text: 'Dismiss', onclick: () => note.remove() }),
+  );
+  document.querySelector('.switch-error')?.remove();
+  app.prepend(note);
 }
 
 function resetCatalog() {
   events?.close();
-  Object.assign(state, { models: null, modelsError: null, libraries: null, collectionsCount: null, plan: null, preflight: [], run: null, have: 'all', filter: 'all', query: '', creatingLibrary: false });
+  Object.assign(state, { models: null, modelsError: null, libraries: null, collectionsCount: null, plan: null, preflight: [], run: null, have: 'all', filter: 'all', query: '', page: 1, creatingLibrary: false });
   state.items.clear();
   state.selected.clear();
   const formats = state.session?.source?.capabilities?.formats?.out ?? [];
@@ -212,8 +310,119 @@ function resetCatalog() {
   els.totalRelay = null;
 }
 
+// ---- going back to an earlier step ---------------------------------------------------------------
+
+/** A side as one string: the same platform, folder and account give the same key. */
+const sideKey = (side) => {
+  const s = state.session?.[side];
+  return s ? JSON.stringify([s.provider, s.scope ?? null, s.account?.id ?? s.account?.name ?? null]) : null;
+};
+
+/** Waits until the run has stopped moving (a pause lets the models in flight land first). */
+async function untilSettled(limitMs = 120000) {
+  const started = Date.now();
+  for (;;) {
+    const snapshot = await api(isTransfer() ? '/api/transfer' : '/api/migration');
+    const status = snapshot?.run?.status;
+    if (!['running', 'pausing', 'organizing'].includes(status)) return snapshot;
+    if (Date.now() - started > limitMs) throw new Error('Still waiting for the models on their way to land. Try again in a moment.');
+    await new Promise((r) => setTimeout(r, 600));
+  }
+}
+
+/**
+ * Back to the setup at `start` ('route', 'connect', 'check', or 'from' / 'to' from the header menu).
+ * Changing a platform needs the copy paused (the program refuses while it moves), so a running copy
+ * is paused first, after asking: the models on their way land, nothing is half-sent, and Resume picks
+ * up later. A paused copy stays paused; picking another platform sets it aside. What landed stays.
+ */
+async function goBack(start) {
+  if (await readyToLeave('back')) renderOnboarding(start);
+}
+
+/**
+ * Before going back, or switching an account: a running copy is paused first (after asking), and a
+ * paused one is confirmed. Resolves with whether to go on. The same rules as the server's: it refuses
+ * to change a side while models move.
+ */
+async function readyToLeave(why) {
+  const status = state.run?.status;
+  const moving = ['running', 'pausing', 'organizing'].includes(status) || (status === 'blocked' && state.run?.blocked?.autoResumeAt);
+  const word = isTransfer() ? 'copy' : 'move';
+  const going = why === 'switch' ? 'switch accounts' : 'go back';
+  if (moving) {
+    const ok = await confirmDialog({
+      title: `Pause the ${word} to ${going}?`,
+      body: h(
+        'div',
+        {},
+        h('p', { text: `The ${word} is running. ${why === 'switch' ? 'Switching' : 'Going back'} pauses it: the models on their way land first, nothing is left half-sent, and everything that arrived stays.` }),
+        h('p', { text: 'If you keep the same platforms, Resume carries on from where it stopped. If you change one, the next copy skips the models that already arrived.' }),
+      ),
+      action: why === 'switch' ? 'Pause and switch' : 'Pause and go back',
+      cancel: `Keep ${word === 'copy' ? 'copying' : 'moving'}`,
+      tone: 'primary',
+      pending: 'Pausing…',
+      work: async () => {
+        await api('/api/transfer/pause', {});
+        const snapshot = await untilSettled();
+        if (snapshot) applySnapshot(snapshot);
+      },
+    });
+    return ok;
+  }
+  if (status === 'paused' || status === 'blocked') {
+    return confirmDialog({
+      title: `Leave the paused ${word}?`,
+      body: h('p', { text: why === 'switch' ? 'Switching an account sets it aside: what already arrived stays, and the next copy skips those models.' : 'It stays paused while you look. If you change where models come from or go, it is set aside: what already arrived stays, and the next copy skips those models.' }),
+      action: why === 'switch' ? 'Switch' : 'Go back',
+      cancel: 'Stay here',
+      tone: 'primary',
+    });
+  }
+  return true;
+}
+
+/** "Choose other models": a finished or paused run makes way for a new selection. */
+async function chooseOtherModels(button) {
+  try {
+    await withPending(button, 'One moment…', () => api('/api/transfer/reset', {}));
+    state.run = null;
+    state.items.clear();
+    state.page = 1;
+    state.models = await fetchModels();
+    state.selected = new Set(state.models.filter((m) => m.available && !m.migrated).map((m) => m.uid));
+    buildCards();
+    renderAll();
+  } catch (error) {
+    alertInline(error.message);
+  }
+}
+
+/** What the catalog has, to keep whatever is still valid after a side changes. */
+const keptNow = () => (state.models ? { source: sideKey('source'), destination: sideKey('destination'), selected: new Set(state.selected), options: { ...state.options } } : null);
+
+/** Back to the catalog with a new session: the picks hold while the source is the same; the copy settings while the destination is. */
+function returnToCatalog(session, kept) {
+  state.session = session;
+  state.view = 'move';
+  resetCatalog();
+  if (kept) {
+    const sameSource = kept.source === sideKey('source');
+    const sameDestination = kept.destination === sideKey('destination');
+    if (sameSource) state.keepSelection = kept.selected;
+    if (sameDestination) Object.assign(state.options, kept.options);
+    const notes = [!sameSource ? 'The source changed, so the selection started again.' : null, !sameDestination ? 'The destination changed, so its copy settings started again.' : null].filter(Boolean);
+    state.backNote = notes.length ? notes.join(' ') : null;
+  }
+  renderAccounts();
+  enterCatalog();
+}
+
 /** The first run, or changing a side: web/onboarding.js, then back to the catalog. */
 function renderOnboarding(start) {
+  // What the catalog had, to keep whatever is still valid when it comes back.
+  const kept = keptNow();
   events?.close();
   // Not 'move': the Copy tab then leads back to the catalog instead of doing nothing.
   state.view = 'setup';
@@ -226,18 +435,15 @@ function renderOnboarding(start) {
       renderAccounts();
     },
     onDone: (session) => {
-      state.session = session;
       state.fromOnboarding = true;
-      state.view = 'move';
-      resetCatalog();
-      renderAccounts();
-      enterCatalog();
+      returnToCatalog(session, kept);
     },
   }).catch((error) => app.replaceChildren(h('p', { class: 'error-text', text: `The setup didn’t load: ${error.message}` })));
 }
 
-async function switchView(view) {
-  if (state.view === view) return;
+async function switchView(view, again = false) {
+  if (state.view === view && !again) return;
+  if (view === 'library' && !state.session?.library) view = 'move';
   state.view = view;
   for (const button of els.tabs?.children ?? []) button.setAttribute('aria-pressed', String(button.dataset.view === view));
   if (view === 'move') {
@@ -245,6 +451,7 @@ async function switchView(view) {
     return enterCatalog();
   }
   events?.close();
+  state.libraryAccount = state.session.library.account;
   app.replaceChildren(h('p', { class: 'sub', text: 'Opening your Lepoly library…' }));
   try {
     const { mountLibrary } = await import('/library.js');
@@ -255,9 +462,10 @@ async function switchView(view) {
   }
 }
 
-function alertInline(message) {
+function alertInline(message, role = 'alert') {
+  if (document.querySelector('.no-session')) return;
   const slip = document.querySelector('.slip');
-  const note = h('p', { class: 'error-text', role: 'alert' }, message, ' ', helpButton('troubleshooting', 'what this error means'));
+  const note = role === 'alert' ? h('p', { class: 'error-text', role }, message, ' ', helpButton('troubleshooting', 'what this error means')) : h('p', { class: 'hint', role, text: message });
   (slip ?? app).prepend(note);
   setTimeout(() => note.remove(), 6000);
 }
@@ -306,6 +514,7 @@ const els = {};
 const cards = new Map();
 
 async function enterCatalog() {
+  noteRoute(state.session);
   buildCatalog();
   const loadingTimer = setTimeout(() => {
     if (!state.models) renderHead();
@@ -322,9 +531,13 @@ async function enterCatalog() {
     state.models = models;
     state.plan = plan;
     state.libraries = libraries;
+    if (state.options.libraryId && libraries && !libraries.some((l) => l.id === state.options.libraryId)) state.options.libraryId = null;
     state.options.libraryId ??= libraries?.[0]?.id ?? null;
     if (snapshot) applySnapshot(snapshot);
-    for (const model of models) if (model.available && !model.migrated) state.selected.add(model.uid);
+    // Back from an earlier step with the same source: the same picks, where those models still can go.
+    const keep = state.keepSelection;
+    state.keepSelection = null;
+    for (const model of models) if (model.available && !model.migrated && (!keep || keep.has(model.uid))) state.selected.add(model.uid);
   } catch (error) {
     state.modelsError = error.message;
   } finally {
@@ -351,12 +564,35 @@ function buildCatalog() {
   els.notice = h('div', { class: 'notice', role: 'status', hidden: true });
   els.toolbar = h('div', { class: 'toolbar' });
   els.grid = h('div', { class: 'grid' });
+  buildTable();
+  // Paging moves focus here, so a screen reader starts the new page at its top.
+  els.resultsHeading = h('h2', { class: 'visually-hidden', id: 'results-heading', tabindex: '-1', text: 'Models' });
+  els.pageLive = h('p', { class: 'visually-hidden', role: 'status', 'aria-live': 'polite' });
+  els.results = h('section', { class: 'results', 'aria-labelledby': 'results-heading' }, els.resultsHeading, els.pageLive, els.grid, els.table);
+  els.pagerShowing = h('p', { class: 'pager-showing num' });
+  els.pagerPages = h('div', { class: 'pager-pages' });
+  els.pageSizeSelect = dropdown({
+    label: 'Models per page',
+    size: 'small',
+    value: state.pageSize,
+    options: PAGE_SIZES.map((n) => ({ value: n, label: `${n} per page` })),
+    onChange: (value) => setPageSize(value),
+  });
+  els.pager = h('nav', { class: 'pager', 'aria-label': 'Pages', hidden: true }, els.pagerShowing, els.pagerPages, h('div', { class: 'pager-size' }, els.pageSizeSelect));
+  els.pagerKey = null;
   els.empty = h('p', { class: 'empty', hidden: true });
   els.slip = h('aside', { class: 'slip', 'aria-label': 'Move settings', hidden: true });
   els.slipKey = null;
   els.stepper = h('div', { class: 'catalog-steps', hidden: !state.fromOnboarding });
+  els.stepAt = null;
+  els.backNote = h(
+    'p',
+    { class: 'back-note', role: 'status', hidden: !state.backNote },
+    h('span', { text: state.backNote ?? '' }),
+    h('button', { class: 'btn btn-text', type: 'button', text: 'OK', 'aria-label': 'Dismiss this note', onclick: () => ((els.backNote.hidden = true), (state.backNote = null)) }),
+  );
   app.replaceChildren(
-    h('div', { class: 'catalog' }, h('div', {}, els.stepper, h('div', { class: 'head' }, els.h1, els.sub, els.total, els.notice), els.toolbar, els.grid, els.empty), els.slip),
+    h('div', { class: 'catalog' }, h('div', {}, els.stepper, h('div', { class: 'head' }, els.h1, els.sub, els.backNote, els.total, els.notice), els.toolbar, els.results, els.empty, els.pager), els.slip),
   );
   renderHead();
   buildCards(); // skeletons until the catalog arrives
@@ -394,7 +630,20 @@ function selectionStats() {
 
 function renderHead() {
   const m = mode();
-  if (state.fromOnboarding) els.stepper.replaceChildren(stepper(m === 'select' ? 'pick' : m === 'done' ? 'verify' : 'pick'));
+  if (state.fromOnboarding) {
+    // Done steps lead back; Pick and copy, once the copy has finished, is "Choose other models".
+    const at = m === 'done' ? 'verify' : 'pick';
+    if (els.stepAt !== at) {
+      els.stepAt = at;
+      const go = {
+        route: () => goBack('route'),
+        connect: () => goBack('connect'),
+        check: () => goBack('check'),
+        pick: (event) => chooseOtherModels(event.currentTarget),
+      };
+      els.stepper.replaceChildren(stepper(at, go));
+    }
+  }
   els.total.hidden = m === 'select';
   els.notice.hidden = true;
 
@@ -421,7 +670,7 @@ function renderHead() {
     const migrated = models.filter((model) => model.migrated).length;
     const missing = models.filter((model) => !model.available).length;
     const where = isTransfer() ? `On ${sideLabel('source')}.` : `On ${state.session.sketchfab.username}’s Sketchfab.`;
-    const parts = [`${where} Everything is selected; uncheck what should stay behind.`];
+    const parts = [migrated ? `${where} Everything not yet copied is selected; uncheck what should stay behind.` : `${where} Everything is selected; uncheck what should stay behind.`];
     if (migrated) parts.push(migrated === 1 ? `1 is already in ${dst()} and starts unchecked.` : `${migrated} are already in ${dst()} and start unchecked.`);
     if (missing) parts.push(missing === 1 ? `1 has no file ${src()} will let you download.` : `${missing} have no file ${src()} will let you download.`);
     els.sub.textContent = parts.join(' ');
@@ -438,7 +687,7 @@ function renderHead() {
             'div',
             { class: 'notice-actions' },
             h('a', { class: 'btn', href: state.session.pricingUrl, target: '_blank', rel: 'noreferrer', text: 'Compare plans' }),
-            migrated ? h('button', { class: 'btn', type: 'button', text: `Show the ${plural(migrated, 'model')} in Lepoly`, onclick: () => ((state.have = 'moved'), setAll(false, true), renderToolbar(), applyFilter()) }) : null,
+            migrated ? h('button', { class: 'btn', type: 'button', text: `Show the ${plural(migrated, 'model')} in Lepoly`, onclick: () => ((state.have = 'moved'), setAll(false, true), refilter()) }) : null,
             h('button', { class: 'btn btn-text', type: 'button', text: 'Check again', onclick: (event) => checkPlanAgain(event.currentTarget) }),
           ),
         ),
@@ -464,7 +713,7 @@ function renderHead() {
   } else {
     els.h1.replaceChildren(h('span', { class: 'num', text: landed.toLocaleString() }), h('span', { class: 'of', text: ` of ${run.total.toLocaleString()} ${isTransfer() ? 'copied' : 'moved'}` }));
     if (m === 'done') els.sub.textContent = `${plural(c.failed, 'model', 'models')} didn’t make it. Each card says where it stopped and why; Retry failed only sends just those again.`;
-    else if (run.status === 'running') els.sub.textContent = `${bytes(run.uploadedBytes)} of ${bytes(run.totalBytes)} uploaded${eta()}. You can close this tab: the move continues while the terminal window stays open.`;
+    else if (run.status === 'running') els.sub.textContent = `${bytes(run.uploadedBytes)} of ${bytes(run.totalBytes)} uploaded${eta()}. You can close this tab: the ${isTransfer() ? 'copy' : 'move'} continues while the terminal window stays open.`;
     else if (run.status === 'pausing') els.sub.textContent = 'Pausing once the models in flight land.';
     else if (run.status === 'paused') els.sub.textContent = 'Paused. Nothing is half-sent; Resume picks up with the next model.';
     else if (run.status === 'organizing') els.sub.textContent = `Recreating your collections in ${dst()}.`;
@@ -478,7 +727,7 @@ function renderHead() {
       h(
         'div',
         {},
-        explainedEl(blocked.explained, `${blocked.service ?? 'Lepoly'} stopped new uploads: ${blocked.message}`),
+        explainedEl(blocked.explained, `${blocked.service ?? cap(dst())} stopped new uploads: ${blocked.message}`),
         blocked.autoResumeAt && run.status === 'blocked' ? h('p', { class: 'meta', text: `Trying again by itself at ${timeOf(blocked.autoResumeAt)}.` }) : null,
         h('p', { class: 'code mono', text: blocked.code }),
       ),
@@ -534,53 +783,63 @@ function renderToolbar(rebuild = false) {
       value: state.query,
       oninput: (event) => {
         state.query = event.target.value;
-        applyFilter();
+        refilter();
       },
       onkeydown: (event) => {
         if (event.key === 'Escape') {
           event.target.value = '';
           state.query = '';
-          applyFilter();
+          refilter();
         }
       },
     });
     els.search = search;
     const searchWrap = h('div', { class: 'search' }, svg(ICON_SEARCH), search, h('kbd', { text: '/' }));
+    els.layoutToggle = layoutToggle();
+    els.miniPager = miniPager();
     if (key === 'select') {
       els.selCount = h('span', { class: 'count num' });
+      // Selected models the filters hide: said next to the count, so a copy never holds surprises.
+      els.selHiddenText = h('span', { class: 'num' });
+      els.selHidden = h('span', { class: 'sel-hidden', hidden: true }, ' · ', els.selHiddenText, ' ', h('button', { class: 'btn btn-text', type: 'button', text: 'Show', 'aria-label': 'Show them: clear the filters', onclick: clearFilters }));
       els.selectShown = h('button', { class: 'btn btn-text', type: 'button', onclick: () => setAll(true) });
+      els.selectPage = h('button', { class: 'btn btn-text', type: 'button', text: 'Select this page', onclick: () => selectPage(true) });
       els.haveChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Show' });
       const sizeSelect = dropdown({
         label: 'File size',
         size: 'small',
         value: state.size,
         options: Object.entries(SIZE_BUCKETS).map(([id, bucket]) => ({ value: id, label: bucket.label, hidden: id === 'over' })),
-        onChange: (value) => ((state.size = value), renderToolbar(), applyFilter()),
+        onChange: (value) => ((state.size = value), refilter()),
       });
       els.sizeSelect = sizeSelect;
-      const sortSelect = dropdown({
+      els.sortSelect = dropdown({
         label: 'Sort',
         size: 'small',
         value: state.sort,
         options: Object.entries(SORTS).map(([id, [label]]) => ({ value: id, label })),
-        onChange: (value) => ((state.sort = value), sortCards()),
+        onChange: (value) => setSort(value),
       });
       els.toolbar.replaceChildren(
-        h('div', { class: 'toolbar-row' }, searchWrap, els.haveChips, sizeSelect, sortSelect),
+        h('div', { class: 'toolbar-row' }, searchWrap, els.haveChips, sizeSelect, els.sortSelect, h('span', { class: 'spacer' }), els.layoutToggle),
         h(
           'div',
           { class: 'toolbar-row' },
           els.selectShown,
-          h('button', { class: 'btn btn-text', type: 'button', text: 'Select none', onclick: () => setAll(false, true) }),
+          els.selectPage,
+          h('button', { class: 'btn btn-text', type: 'button', text: 'Select none', onclick: () => setAll(false, true) }), // none means none, filtered out or not
           h('span', { class: 'hint', text: 'Shift-click selects a range.' }),
           h('span', { class: 'spacer' }),
-          els.selCount,
+          els.miniPager,
+          h('span', { class: 'sel-summary', role: 'status' }, els.selCount, els.selHidden),
         ),
       );
     } else {
+      els.sortSelect = null;
       els.chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Show' });
-      els.toolbar.replaceChildren(h('div', { class: 'toolbar-row' }, searchWrap, els.chips));
+      els.toolbar.replaceChildren(h('div', { class: 'toolbar-row' }, searchWrap, els.chips, h('span', { class: 'spacer' }), els.miniPager, els.layoutToggle));
     }
+    els.pagerKey = null; // the mini pager is new: draw it on the next applyFilter
   }
   if (key === 'select') {
     const { count } = selectionStats();
@@ -593,7 +852,7 @@ function renderToolbar(rebuild = false) {
     ];
     if (els.haveChips.children.length !== haves.length) {
       els.haveChips.replaceChildren(
-        ...haves.map(([id, label]) => h('button', { class: 'chip', type: 'button', onclick: () => ((state.have = id), renderToolbar(), applyFilter()) }, label, h('span', { class: 'n' }))),
+        ...haves.map(([id, label]) => h('button', { class: 'chip', type: 'button', onclick: () => ((state.have = id), refilter()) }, label, h('span', { class: 'n' }))),
       );
     }
     haves.forEach(([id, , n], i) => {
@@ -602,26 +861,36 @@ function renderToolbar(rebuild = false) {
       chip.lastChild.textContent = n.toLocaleString();
     });
     els.sizeSelect.setOption('over', state.plan?.maxUploadBytes ? { hidden: false, label: `Over ${bytes(state.plan.maxUploadBytes)} (plan limit)` } : { hidden: true, label: SIZE_BUCKETS.over.label });
-    const shown = visibleModels().filter((model) => model.available).length;
+    const all = shownModels();
+    const shown = all.filter((model) => model.available).length;
+    const hidden = hiddenSelected(state.selected, all);
+    els.selHidden.hidden = !hidden;
+    els.selHiddenText.textContent = `${hidden.toLocaleString()} hidden by filters`;
     const filtered = state.query || state.have !== 'all' || state.size !== 'any';
-    els.selectShown.textContent = filtered ? `Select the ${shown.toLocaleString()} shown` : 'Select all';
+    const manyPages = pageCount(all.length, state.pageSize) > 1;
+    // Select all / none act on everything the filters let through, on every page.
+    els.selectShown.textContent = manyPages ? `Select all ${shown.toLocaleString()}` : filtered ? `Select the ${shown.toLocaleString()} shown` : 'Select all';
     els.selectShown.disabled = !shown;
+    els.selectPage.hidden = !manyPages;
     return;
   }
   const c = state.run.counts;
   const chips = [
     ['all', 'All', state.run.total],
-    ['moving', 'Moving', c.downloading + c.uploading + c.processing],
+    ['moving', isTransfer() ? 'Copying' : 'Moving', c.downloading + c.uploading + c.processing],
     ['waiting', 'Waiting', c.queued],
     ['landed', `In ${dst()}`, c.done + c.skipped],
     ['failed', 'Failed', c.failed],
   ];
-  if (state.filter !== 'all' && !chips.find(([id, , n]) => id === state.filter && n > 0)) state.filter = 'all';
+  if (state.filter !== 'all' && !chips.find(([id, , n]) => id === state.filter && n > 0)) {
+    state.filter = 'all';
+    state.page = 1;
+  }
   const existing = els.chips.children;
   if (existing.length !== chips.length) {
     els.chips.replaceChildren(
       ...chips.map(([id, label]) =>
-        h('button', { class: 'chip', type: 'button', 'data-id': id, onclick: () => ((state.filter = id), renderToolbar(), applyFilter()) }, label, h('span', { class: 'n' })),
+        h('button', { class: 'chip', type: 'button', 'data-id': id, onclick: () => ((state.filter = id), refilter()) }, label, h('span', { class: 'n' })),
       ),
     );
   }
@@ -633,17 +902,52 @@ function renderToolbar(rebuild = false) {
   });
 }
 
+/** "Show" next to "N hidden by filters": every model again, so the whole selection is in view. */
+function clearFilters() {
+  state.query = '';
+  state.have = 'all';
+  state.size = 'any';
+  if (els.search) els.search.value = '';
+  els.sizeSelect?.setValue('any');
+  refilter();
+}
+
+/** A filter, the search or the sort changed: back to the first page of the new list. */
+function refilter() {
+  state.page = 1;
+  renderToolbar();
+  applyFilter();
+}
+
+function setSort(sort) {
+  if (!SORTS[sort]) return;
+  state.sort = sort;
+  els.sortSelect?.setValue(sort);
+  refilter();
+}
+
 function setAll(on, everything = false) {
   if (everything && !on) state.selected.clear();
-  for (const model of everything ? [] : visibleModels()) {
+  for (const model of everything ? [] : shownModels()) {
     if (!model.available) continue;
-    on ? state.selected.add(model.uid) : state.selected.delete(model.uid); // acts on what's shown
+    on ? state.selected.add(model.uid) : state.selected.delete(model.uid); // acts on what the filters let through, every page
   }
   afterSelection();
 }
 
-function afterSelection() {
-  for (const uid of cards.keys()) updateCard(uid);
+/** Selects (or unselects) just the models on the page in view. */
+function selectPage(on) {
+  for (const { model } of cards.values()) {
+    if (!model.available) continue;
+    on ? state.selected.add(model.uid) : state.selected.delete(model.uid);
+  }
+  afterSelection();
+}
+
+/** After a pick: only the cards that changed are redrawn (all of the page's, by default; never other pages'). */
+function afterSelection(uids = cards.keys()) {
+  for (const uid of uids) updateCard(uid);
+  updatePageCheckbox();
   renderToolbar();
   renderSlip();
   refreshPreflight();
@@ -654,15 +958,28 @@ const matchesSelect = (model) =>
   matches(model) &&
   (state.have === 'all' || (state.have === 'moved') === Boolean(model.migrated)) &&
   SIZE_BUCKETS[state.size].test(formatSize(model));
-const visibleModels = () => (state.models ?? []).filter(matchesSelect);
-
-function sortCards() {
-  const order = [...(state.models ?? [])].sort(SORTS[state.sort][1]);
-  for (const model of order) {
-    const card = cards.get(model.uid);
-    if (card) els.grid.append(card.el); // moves it: same nodes, new order
-  }
+function matchesRun(model) {
+  const item = state.items.get(model.uid);
+  if (!item || !matches(model)) return false;
+  if (state.filter === 'moving') return ['downloading', 'uploading', 'processing'].includes(item.stage);
+  if (state.filter === 'waiting') return item.stage === 'queued';
+  if (state.filter === 'landed') return item.stage === 'done' || item.stage === 'skipped';
+  if (state.filter === 'failed') return item.stage === 'failed';
+  return true;
 }
+
+// The sorted catalog, kept until the models, the sort or the format (sizes depend on it) change.
+let sorted = { models: null, key: '', list: [] };
+function orderedModels() {
+  const key = `${state.sort}|${state.options.format}`;
+  if (sorted.models !== state.models || sorted.key !== key) sorted = { models: state.models, key, list: [...(state.models ?? [])].sort(SORTS[state.sort][1]) };
+  return sorted.list;
+}
+/** Every model the filters let through, in order, across all pages. */
+const shownModels = () => {
+  const test = mode() === 'select' ? matchesSelect : matchesRun;
+  return orderedModels().filter(test);
+};
 
 let preflightTimer = 0;
 /** Asks the server what the plan says about this selection; debounced while people click around. */
@@ -681,80 +998,294 @@ function refreshPreflight() {
   }, 250);
 }
 
+// ---- pages -------------------------------------------------------------------------------------
+// Filters, search and sort apply to the whole catalog; then only the page in view gets cards (or
+// rows). A page is redrawn when the models on it change, not when one of them is picked.
+
+const rendered = { layout: '', uids: [] };
+const sameIds = (a, b) => a.length === b.length && a.every((uid, i) => uid === b[i]);
+
 function applyFilter() {
-  const m = mode();
-  let visible = 0;
-  for (const model of state.models ?? []) {
-    const card = cards.get(model.uid);
-    if (!card) continue;
-    const item = state.items.get(model.uid);
-    let show = m === 'select' ? matchesSelect(model) : matches(model);
-    if (m !== 'select') {
-      if (!item) show = false;
-      else if (state.filter === 'moving') show &&= ['downloading', 'uploading', 'processing'].includes(item.stage);
-      else if (state.filter === 'waiting') show &&= item.stage === 'queued';
-      else if (state.filter === 'landed') show &&= item.stage === 'done' || item.stage === 'skipped';
-      else if (state.filter === 'failed') show &&= item.stage === 'failed';
-    }
-    card.el.hidden = !show;
-    if (show) visible++;
+  if (!state.models) return;
+  const list = shownModels();
+  const slice = pageSlice(list, state.page, state.pageSize);
+  state.page = slice.page;
+  const uids = slice.items.map((model) => model.uid);
+  if (rendered.layout !== state.layout || !sameIds(rendered.uids, uids)) {
+    const started = performance.now();
+    renderPage(slice.items);
+    rendered.layout = state.layout;
+    rendered.uids = uids;
+    els.results.dataset.renderMs = (performance.now() - started).toFixed(1); // read by the paging checks
   }
-  els.empty.hidden = visible > 0 || !state.models?.length;
-  els.empty.textContent = state.query ? `No model’s name contains “${state.query}”.` : m === 'select' ? 'No model matches these filters.' : 'Nothing here right now.';
+  state.pageOrder = uids;
+  els.table.classList.toggle('is-run', mode() !== 'select');
+  updateSortHeaders();
+  updatePageCheckbox();
+  renderPager(slice);
+  els.empty.hidden = list.length > 0 || !state.models?.length;
+  els.empty.textContent = state.query ? `No model’s name contains “${state.query}”.` : mode() === 'select' ? 'No model matches these filters.' : 'Nothing here right now.';
 }
 
-// ---- cards -------------------------------------------------------------------------------------
-
-function buildCards() {
-  els.grid.replaceChildren();
+function renderPage(models) {
   cards.clear();
-  if (!state.models) {
-    for (let i = 0; i < 8; i++) els.grid.append(h('div', { class: 'skeleton' }));
-    return;
+  const list = state.layout === 'list';
+  els.grid.classList.remove('is-loading-list');
+  if (list) {
+    els.grid.replaceChildren();
+    els.tbody.replaceChildren(...models.map(rowEl));
+  } else {
+    els.tbody.replaceChildren();
+    els.grid.replaceChildren(...models.map(cardEl));
   }
-  for (const model of state.models) {
-    const input = h('input', {
-      type: 'checkbox',
-      class: 'visually-hidden',
-      'aria-label': `${isTransfer() ? 'Copy' : 'Move'} ${model.name}`,
-      onchange: (event) => {
-        const on = event.target.checked;
-        const previous = state.lastPicked;
-        if (state.shiftPick && previous && previous !== model.uid) {
-          // Shift-click: everything shown between the last pick and this one follows this one.
-          const shown = [...els.grid.children].map((el) => el.dataset.uid).filter((uid) => uid && !cards.get(uid).el.hidden);
-          const [a, b] = [shown.indexOf(previous), shown.indexOf(model.uid)].sort((x, y) => x - y);
-          if (a >= 0) {
-            for (const uid of shown.slice(a, b + 1)) {
-              if (!cards.get(uid).model.available) continue;
-              on ? state.selected.add(uid) : state.selected.delete(uid);
-            }
-          }
+  els.grid.hidden = list || !models.length;
+  els.table.hidden = !list || !models.length;
+}
+
+function goToPage(page) {
+  const before = state.page;
+  state.page = page;
+  applyFilter();
+  if (state.page === before) return;
+  const total = shownModels().length;
+  const pages = pageCount(total, state.pageSize);
+  const start = (state.page - 1) * state.pageSize + 1;
+  els.pageLive.textContent = `Page ${state.page} of ${pages}. ${showingText({ start, end: start + state.pageOrder.length - 1, total })}.`;
+  // To the top of the new page, just under the header and the toolbar that stay on screen.
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const stuck = (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bar-h')) || 56) + els.toolbar.offsetHeight + 12;
+  const top = els.results.getBoundingClientRect().top;
+  if (top < stuck || top > innerHeight - 120) window.scrollTo({ top: Math.max(0, scrollY + top - stuck), behavior: reduce ? 'auto' : 'smooth' });
+  els.resultsHeading.focus({ preventScroll: true });
+}
+
+const ICON_PREV = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_NEXT = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_GRID = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.25" y="2.25" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.5"/><rect x="9.25" y="2.25" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.5"/><rect x="2.25" y="9.25" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.5"/><rect x="9.25" y="9.25" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.5"/></svg>';
+const ICON_LIST = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5.75 4h8M5.75 8h8M5.75 12h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="2.75" cy="4" r="1" fill="currentColor"/><circle cx="2.75" cy="8" r="1" fill="currentColor"/><circle cx="2.75" cy="12" r="1" fill="currentColor"/></svg>';
+const ICON_SORT = '<svg class="sort-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M6 2.5v7M3 6.5l3 3 3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+/** Grid | List, remembered on this computer. */
+function layoutToggle() {
+  const option = (id, label, icon) =>
+    h('button', { class: 'seg', type: 'button', 'data-layout': id, 'aria-pressed': String(state.layout === id), 'aria-label': label, title: label, onclick: () => setLayout(id) }, svg(icon), h('span', { class: 'seg-label', text: id === 'grid' ? 'Grid' : 'List' }));
+  return h('div', { class: 'segmented', role: 'group', 'aria-label': 'Layout' }, option('grid', 'Grid', ICON_GRID), option('list', 'List', ICON_LIST));
+}
+
+function setLayout(layout) {
+  if (state.layout === layout) return;
+  state.layout = layout;
+  writePref('mm.catalog.layout', layout);
+  for (const button of els.layoutToggle.querySelectorAll('[data-layout]')) button.setAttribute('aria-pressed', String(button.dataset.layout === layout));
+  applyFilter(); // the same page, drawn the other way
+}
+
+function setPageSize(size) {
+  state.pageSize = validPageSize(size);
+  writePref('mm.catalog.pageSize', state.pageSize);
+  state.page = 1;
+  renderToolbar();
+  applyFilter();
+}
+
+/** The compact pager in the toolbar: previous, "3 of 26", next. */
+function miniPager() {
+  const prev = h('button', { class: 'pg-btn', type: 'button', 'aria-label': 'Previous page', title: 'Previous page', onclick: () => goToPage(state.page - 1) }, svg(ICON_PREV));
+  const next = h('button', { class: 'pg-btn', type: 'button', 'aria-label': 'Next page', title: 'Next page', onclick: () => goToPage(state.page + 1) }, svg(ICON_NEXT));
+  const at = h('span', { class: 'pg-at num' });
+  const el = h('div', { class: 'mini-pager', role: 'group', 'aria-label': 'Pages', hidden: true }, prev, at, next);
+  Object.assign(el, { prev, next, at });
+  return el;
+}
+
+function renderPager(slice) {
+  const { page, pages, total } = slice;
+  const key = `${page}/${pages}/${total}/${state.pageSize}`;
+  if (els.pagerKey === key) return; // unchanged: leave the buttons (and the focus on them) alone
+  els.pagerKey = key;
+  const mini = els.miniPager;
+  if (mini) {
+    mini.hidden = pages < 2;
+    mini.at.textContent = `${page} of ${pages}`;
+    mini.prev.disabled = page <= 1;
+    mini.next.disabled = page >= pages;
+  }
+  els.resultsHeading.textContent = pages > 1 ? `Models, page ${page} of ${pages}` : 'Models';
+  // The bottom pager: what is shown, the pages, and how many to a page.
+  els.pager.hidden = total <= PAGE_SIZES[0];
+  els.pagerShowing.textContent = showingText(slice);
+  const button = (n) =>
+    h('button', { class: 'pg-btn pg-num num', type: 'button', 'aria-label': `Page ${n}`, 'aria-current': n === page ? 'page' : null, text: n.toLocaleString(), onclick: () => goToPage(n) });
+  els.pagerPages.replaceChildren(
+    h('button', { class: 'pg-btn pg-step', type: 'button', 'aria-label': 'Previous page', disabled: page <= 1, onclick: () => goToPage(page - 1) }, svg(ICON_PREV), h('span', { text: 'Previous' })),
+    ...pageNumbers(page, pages).map((n) => (n === 'gap' ? h('span', { class: 'pg-gap', 'aria-hidden': 'true', text: '…' }) : button(n))),
+    h('button', { class: 'pg-btn pg-step', type: 'button', 'aria-label': 'Next page', disabled: page >= pages, onclick: () => goToPage(page + 1) }, h('span', { text: 'Next' }), svg(ICON_NEXT)),
+  );
+  els.pagerPages.hidden = pages < 2;
+  els.pageSizeSelect.setValue(state.pageSize);
+}
+
+// ---- the list's header -------------------------------------------------------------------------
+
+function buildTable() {
+  els.pageCheck = h('input', { type: 'checkbox', 'aria-label': 'Select every model on this page', onchange: (event) => selectPage(event.target.checked) });
+  const sortable = (column, label, cls) =>
+    h('th', { scope: 'col', class: cls, 'data-col': column }, h('button', { class: 'th-sort', type: 'button', onclick: () => setSort(nextColumnSort(state.sort, column)) }, h('span', { text: label }), svg(ICON_SORT)));
+  els.thead = h(
+    'thead',
+    {},
+    h(
+      'tr',
+      {},
+      h('th', { scope: 'col', class: 'c-pick' }, h('label', { class: 'pick-hit' }, els.pageCheck)),
+      h('th', { scope: 'col', class: 'c-thumb' }, h('span', { class: 'visually-hidden', text: 'Preview' })),
+      sortable('name', 'Name', 'c-name'),
+      sortable('size', 'Size', 'c-size'),
+      sortable('faces', 'Faces', 'c-faces'),
+      sortable('date', 'Added', 'c-date'),
+      h('th', { scope: 'col', class: 'c-status', text: 'Status' }),
+      h('th', { scope: 'col', class: 'c-actions' }, h('span', { class: 'visually-hidden', text: '3D' })),
+    ),
+  );
+  els.tbody = h('tbody');
+  els.table = h('table', { class: 'mtable', hidden: true }, els.thead, els.tbody);
+}
+
+function updateSortHeaders() {
+  for (const th of els.thead.querySelectorAll('th[data-col]')) {
+    const way = columnSort(state.sort, th.dataset.col);
+    way ? th.setAttribute('aria-sort', way) : th.removeAttribute('aria-sort');
+  }
+}
+
+/** The header's checkbox: checked when the whole page is picked, a dash when some of it is. */
+function updatePageCheckbox() {
+  if (!els.pageCheck) return;
+  let on = 0;
+  let can = 0;
+  for (const { model } of cards.values()) {
+    if (!model.available) continue;
+    can++;
+    if (state.selected.has(model.uid)) on++;
+  }
+  els.pageCheck.disabled = !can || mode() !== 'select';
+  els.pageCheck.checked = can > 0 && on === can;
+  els.pageCheck.indeterminate = on > 0 && on < can;
+}
+
+// ---- cards and rows ----------------------------------------------------------------------------
+
+/** What a click on a card's or row's checkbox does: picks it, and with Shift everything on the page between. */
+function pickInput(model) {
+  const input = h('input', {
+    type: 'checkbox',
+    'aria-label': `${isTransfer() ? 'Copy' : 'Move'} ${model.name}`,
+    onkeydown: (event) => {
+      if (event.key === ' ') state.shiftPick = event.shiftKey; // Shift+Space picks a range, like Shift-click
+    },
+    onchange: (event) => {
+      const on = event.target.checked;
+      const previous = state.lastPicked;
+      const changed = [model.uid];
+      if (state.shiftPick && previous && previous !== model.uid) {
+        for (const uid of rangeBetween(state.pageOrder, previous, model.uid)) {
+          if (!cards.get(uid)?.model.available) continue;
+          on ? state.selected.add(uid) : state.selected.delete(uid);
+          changed.push(uid);
         }
-        on ? state.selected.add(model.uid) : state.selected.delete(model.uid);
-        state.lastPicked = model.uid;
-        state.shiftPick = false;
-        afterSelection();
-      },
-    });
-    const img = model.thumbnail ? h('img', { src: model.thumbnail, alt: '', loading: 'lazy', decoding: 'async', width: 480, height: 270 }) : null;
-    const pick = h('span', { class: 'pick', 'aria-hidden': 'true' }, svg(ICON_CHECK));
-    const name = h('span', { class: 'name', title: model.name, text: model.name });
-    const meta = h('span', { class: 'meta' });
-    const relay = relayEl();
-    const status = h('span', { class: 'status' });
-    // 3D: look at the model, or at both sides side by side once it has arrived (web/view3d.js).
-    const view3d = state.session.viewer && [
+      }
+      on ? state.selected.add(model.uid) : state.selected.delete(model.uid);
+      state.lastPicked = model.uid;
+      state.shiftPick = false;
+      afterSelection(changed);
+    },
+  });
+  return input;
+}
+// A pointer click says whether Shift was down before the checkbox changes (keyboard clicks have detail 0).
+const notePointer = (event) => {
+  if (event.detail > 0) state.shiftPick = event.shiftKey;
+};
+
+function view3dButtons(model) {
+  // 3D: look at the model, or at both sides side by side once it has arrived (web/view3d.js).
+  return (
+    state.session.viewer && [
       thumbButton('view', `View ${model.name} in 3D`, (event) => open3d({ title: model.name, sources: viewSources(model, state.items.get(model.uid)) }, event)),
       thumbButton('compare', `Compare ${model.name} on ${src()} and in ${dst()}`, (event) => open3d({ title: model.name, sources: viewSources(model, state.items.get(model.uid)), compare: compareIds() }, event)),
-    ];
-    const el = h('label', { class: 'card', 'data-uid': model.uid }, input, h('span', { class: 'thumb' }, img, pick, view3d && h('span', { class: 'v3d-thumb-actions' }, view3d)), h('span', { class: 'body' }, name, meta, relay, status));
-    el.addEventListener('click', (event) => (state.shiftPick = event.shiftKey), true); // seen before the checkbox changes
-    cards.set(model.uid, { el, input, meta, relay, status, model, view3d });
-    els.grid.append(el);
-    updateCard(model.uid);
+    ]
+  );
+}
+
+function cardEl(model) {
+  const input = pickInput(model);
+  input.classList.add('visually-hidden');
+  const img = model.thumbnail ? h('img', { src: model.thumbnail, alt: '', loading: 'lazy', decoding: 'async', width: 480, height: 270 }) : null;
+  const pick = h('span', { class: 'pick', 'aria-hidden': 'true' }, svg(ICON_CHECK));
+  const name = h('span', { class: 'name', title: model.name, text: model.name });
+  const meta = h('span', { class: 'meta' });
+  const relay = relayEl();
+  const status = h('span', { class: 'status' });
+  const view3d = view3dButtons(model);
+  const el = h('label', { class: 'card', 'data-uid': model.uid }, input, h('span', { class: 'thumb' }, img, pick, view3d && h('span', { class: 'v3d-thumb-actions' }, view3d)), h('span', { class: 'body' }, name, meta, relay, status));
+  el.addEventListener('click', notePointer, true); // seen before the checkbox changes
+  cards.set(model.uid, { kind: 'card', el, input, meta, relay, status, model, view3d });
+  updateCard(model.uid);
+  return el;
+}
+
+const dateOf = (iso) => {
+  const d = iso ? new Date(iso) : null;
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—';
+};
+
+function rowEl(model) {
+  const input = pickInput(model);
+  const img = model.thumbnail ? h('img', { src: model.thumbnail, alt: '', loading: 'lazy', decoding: 'async', width: 64, height: 36 }) : null;
+  const sub = h('span', { class: 'sub' });
+  const cells = { size: h('td', { class: 'c-size num' }), faces: h('td', { class: 'c-faces num' }), date: h('td', { class: 'c-date', text: dateOf(model.createdAt) }) };
+  const meta = h('span', { class: 'badges' });
+  const relay = relayEl();
+  const status = h('span', { class: 'status' });
+  const view3d = view3dButtons(model);
+  const el = h(
+    'tr',
+    { class: 'mrow', 'data-uid': model.uid },
+    h('td', { class: 'c-pick' }, h('label', { class: 'pick-hit' }, input)),
+    h('td', { class: 'c-thumb' }, h('span', { class: 'mthumb' }, img)),
+    h('th', { scope: 'row', class: 'c-name' }, h('span', { class: 'name', title: model.name, text: model.name }), sub),
+    cells.size,
+    cells.faces,
+    cells.date,
+    h('td', { class: 'c-status' }, meta, relay, status),
+    h('td', { class: 'c-actions' }, view3d && h('span', { class: 'row-actions' }, view3d)),
+  );
+  el.addEventListener('click', notePointer, true);
+  // A click anywhere on the row (but its buttons and links) picks it, like a click on a card.
+  el.addEventListener('click', (event) => {
+    if (event.target.closest('button, a, input, label') || input.disabled) return;
+    input.click();
+  });
+  el.addEventListener('mousedown', (event) => event.shiftKey && event.preventDefault()); // no text selection on Shift-click
+  cards.set(model.uid, { kind: 'row', el, input, meta, relay, status, model, view3d, sub, cells });
+  updateCard(model.uid);
+  return el;
+}
+
+/** Throws the page away and draws it again: the models were read anew (or are still loading). */
+function buildCards() {
+  cards.clear();
+  rendered.layout = '';
+  rendered.uids = [];
+  els.pagerKey = null;
+  if (!state.models) {
+    els.table.hidden = true;
+    els.grid.hidden = false;
+    els.grid.classList.toggle('is-loading-list', state.layout === 'list');
+    els.grid.replaceChildren(...Array.from({ length: 8 }, () => h('div', { class: 'skeleton' })));
+    return;
   }
-  sortCards();
+  applyFilter();
 }
 
 const STAGE_WORD = { download: 'Stopped downloading', upload: 'Stopped uploading', process: 'Couldn’t be processed' };
@@ -779,19 +1310,29 @@ function updateCard(uid) {
   input.disabled = !selecting || !model.available;
   input.checked = selecting && state.selected.has(uid);
 
-  // Meta line: what it is.
+  // Meta line: what it is. In the list, size and faces have their own columns (and, on a phone, a line
+  // under the name), and the meta holds just the badges.
   const size = item?.sizeBytes ?? formatSize(model);
   const metaParts = [bytes(size)];
   if (model.faceCount) metaParts.push(`${compact(model.faceCount)} faces`);
-  meta.replaceChildren(metaParts.join(' · '));
+  const row = card.kind === 'row';
+  if (row) {
+    card.cells.size.textContent = model.available ? bytes(size) : '—';
+    card.cells.faces.textContent = model.faceCount ? compact(model.faceCount) : '—';
+    card.sub.textContent = model.available ? metaParts.join(' · ') : '';
+  }
+  meta.replaceChildren(row ? '' : metaParts.join(' · '));
+  const sep = () => (row ? null : ' · ');
   if (selecting && model.migrated) {
     const quality = model.migrated.quality === 'optimized' && !model.migrated.upgradedAt ? `In ${dst()}, optimized` : `In ${dst()}`;
-    meta.prepend(h('span', { class: 'tag', text: quality }), ' · ');
+    meta.prepend(h('span', { class: 'tag', text: quality }), sep());
   }
   if (selecting && state.plan?.maxUploadBytes && size > state.plan.maxUploadBytes && !model.migrated) {
-    meta.append(' · ', h('span', { class: 'tag tag-warn', title: `The ${state.plan.name} plan takes files up to ${bytes(state.plan.maxUploadBytes)}.`, text: 'Over plan limit' }));
+    meta.append(sep(), h('span', { class: 'tag tag-warn', title: `The ${state.plan.name} plan takes files up to ${bytes(state.plan.maxUploadBytes)}.`, text: 'Over plan limit' }));
   }
+  if (row && selecting && !model.migrated && model.available) meta.prepend(h('span', { class: 'tag-quiet', text: isTransfer() ? 'Not copied' : 'Not moved' }));
   if (!model.available) meta.replaceChildren(h('span', { text: `No download on ${src()}` }));
+  if (row) meta.hidden = !selecting;
 
   relay.hidden = selecting;
   if (selecting) {
@@ -1054,7 +1595,8 @@ function buildSelectSlip() {
 }
 
 /** Said next to every Move and Copy button: the source is never touched. */
-const copyNote = () => h('p', { class: 'copy-note' }, `A copy, not a move: nothing on ${src()} is deleted, changed or unpublished. `, helpLink('faq', 'Why?', 'does-it-delete-anything-from-sketchfab'));
+const FAQ_NOTHING_DELETED = 'does-it-delete-anything-from-the-source';
+const copyNote = () => h('p', { class: 'copy-note' }, `A copy, not a move: nothing on ${src()} is deleted, changed or unpublished. `, helpLink('faq', 'Why?', FAQ_NOTHING_DELETED));
 
 const FORMAT_INFO = {
   glb: ['GLB', 'One file, textures inside.', 'Recommended'],
@@ -1231,6 +1773,7 @@ async function sendFullQuality(button) {
   try {
     const snapshot = await withPending(button, 'Starting…', () => api('/api/migration/upgrade', {}));
     state.filter = 'all';
+    state.page = 1;
     applySnapshot(snapshot);
     for (const uid of cards.keys()) updateCard(uid);
     renderAll();
@@ -1320,6 +1863,7 @@ async function startRun(event) {
       isTransfer() ? api('/api/transfer', { ids: uidsToMove, options: transferOptions() }) : api('/api/migration', { ...state.options, uids: uidsToMove }),
     );
     state.filter = 'all';
+    state.page = 1;
     applySnapshot(snapshot);
     for (const uid of cards.keys()) updateCard(uid);
     renderAll();
@@ -1380,19 +1924,7 @@ function buildRunSlip() {
         class: 'btn btn-text',
         type: 'button',
         text: 'Choose other models',
-        onclick: async (event) => {
-          try {
-            await withPending(event.currentTarget, 'One moment…', () => api('/api/transfer/reset', {}));
-            state.run = null;
-            state.items.clear();
-            state.models = await fetchModels();
-            state.selected = new Set(state.models.filter((m) => m.available && !m.migrated).map((m) => m.uid));
-            buildCards();
-            renderAll();
-          } catch (error) {
-            alertInline(error.message);
-          }
-        },
+        onclick: (event) => chooseOtherModels(event.currentTarget),
       }),
     );
   }
@@ -1490,7 +2022,7 @@ function updateRunSlip() {
   const c = run.counts;
   const inFlight = c.downloading + c.uploading + c.processing;
   const text = {
-    running: run.cooldown && !inFlight ? `${run.cooldown.service} asked to slow down · carrying on at ${timeOf(run.cooldown.until)}` : inFlight ? `Moving ${plural(inFlight, 'model')}` : 'Moving',
+    running: run.cooldown && !inFlight ? `${run.cooldown.service} asked to slow down · carrying on at ${timeOf(run.cooldown.until)}` : `${isTransfer() ? 'Copying' : 'Moving'}${inFlight ? ` ${plural(inFlight, 'model')}` : ''}`,
     pausing: 'Pausing',
     paused: 'Paused',
     blocked: run.blocked?.autoResumeAt ? `Waiting for ${dst()} until ${timeOf(run.blocked.autoResumeAt)}` : `Stopped by ${dst()}`,
@@ -1513,9 +2045,23 @@ function applySnapshot(snapshot) {
 }
 
 let events;
+// Without a session, the live updates would only knock on a closed door.
+window.addEventListener('modelmover:no-session', () => events?.close());
 function connectEvents() {
+  if (document.querySelector('.no-session')) return;
   events?.close();
   events = new EventSource('/api/events');
+  // The stream drops when the app stops or restarts. EventSource retries on its own, but a restarted app
+  // has a new session secret, so check once whether this page's session still works and say so if not.
+  events.addEventListener('error', async () => {
+    if (events?.readyState === EventSource.OPEN) return;
+    try {
+      const response = await fetch('/api/session', { cache: 'no-store' });
+      if (response.status === 401) showNoSession();
+    } catch {
+      // The app isn't answering yet; EventSource keeps retrying.
+    }
+  });
   events.addEventListener('hello', (event) => {
     const snapshot = JSON.parse(event.data);
     if (!snapshot || !state.models) return;
@@ -1555,6 +2101,7 @@ document.addEventListener('keydown', (event) => {
   try {
     state.session = await api('/api/session');
   } catch (error) {
+    if (error.code === 'NO_SESSION') return; // ui.js already says to open the terminal's link
     app.replaceChildren(h('div', { class: 'connect' }, h('div', {}, h('h1', { text: 'The app isn’t answering' }), h('p', { class: 'lede', text: `Is the terminal window still running? (${error.message})` }))));
     return;
   }
@@ -1562,6 +2109,20 @@ document.addEventListener('keydown', (event) => {
   renderAccounts();
   const s = state.session;
   // With both sides connected (from the environment, say), straight to the models; else the setup.
-  if (s.pair) enterCatalog();
-  else renderOnboarding(s.source ? (s.destination ? 'check' : 'to') : 'from');
+  if (s.pair) return enterCatalog();
+  // Accounts already here (saved, or from the environment): the last route used, without the steps.
+  const last = !s.source && !s.destination ? lastRoute(s) : null;
+  if (last) {
+    const names = s.accounts.filter((a) => a.id === last.from || a.id === last.to).map(nameOf);
+    app.replaceChildren(h('p', { class: 'sub boot-note', role: 'status', text: `Connecting ${names.join(' and ')}…` }));
+    const result = await api('/api/accounts/route', { source: last.from, destination: last.to }).catch(() => null);
+    if (result?.ok) {
+      state.session = result.session;
+      renderAccounts();
+      return enterCatalog();
+    }
+    if (result?.session) state.session = result.session;
+    renderAccounts();
+  }
+  renderOnboarding(s.source ? (s.destination ? 'check' : 'to') : 'from');
 })();

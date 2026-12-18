@@ -2,7 +2,24 @@
 
 ## Unreleased
 
+### Security
+- The app now needs a session secret, as Jupyter and code-server do: a new random one each start, printed only inside the link the terminal shows and opens (`http://localhost:4949/?token=…`). Opening it sets an `HttpOnly`, `SameSite=Strict` cookie (one per port) and takes the token out of the address bar. Every `/api/` route answers 401 `NO_SESSION` without it (or a Bearer token, for scripts), and the page says to open the terminal's link. `MODELMOVER_TOKEN` fixes the secret for automation. Restart the app after updating; old tabs and bookmarks then ask for the new link.
+
 ### Fixed
+- MyMiniFactory uploads could send an empty file on a busy machine: the progress counter set the file stream flowing before the request read it. Bytes are now counted as the request pulls them.
+- A catalog left open while the app restarted stopped updating silently; it now says to open the new link from the terminal.
+- The catalog said "Everything is selected" alongside "N are already in … and start unchecked"; it now says everything not yet copied is selected.
+- The route bar printed "null" next to Continue when the route wasn't changing.
+- `modelmover list --from sketchfab` asked for the Lepoly key too; it now needs only Sketchfab's.
+- `--source-account` on a folder said no account was saved; it now says a folder needs no keys. `list_platforms` (MCP) no longer says a folder's keys come from the environment.
+- `modelmover keys rename` with a platform renamed whichever of its accounts came first; it now takes an id or a name and refuses one that matches several. `keys forget` also takes a name. A wrong `keys` command is refused before the keychain is opened. `keys list` shows who each account is and when the environment overrides it.
+- The Node.js version check now runs before any other module loads (they were static imports, loaded first).
+- The command line hides keys, saved ones included, from its error messages, as the MCP server does. A keychain whose list can't be read is now reported, not skipped silently.
+- The CLI reference's Sketchfab → S3 and → CGTrader examples gave `--to` without `--from`, which is refused; it now lists the `keys` commands, `--source-account`, `--destination-account`, `--no-keychain` and the other variables. The CLI and MCP tests no longer read the keychain of the person running them.
+- The header's Lepoly library tab showed for every pair. It now shows only when you have a Lepoly account (as the source, the destination or simply held), named after the account (**Library · name**) when you have several; if it goes while you are on it, the app goes back to Copy.
+- Pairs other than Sketchfab → Lepoly no longer fall back to saying "Sketchfab" or "Lepoly": a blocked copy, the progress and status lines ("Copying", "the copy continues") and the empty library name the platforms in use.
+- Lepoly → Lepoly: viewing the original opened the destination account's asset; each side now uses its own account.
+- On the command line, `--from` without `--to` (or the reverse) no longer quietly picks Lepoly or Sketchfab for the other side; with neither, Sketchfab → Lepoly is still used, and a missing key now says to give `--from` and `--to`.
 - The viewer's loading bar no longer starts over with each chunk received, and zipped Lepoly versions show how much is left.
 - The Sketchfab client only follows a next-page link on Sketchfab's own API host, since the token goes with it.
 - The destination panel showed the word "null" for destinations with no extra options, such as a folder, a bucket or Google Drive.
@@ -14,10 +31,15 @@
 - The not-affiliated notice in the README, FAQ and NOTICE names every platform.
 
 ### Added
+- Help: **Security questions** (keys, encryption, the session link, other sites and programs, MCP, forgetting keys, environment vs saved keys), and a symptoms, causes and fixes table in **Troubleshooting**. Both are linked from the FAQ and the README.
+- **Remember on this computer** (off by default): a key is saved in the macOS Keychain, Windows Credential Manager or Linux Secret Service once its connection works, and is ready next time in the app, the command line and the MCP server. Environment variables win. The key reaches the keychain tool on standard input, never on a command line. `modelmover keys list | rename | forget | forget-all`, `--no-keychain`, `MODELMOVER_NO_KEYCHAIN=1`.
+- Several accounts per platform, saved separately with names you can change; `/api/accounts` lists them (never their keys), and saves, renames, forgets and uses them.
+- Account switchers in the header (From ⇄ To) replace the route menu: accounts grouped by platform with Ready / Key not working / Env, recent routes, search, keyboard (combobox), a bottom sheet on phones, and swap. A running copy is paused first, after asking. The **Accounts** panel adds accounts (key tested first), renames them, updates a key, turns Remember on or off, and forgets one or all. Statuses come from the program, which tests saved accounts at start. After a restart, the last route reconnects without the steps.
+- The steps you have done are buttons: go back to Route, Connect or Check. What still holds is kept (the picked models if the source is the same); a running copy is paused first, after asking.
 - 3D viewer closer to Sketchfab's quality: ambient occlusion, SMAA edge smoothing, sharpen, bloom and vignette; saturation, contrast and brightness; environment strength and blur; three adjustable lights; three CC0 photo environments (Poly Haven); a Sketchfab-like preset; looks saved per model, with "Save as my default"; material tweaks by name. See docs/viewer-scene.md for the scene format.
 - Comparing a Sketchfab original with its copy shows the Sketchfab side with that model's own Sketchfab settings (lighting, effects, camera), with a switch back to the default look. If they can't be read, the default look is used and a note says so.
 - The help panel slides in and out; the header stays at the top while scrolling.
-- `modelmover mcp`: an MCP server over stdio, with six tools (`list_platforms`, `list_models`, `plan_copy`, `start_copy`, `copy_status`, `stop_copy`). Keys come only from its environment and are redacted from anything it returns. See docs/help/mcp.md.
+- `modelmover mcp`: an MCP server over stdio, with eight tools (`list_platforms`, `list_accounts`, `list_models`, `get_sketchfab_scene`, `plan_copy`, `start_copy`, `copy_status`, `stop_copy`). Keys come only from its environment or the keychain, and are redacted from anything it returns, saved accounts' keys included. `list_accounts` names the saved accounts (never their keys); the settings `source-account` and `destination-account` choose one per side, as on the command line. `get_sketchfab_scene` returns a Sketchfab model's 3D settings as a `modelmover/scene@1` scene. The keychain is never read for the handshake or the tool list: saved keys on the first tool call, and the list of accounts once, then again only for `list_accounts` `refresh: true` or an account a tool names that isn't known yet (at most every 10 s), so an account saved in the app later works without a restart. Every tool has an `outputSchema`, and its structured result matches it (a failed call is text only). Progress (`notifications/progress`, at most four a second) for calls with a progress token: `start_copy` and `copy_status` with `wait_seconds`, and long reads. Cancellation (`notifications/cancelled`): a cancelled call gets no answer, and cancelling a waiting `start_copy` stops the copy as `stop_copy` does. Errors use the server's words (`settings["s3-bucket"]`, `list_accounts`) instead of the command line's. See docs/help/mcp.md.
 - Screenshots of each step of the app, and a "how to use it" for every platform in the README and its guide.
 - A guide to keeping your keys, with or without a password manager: pasting them into the app, a `.env` file, environment variables, or 1Password, Bitwarden, Doppler, Infisical, the macOS Keychain or `pass`.
 - Keys in the environment now fill in the app's connect steps for every platform, not only S3.

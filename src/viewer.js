@@ -360,8 +360,10 @@ export function createViewerRoutes({ get }) {
   }
 
   async function viewLepoly(req, res, assetId, versionWanted) {
-    const { session, lepoly: connectedLepoly } = get();
-    const lepoly = session.lepoly ?? connectedLepoly;
+    const { session, lepoly: connectedLepoly, lepolyOf } = get();
+    // ?side=source|destination: that side's Lepoly account (Lepoly → Lepoly has two).
+    const side = new URL(req.url, 'http://localhost').searchParams.get('side');
+    const lepoly = (side && lepolyOf?.(side)) || (session.lepoly ?? connectedLepoly);
     if (!lepoly) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect Lepoly first.');
     let versionId = versionWanted;
     if (versionWanted === 'current') {

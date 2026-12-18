@@ -22,15 +22,22 @@ export class UsageError extends Error {
 export const LEGACY = { from: 'sketchfab', to: 'lepoly' };
 
 /** The pair the options name, checked against what each provider can be. */
-export function pickPair(args) {
-  const from = (args.from ?? LEGACY.from).toLowerCase();
-  const to = (args.to ?? LEGACY.to).toLowerCase();
+export function pickPair(args, { listing = false } = {}) {
+  // With neither --from nor --to, the original pair (Sketchfab → Lepoly), so older scripts keep
+  // working. With only one, the other isn't guessed: copying somewhere unasked is worse than asking.
+  // `list` reads the source only, so --from alone is enough there.
+  if ((args.from === undefined) !== (args.to === undefined) && !(listing && args.to === undefined)) {
+    throw new UsageError(args.from === undefined ? 'Say where the models come from with --from as well (modelmover --help lists the platforms).' : 'Say where the models go with --to as well (modelmover --help lists the platforms).');
+  }
+  const defaulted = args.from === undefined && args.to === undefined;
+  const from = String(args.from ?? LEGACY.from).toLowerCase();
+  const to = String(args.to ?? LEGACY.to).toLowerCase();
   for (const [flag, id] of [['--from', from], ['--to', to]]) {
     if (!PROVIDERS[id]) throw new UsageError(`Unknown ${flag} "${id}". Use ${Object.keys(PROVIDERS).join(', ')}.`);
   }
   if (!PROVIDERS[from].capabilities.source) throw new UsageError(`${PROVIDERS[from].name} can’t be where models come from.`);
   if (!PROVIDERS[to].capabilities.destination) throw new UsageError(`${PROVIDERS[to].name} can’t be where models go.`);
-  return { from, to, legacy: from === LEGACY.from && to === LEGACY.to };
+  return { from, to, legacy: from === LEGACY.from && to === LEGACY.to, defaulted };
 }
 
 const expand = (path) => resolve(path.replace(/^~(?=$|[\\/])/, homedir()));
@@ -188,6 +195,74 @@ export function sideConfig(side, id, args, env = process.env) {
   throw new UsageError(`Unknown provider "${id}".`);
 }
 
+// The settings a saved account carries besides its keys (the bucket, the endpoint…), and the option
+// each one stands for. An option given on the command line wins over the saved value.
+const SAVED_SETTINGS = {
+  s3: { bucket: 's3-bucket', endpoint: 's3-endpoint', region: 's3-region', prefix: 's3-prefix' },
+  scenario: { projectId: 'scenario-project' },
+  unity: { projectId: 'unity-project' },
+  aps: { bucket: 'aps-bucket', prefix: 'aps-prefix' },
+  huggingface: { repo: 'hf-repo', repoType: 'hf-type', prefix: 'hf-prefix', branch: 'hf-branch' },
+  gdrive: { folder: 'gdrive-folder' },
+  dropbox: { path: 'dropbox-path' },
+  cgtrader: { category: 'cgtrader-category', subcategory: 'cgtrader-subcategory', license: 'cgtrader-license', price: 'cgtrader-price' },
+};
+
+/**
+ * Picks the saved account each side of `pair` uses, and puts its keys in the environment and its
+ * settings in the options (where no option was given). `saved` is what keychain.js withSavedKeys
+ * returns; `names` maps each platform's fields to the variables that hold them. The environment wins:
+ * a platform it sets takes nothing saved. One saved account is used as it is; with several, the
+ * command must name one (--source-account / --destination-account <name|id>). Resolves the
+ * environment and the options to use: { env, args }. Throws UsageError when the choice is unclear.
+ */
+export function useSavedAccounts(pair, args, saved, names) {
+  const env = { ...(saved?.env ?? {}) };
+  const out = { ...args };
+  const sides = pair.from === pair.to ? [[pair.from, ['source-account', 'destination-account']]] : [[pair.from, ['source-account']], [pair.to, ['destination-account']]];
+  for (const [id, flags] of sides) {
+    if (!id || !PROVIDERS[id]) continue;
+    const name = PROVIDERS[id].name;
+    const given = [...new Set(flags.map((f) => args[f]).filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim()))];
+    if (given.length > 1) throw new UsageError(`Both sides are ${name}, and the command line uses one ${name} account for both: give one --source-account or --destination-account.`);
+    const wanted = given[0];
+    const flag = flags.find((f) => args[f]) ?? flags[0];
+    const options = saved?.choices?.[id] ?? [];
+    const vars = Object.values(names[id] ?? {}).flat();
+    if (!vars.length) {
+      // A folder (local, Fab): no keys, so nothing is ever saved for it.
+      if (wanted) throw new UsageError(`${name} needs no keys, so it has no saved accounts: leave out --${flag}.`);
+      continue;
+    }
+    if (saved?.sources?.[id] === 'env') {
+      if (wanted) throw new UsageError(`The ${name} keys come from the environment (${vars.filter((v) => env[v]).join(', ')}), which wins over saved accounts. Unset them to use the saved account "${wanted}".`);
+      continue;
+    }
+    const listing = options.map((a) => `${a.label ? `"${a.label}" ` : ''}(${a.id})`).join(', ');
+    if (!options.length) {
+      if (wanted) throw new UsageError(`No ${name} account is saved on this computer, so --${flag} has nothing to choose from. See the saved ones with: modelmover keys list`);
+      continue;
+    }
+    let account = null;
+    if (wanted) {
+      const lower = wanted.toLowerCase();
+      const found = options.filter((a) => a.id === wanted || (a.label ?? '').toLowerCase() === lower);
+      if (found.length > 1) throw new UsageError(`${found.length} saved ${name} accounts are named "${wanted}". Give --${flag} the id instead: ${found.map((a) => a.id).join(', ')}.`);
+      if (!found.length) throw new UsageError(`No saved ${name} account has the name or id "${wanted}". Saved: ${listing}.`);
+      account = found[0];
+    } else if (options.length > 1) {
+      throw new UsageError(`${options.length} ${name} accounts are saved on this computer: ${listing}. Choose one with --${flag} <name|id>.`);
+    } else account = options[0];
+    for (const v of vars) delete env[v];
+    for (const [field, list] of Object.entries(names[id] ?? {})) if (account.credentials?.[field]) env[list[0]] = account.credentials[field];
+    for (const [field, option] of Object.entries(SAVED_SETTINGS[id] ?? {})) {
+      const value = account.credentials?.[field];
+      if ((out[option] === undefined || out[option] === null || out[option] === '') && typeof value === 'string' && value) out[option] = value;
+    }
+  }
+  return { env, args: out };
+}
+
 /** Both sides at once, with the checks that need both (one S3 side; a destination inside the source). */
 export async function pairConfig(pair, args, env = process.env) {
   const source = sideConfig('source', pair.from, args, env);
@@ -271,9 +346,9 @@ export async function connectSource(id, args, env = process.env) {
   return connected('source', id, config);
 }
 
-/** `list` for any source but Sketchfab. */
-export async function runList(pair, args) {
-  const source = await connectSource(pair.from, args);
+/** `list` for any source but Sketchfab. `env` holds the keys (the environment, plus saved ones). */
+export async function runList(pair, args, env = process.env) {
+  const source = await connectSource(pair.from, args, env);
   const models = await source.listModels();
   let total = 0;
   for (const model of models) {
@@ -361,8 +436,8 @@ export async function prepareTransfer(pair, args, { env = process.env, log } = {
 }
 
 /** `migrate` for any pair but Sketchfab → Lepoly. Resolves with the exit code. */
-export async function runTransfer(pair, args) {
-  const { source, destination, library, models, transfer, options, dryRun } = await prepareTransfer(pair, args);
+export async function runTransfer(pair, args, env = process.env) {
+  const { source, destination, library, models, transfer, options, dryRun } = await prepareTransfer(pair, args, { env });
 
   console.log(`\n${bold(where(source))} → ${bold(library ? `${library.name} in ${destination.name}` : where(destination))}`);
   if (destination.plan?.name) console.log(dim(`${destination.name} ${destination.plan.name} plan.`));

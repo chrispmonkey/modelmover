@@ -20,14 +20,16 @@ import { HorizontalBlurShader } from '/vendor/three/examples/jsm/shaders/Horizon
 import { VerticalBlurShader } from '/vendor/three/examples/jsm/shaders/VerticalBlurShader.js';
 import { HDRLoader } from '/vendor/three/examples/jsm/loaders/HDRLoader.js';
 import { EffectComposer } from '/vendor/three/examples/jsm/postprocessing/EffectComposer.js';
-import { Pass } from '/vendor/three/examples/jsm/postprocessing/Pass.js';
+import { Pass, FullScreenQuad } from '/vendor/three/examples/jsm/postprocessing/Pass.js';
 import { GTAOPass } from '/vendor/three/examples/jsm/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from '/vendor/three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from '/vendor/three/examples/jsm/postprocessing/OutputPass.js';
-import { ShaderPass } from '/vendor/three/examples/jsm/postprocessing/ShaderPass.js';
 import { SMAAPass } from '/vendor/three/examples/jsm/postprocessing/SMAAPass.js';
 import { dropdown } from '/menu.js';
-import { DEFAULT_LIGHTS, SKETCHFAB_LIKE, fromSketchfabOptions, readScene } from '/sketchfab-scene.js';
+import { DEFAULT_LIGHTS, IDENTITY, MATCAP_IDS, SHADING_TYPES, SKETCHFAB_LIKE, cleanOrientation, fromSketchfabOptions, paneLook, presetIsOn, readScene, toHex, withOverride } from '/sketchfab-scene.js';
+import { MaterialsController } from '/viewer-materials.js';
+import { DOF_MAX_BLUR, QUALITY, balanceControls, createEffectPasses, effectControls, effectNeeds, grainFrame, setFinishUniforms } from '/viewer-effects.js';
+import { Matcaps, SlotShading, fileOrientation, modelControls, orientPivot, pivotOrientation } from '/viewer-shading.js';
 
 const LIBS = '/vendor/three/examples/jsm/libs';
 const PENDING_AFTER = 300;
@@ -75,6 +77,7 @@ const ICONS = {
   chevron: '<path d="m8 6 4 4-4 4"/>',
   compare: '<path d="M3.5 4.5h13v11h-13z"/><path d="M10 2.5v15"/>',
   swap: '<path d="M4 7h11l-3-3M16 13H5l3 3"/>',
+  check: '<path d="m4.5 10.5 3.5 3.5 7.5-8"/>',
 };
 function icon(name, size = 20) {
   const span = h('span', { class: 'vw-ico', 'aria-hidden': 'true' });
@@ -141,6 +144,8 @@ function keepFocus(container, fn) {
   restore();
 }
 
+const SCRATCH = new THREE.Vector3(); // for per-frame sums: no allocation while drawing
+
 class ViewError extends Error {
   constructor(code, message) {
     super(message);
@@ -156,6 +161,9 @@ class ViewError extends Error {
 // Viewer preferences (grid, axes, comparison layout) are one setting for all models.
 
 const MODEL_STORE = 'sf2lp.viewer.models';
+// Your changes over a file's own settings (a Sketchfab model's), per file: kept apart from the model's
+// look, so they never leak into the default look or the other pane.
+const PANE_STORE = 'sf2lp.viewer.panes';
 const MODEL_LIMIT = 200; // models remembered; the least recently changed go first
 
 const DEFAULTS = {
@@ -169,6 +177,7 @@ const DEFAULTS = {
   bgColor: '#7a7570',
   shadow: true,
   shadowOpacity: 0.55,
+  shadowSoftness: 0.5,
   lights: DEFAULT_LIGHTS,
   ao: false,
   aoIntensity: 0.5,
@@ -185,24 +194,84 @@ const DEFAULTS = {
   saturation: 1,
   contrast: 0,
   brightness: 0,
+  // Depth of field: focus is a point in the model's space (null: what the camera turns around).
+  dof: false,
+  dofFocus: null,
+  dofAperture: 0.5,
+  dofBlurNear: 0.5,
+  dofBlurFar: 0.5,
+  ssr: false,
+  ssrIntensity: 1,
+  grain: false,
+  grainAmount: 0.15,
+  grainAnimated: false,
+  chromatic: false,
+  chromaticAmount: 0.05,
+  colorBalance: false,
+  balanceShadows: [0, 0, 0],
+  balanceMidtones: [0, 0, 0],
+  balanceHighlights: [0, 0, 0],
+  // Shading and the model (Sketchfab's 3D settings, General). Orientation null: as the file stands.
+  shading: 'lit',
+  matcap: 'clay',
+  vertexColors: true,
+  wireframe: false,
+  wireColor: 'auto', // the theme's line colour
+  wireOpacity: 0.32,
+  pointSize: 1, // glTF's points are a pixel
+  orientation: null,
   grid: false,
   axes: false,
   bounds: false,
   dimensions: false,
   mode: 'lit',
-  wire: false,
   fov: 35,
   autoRotate: false,
   layout: 'split',
 };
+const FX_KEYS = [
+  'dof', 'dofFocus', 'dofAperture', 'dofBlurNear', 'dofBlurFar', 'ssr', 'ssrIntensity', 'grain', 'grainAmount', 'grainAnimated', 'chromatic', 'chromaticAmount',
+  'colorBalance', 'balanceShadows', 'balanceMidtones', 'balanceHighlights',
+];
+const MODEL_KEYS = ['shading', 'matcap', 'vertexColors', 'wireframe', 'wireColor', 'wireOpacity', 'pointSize', 'orientation'];
 const LOOK = [
-  'env', 'envRotation', 'envIntensity', 'envBlur', 'exposure', 'toneMapping', 'background', 'bgColor', 'shadow', 'shadowOpacity', 'lights',
+  'env', 'envRotation', 'envIntensity', 'envBlur', 'exposure', 'toneMapping', 'background', 'bgColor', 'shadow', 'shadowOpacity', 'shadowSoftness', 'lights',
   'ao', 'aoIntensity', 'aoRadius', 'bloom', 'bloomStrength', 'bloomRadius', 'bloomThreshold', 'sharpen', 'vignette', 'vignetteAmount', 'vignetteHardness', 'smaa',
-  'saturation', 'contrast', 'brightness', 'fov',
+  'saturation', 'contrast', 'brightness', 'fov', ...FX_KEYS, ...MODEL_KEYS,
 ];
 const PREFS = ['grid', 'axes', 'layout'];
-const EFFECT_KEYS = ['ao', 'aoIntensity', 'aoRadius', 'bloom', 'bloomStrength', 'bloomRadius', 'bloomThreshold', 'sharpen', 'vignette', 'vignetteAmount', 'vignetteHardness', 'smaa', 'saturation', 'contrast', 'brightness'];
+const PRESET = readScene(SKETCHFAB_LIKE).settings; // "Sketchfab-like", as settings
+const EFFECT_KEYS = ['ao', 'aoIntensity', 'aoRadius', 'bloom', 'bloomStrength', 'bloomRadius', 'bloomThreshold', 'sharpen', 'vignette', 'vignetteAmount', 'vignetteHardness', 'smaa', 'saturation', 'contrast', 'brightness', ...FX_KEYS];
+const isShift = (v) => Array.isArray(v) && v.length === 3 && v.every((c) => Number.isFinite(c) && Math.abs(c) <= 1);
+/** Look values whose type alone doesn't say they make sense (arrays, nullables, lists). */
+const VALID = {
+  orientation: (v) => v === null || cleanOrientation(v) !== undefined,
+  dofFocus: (v) => v === null || (Array.isArray(v) && v.length === 3 && v.every(Number.isFinite)),
+  balanceShadows: isShift,
+  balanceMidtones: isShift,
+  balanceHighlights: isShift,
+  wireColor: (v) => v === 'auto' || toHex(v) === v,
+  shading: (v) => SHADING_TYPES.includes(v),
+  matcap: (v) => MATCAP_IDS.includes(v),
+};
 
+/** The ranges the Look panel's controls (and scene@1) allow: a saved value outside is brought inside. */
+const RANGES = {
+  fov: [10, 90], envIntensity: [0, 4], envBlur: [0, 1], exposure: [-3, 3], shadowOpacity: [0, 1], shadowSoftness: [0, 1],
+  aoIntensity: [0, 1], aoRadius: [0.01, 1], bloomStrength: [0, 3], bloomRadius: [0, 1], bloomThreshold: [0, 4], sharpen: [0, 1],
+  vignetteAmount: [0, 1], vignetteHardness: [0, 1], saturation: [0, 2], contrast: [-1, 1], brightness: [-0.5, 0.5],
+  dofAperture: [0, 1], dofBlurNear: [0, 1], dofBlurFar: [0, 1], ssrIntensity: [0, 1], grainAmount: [0, 1], chromaticAmount: [0, 1],
+  wireOpacity: [0, 1], pointSize: [0.5, 20],
+};
+const inRange = (key, v) => (RANGES[key] ? Math.min(RANGES[key][1], Math.max(RANGES[key][0], v)) : key === 'envRotation' ? ((v % 360) + 360) % 360 : v);
+/** A saved light, if it makes sense: on or off, a '#rrggbb' colour, numbers in the panel's ranges. */
+function cleanLight(l) {
+  if (!l || typeof l !== 'object' || typeof l.enabled !== 'boolean' || ![l.intensity, l.azimuth, l.elevation].every(Number.isFinite)) return null;
+  const color = toHex(l.color);
+  if (!color) return null;
+  const azimuth = ((((l.azimuth + 180) % 360) + 360) % 360) - 180;
+  return { enabled: l.enabled, color, intensity: Math.min(20, Math.max(0, l.intensity)), azimuth: azimuth === -180 ? 180 : azimuth, elevation: Math.min(90, Math.max(-90, l.elevation)) };
+}
 const copy = (value) => (value && typeof value === 'object' ? JSON.parse(JSON.stringify(value)) : value);
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 function readStore(key) {
@@ -218,16 +287,26 @@ function writeStore(key, value) {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {}
 }
-/** Saved look values, kept only when they still make sense (an old or hand-edited store is skipped). */
+/**
+ * Saved look values, kept only when they still make sense (an old or hand-edited store is skipped):
+ * names the viewer knows (not ones every object inherits, like "constructor"), numbers brought into
+ * the panel's ranges.
+ */
 function cleanLook(saved, keys = LOOK) {
   const out = {};
   for (const key of keys) {
-    if (!(key in saved)) continue;
+    if (!Object.hasOwn(saved, key)) continue;
     const value = saved[key];
     if (key === 'lights') {
-      const ok = Array.isArray(value) && value.length === DEFAULT_LIGHTS.length && value.every((l) => l && typeof l === 'object' && typeof l.enabled === 'boolean' && typeof l.color === 'string' && [l.intensity, l.azimuth, l.elevation].every(Number.isFinite));
-      if (ok) out.lights = copy(value);
-    } else if (key === 'env' ? value in ENVIRONMENTS : typeof value === typeof DEFAULTS[key] && (typeof value !== 'number' || Number.isFinite(value))) out[key] = value;
+      const lights = Array.isArray(value) && value.length === DEFAULT_LIGHTS.length ? value.map(cleanLight) : null;
+      if (lights?.every(Boolean)) out.lights = lights;
+    } else if (VALID[key]) {
+      if (VALID[key](value)) out[key] = copy(value);
+    } else if (key === 'env' || key === 'toneMapping' || key === 'background') {
+      if (typeof value === 'string' && Object.hasOwn(key === 'env' ? ENVIRONMENTS : key === 'toneMapping' ? TONE_MAPPINGS : BACKGROUNDS, value)) out[key] = value;
+    } else if (key === 'bgColor') {
+      if (toHex(value)) out.bgColor = toHex(value);
+    } else if (typeof value === typeof DEFAULTS[key] && (typeof value !== 'number' || Number.isFinite(value))) out[key] = typeof value === 'number' ? inRange(key, value) : value;
   }
   return out;
 }
@@ -241,18 +320,18 @@ function savePrefs(settings) {
 function saveDefaultLook(settings) {
   writeStore(STORE, { ...readStore(STORE), ...Object.fromEntries(LOOK.map((k) => [k, copy(settings[k])])) });
 }
-function loadModelLook(key) {
-  const entry = key ? readStore(MODEL_STORE)[key] : null;
-  return entry && typeof entry.look === 'object' ? cleanLook(entry.look) : {};
+function loadModelLook(key, store = MODEL_STORE) {
+  const entry = key ? readStore(store)[key] : null;
+  return entry?.look && typeof entry.look === 'object' && !Array.isArray(entry.look) ? cleanLook(entry.look) : {};
 }
-function saveModelLook(key, look) {
+function saveModelLook(key, look, store = MODEL_STORE) {
   if (!key) return;
-  const all = readStore(MODEL_STORE);
+  const all = readStore(store);
   if (Object.keys(look).length) all[key] = { look, at: Date.now() };
   else delete all[key];
   const keys = Object.keys(all);
-  if (keys.length > MODEL_LIMIT) for (const old of keys.sort((a, b) => (all[a].at ?? 0) - (all[b].at ?? 0)).slice(0, keys.length - MODEL_LIMIT)) delete all[old];
-  writeStore(MODEL_STORE, all);
+  if (keys.length > MODEL_LIMIT) for (const old of keys.sort((a, b) => (all[a]?.at ?? 0) - (all[b]?.at ?? 0)).slice(0, keys.length - MODEL_LIMIT)) delete all[old];
+  writeStore(store, all);
 }
 /**
  * Which model the viewer shows, for its saved look: the caller's own key when it gives one, else from
@@ -274,7 +353,10 @@ const TONE_MAPPINGS = {
   neutral: { label: 'Neutral', hint: 'Khronos PBR Neutral: true to the colours', value: THREE.NeutralToneMapping },
   agx: { label: 'AgX', hint: 'Soft highlights, film-like', value: THREE.AgXToneMapping },
   aces: { label: 'ACES Filmic', hint: 'Punchy contrast', value: THREE.ACESFilmicToneMapping },
-  none: { label: 'None', hint: 'Linear, clipped', value: THREE.NoToneMapping },
+  reinhard: { label: 'Reinhard', hint: 'Gentle, flattens bright parts', value: THREE.ReinhardToneMapping },
+  cineon: { label: 'Filmic (Cineon)', hint: 'Hejl and Burgess-Dawson’s curve: Sketchfab’s Filmic', value: THREE.CineonToneMapping },
+  linear: { label: 'Linear', hint: 'Exposure, then clipped', value: THREE.LinearToneMapping },
+  none: { label: 'None', hint: 'No curve and no exposure, clipped', value: THREE.NoToneMapping },
 };
 const BACKGROUNDS = {
   neutral: 'Neutral',
@@ -306,8 +388,6 @@ const VIEWS = [
   { value: 'bottom', label: 'Bottom', key: '6', dir: [0, -1, 0.0001] },
   { value: 'three-quarter', label: 'Three-quarter', key: '0', dir: [1, 0.55, 1.35] },
 ];
-// Lists like "rough 1.00 · double-sided" wrap between items, never inside one.
-const keepTogether = (items) => items.map((item) => String(item).replace(/ /g, '\u00a0'));
 const TEXTURE_SLOTS = [
   ['map', 'Base colour'],
   ['normalMap', 'Normal'],
@@ -510,6 +590,7 @@ class ContactShadow {
     this.plane.scale.y = -1;
     this.blurPlane = new THREE.Mesh(this.geometry);
     this.blurPlane.visible = false;
+    this.blur = 2.2;
     this.group.add(this.plane, this.blurPlane);
     this.camera = new THREE.OrthographicCamera(-0.5, 0.5, 0.5, -0.5, 0, 1);
     this.camera.rotation.x = Math.PI / 2;
@@ -530,7 +611,11 @@ class ContactShadow {
     this.blurPlane.scale.set(span, 1, span);
     Object.assign(this.camera, { left: -span / 2, right: span / 2, top: span / 2, bottom: -span / 2, near: 0, far: Math.max(size.y, 1e-4) * 1.05 });
     this.camera.updateProjectionMatrix();
-    this.blur = 2.2;
+  }
+
+  /** Softness 0…1 → the blur's reach: 0.5 is the shadow as it always was. */
+  static blurFor(softness) {
+    return 2.2 * 4 ** ((Number.isFinite(softness) ? softness : 0.5) * 2 - 1);
   }
 
   render(renderer, scene) {
@@ -588,10 +673,15 @@ class ContactShadow {
 // the graphics card's own edge smoothing). With any on, it draws through three's EffectComposer, into
 // half-float targets so the light stays linear and unclipped until the end:
 //
-//   the views (one model, or two compared) → ambient occlusion (GTAO) → bloom
+//   the views (one model, or two compared) → ambient occlusion (GTAO) → reflections (SSR)
+//     → depth of field → bloom
 //     → OutputPass: tone mapping and sRGB, once
-//     → the finish: sharpen, colour (saturation, contrast, brightness), the background, vignette
+//     → the finish: sharpen, colour (saturation, contrast, brightness, colour balance), the background,
+//       chromatic aberration, vignette, grain
 //     → SMAA edge smoothing
+//
+// Reflections and depth of field read the scene's depth: then the views draw into a target with a depth
+// texture of its own (see ViewsPass). Each pass is made only when a pane needs it, and freed with it.
 //
 // Colour is graded after tone mapping, on display values, as Sketchfab does; edge smoothing runs last,
 // on the final image, where SMAA expects it.
@@ -604,72 +694,35 @@ class ContactShadow {
 // The scene is drawn with a clear, transparent background and the stage colour goes in under it at the
 // finish, so tone mapping and grading never shift the colour you picked, exactly as on the fast path.
 
-const FinishShader = {
-  name: 'ViewerFinishShader',
-  uniforms: {
-    tDiffuse: { value: null },
-    texel: { value: new THREE.Vector2(1, 1) },
-    sharpen: { value: 0 },
-    saturation: { value: 1 },
-    contrast: { value: 0 },
-    brightness: { value: 0 },
-    vignette: { value: 0 },
-    hardness: { value: 0.5 },
-    background: { value: new THREE.Color() },
-    backgroundAlpha: { value: 1 },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
-    }`,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform vec2 texel;
-    uniform float sharpen, saturation, contrast, brightness, vignette, hardness, backgroundAlpha;
-    uniform vec3 background;
-    varying vec2 vUv;
+// The finish (sharpen, colour, colour balance, chromatic aberration, vignette, grain), depth of field and
+// reflections are in web/viewer-effects.js.
 
-    vec3 grade( vec3 c ) {
-      c += brightness;
-      c = ( c - 0.5 ) * ( 1.0 + contrast ) + 0.5;
-      float luma = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
-      return clamp( mix( vec3( luma ), c, saturation ), 0.0, 1.0 );
-    }
-
-    void main() {
-      vec4 c = texture2D( tDiffuse, vUv );
-      if ( sharpen > 0.0 ) {
-        vec4 around = texture2D( tDiffuse, vUv + vec2( texel.x, 0.0 ) ) + texture2D( tDiffuse, vUv - vec2( texel.x, 0.0 ) )
-          + texture2D( tDiffuse, vUv + vec2( 0.0, texel.y ) ) + texture2D( tDiffuse, vUv - vec2( 0.0, texel.y ) );
-        c = max( c + sharpen * ( 4.0 * c - around ), 0.0 );
-      }
-      // The image is premultiplied (the clear was transparent): grade the colour, not its coverage.
-      float a = clamp( c.a, 0.0, 1.0 );
-      vec3 rgb = c.rgb;
-      if ( a > 0.004 ) rgb = grade( c.rgb / a ) * a;
-      rgb += background * backgroundAlpha * ( 1.0 - a );
-      float alpha = a + backgroundAlpha * ( 1.0 - a );
-      if ( vignette > 0.0 ) {
-        float d = length( vUv - 0.5 ) * 1.41421356;
-        rgb *= 1.0 - vignette * smoothstep( mix( 0.1, 0.8, hardness ), mix( 1.6, 1.05, hardness ), d );
-      }
-      gl_FragColor = vec4( rgb, alpha );
-    }`,
-};
-
-/** The composer's first pass: the viewer's own drawing (one model or two), into the composer's buffer. */
+/**
+ * The composer's first pass: the viewer's own drawing (one model or two), into the composer's buffer.
+ * With `depth` (a DepthTarget, when depth of field or reflections are on) it draws into that target,
+ * whose depth texture the later passes read, and copies the colour into the composer's buffer.
+ */
 class ViewsPass extends Pass {
-  constructor(viewer) {
+  constructor(viewer, depth = null) {
     super();
     this.viewer = viewer;
+    this.depth = depth;
     this.needsSwap = false;
+  }
+
+  setSize(width, height) {
+    this.depth?.setSize(width, height);
   }
 
   render(renderer, writeBuffer, readBuffer) {
     const viewer = this.viewer;
-    viewer.drawView(viewer.composedView, viewer.frameWidth, viewer.frameHeight, readBuffer);
+    if (!this.depth) return viewer.drawView(viewer.composedView, viewer.frameWidth, viewer.frameHeight, readBuffer);
+    viewer.drawView(viewer.composedView, viewer.frameWidth, viewer.frameHeight, this.depth.target);
+    this.depth.copyTo(renderer, readBuffer);
+  }
+
+  dispose() {
+    this.depth?.dispose();
   }
 }
 
@@ -695,6 +748,13 @@ class ViewerGTAO extends GTAOPass {
       object.visible = false;
       this._visibilityCache.push(object);
     }
+  }
+
+  // three's GTAOPass.dispose frees neither of these two (each effect toggle would leak a program's worth).
+  dispose() {
+    super.dispose();
+    this.gtaoMaterial?.dispose();
+    this.blendMaterial?.dispose();
   }
 }
 
@@ -849,6 +909,12 @@ class Slot {
     this.helpers = new THREE.Scene();
     this.shadow = new ContactShadow();
     this.scene.add(this.shadow.group);
+    // The model hangs from a pivot, which the look's orientation turns (the file's nodes stay as they are).
+    this.pivot = new THREE.Group();
+    this.pivot.name = 'vw-pivot';
+    this.scene.add(this.pivot);
+    this.shading = new SlotShading(THREE, viewer.matcaps); // shadeless, matcap, vertex colours, points, wireframe
+    this.baked = null; // the orientation the file already carries (a Sketchfab download's)
     // Up to three directional lights over the environment; they cast no shadows (the ground shadow does).
     this.lights = DEFAULT_LIGHTS.map(() => {
       const light = new THREE.DirectionalLight(0xffffff, 0);
@@ -863,8 +929,8 @@ class Slot {
     this.mixer = null;
     this.action = null;
     this.pristine = new Map(); // mesh → the file's own material(s)
-    this.originals = new Map(); // mesh → what Lit mode shows: the file's, or copies tweaked by a saved scene
-    this.tweaked = new Map(); // the file's material → its tweaked copy
+    this.originals = new Map(); // mesh → what Lit mode shows: the file's, or copies with material changes
+    this.mats = viewer.materialsCtl.forSlot(this); // those copies (web/viewer-materials.js)
     this.modeMaterials = new Map(); // material → { mode → material }
     this.highlighted = new Set();
     this.measures = [];
@@ -874,7 +940,8 @@ class Slot {
     this.state = 'empty'; // empty · loading · ready · error · stopped
     this.status = h('div', { class: 'vw-status', hidden: true, role: 'status' });
     this.caption = h('div', { class: `vw-caption vw-caption-${side}`, hidden: true });
-    // A pane's own scene (a Sketchfab model's settings): { read, active, label, camera }.
+    // A pane's own scene (a Sketchfab model's settings): { read, active, label, key, overrides }.
+    // overrides are your changes over it, kept per file under key (see Viewer.setLook).
     this.paneScene = null;
     this.look = null; // the settings this pane is drawn with
     this.clear = [new THREE.Color(0), 0];
@@ -930,11 +997,15 @@ class Slot {
       this.info = analyze(gltf, fetched);
       this.origin = fetched;
       this.model.traverse((o) => {
+        if (o.geometry?.attributes?.color) this.info.vertexColors = true;
         if (!o.isMesh) return;
         this.pristine.set(o, o.material);
         this.originals.set(o, o.material);
       });
-      this.scene.add(this.model);
+      this.info.fileBox = this.info.box.clone();
+      this.info.fileSize = this.info.size.clone();
+      this.baked = fileOrientation(THREE, gltf);
+      this.pivot.add(this.model);
       if (gltf.animations.length) {
         this.mixer = new THREE.AnimationMixer(this.model);
       }
@@ -1080,39 +1151,53 @@ class Slot {
 
   applyMode(mode) {
     this.mode = mode;
+    const look = this.look ?? this.viewer.settings;
     for (const [mesh, lit] of this.originals) {
       const original = this.pristine.get(mesh);
-      mesh.material = mode === 'lit' ? lit : Array.isArray(original) ? original.map((m) => this.modeMaterial(m, mode)) : this.modeMaterial(original, mode);
+      if (mode === 'lit') mesh.material = Array.isArray(lit) ? lit.map((m) => this.shading.material(m, look)) : this.shading.material(lit, look);
+      else mesh.material = Array.isArray(original) ? original.map((m) => this.modeMaterial(m, mode)) : this.modeMaterial(original, mode);
     }
   }
 
+  /** The look's shading (lit, shadeless, matcap; vertex colours; point size), when it changed. */
+  applyShading(look) {
+    const sig = `${look.shading}|${look.matcap}|${look.vertexColors}|${look.pointSize}`;
+    if (sig === this.shadingSig || !this.model) return;
+    this.shadingSig = sig;
+    this.applyMode(this.mode ?? 'lit');
+    this.shading.applyPoints(this.model, look);
+  }
+
   /**
-   * Material changes from a saved scene, by material name: normal (or bump) strength, emissive
-   * intensity, double-sided. Each changed material is a copy, so the file's own materials (and any
+   * Turns the model to the look's orientation, less what the file already carries; its bounds, ground
+   * shadow and helpers follow. Returns whether it turned (the viewer then frames it again).
+   */
+  applyOrientation(look) {
+    if (!this.model) return false;
+    const turn = pivotOrientation(look.orientation, this.baked ?? undefined);
+    if (this.shading.turn && turn.every((v, i) => Math.abs(v - this.shading.turn[i]) < 1e-9)) return false;
+    const first = !this.shading.turn;
+    this.shading.turn = turn;
+    const box = orientPivot(THREE, this.pivot, this.info.fileBox, turn, { precise: this.info.stats.vertices < 1.5e6 });
+    this.info.box = box;
+    this.info.size = box.isEmpty() ? new THREE.Vector3() : box.getSize(new THREE.Vector3());
+    this.shadow.fit(box);
+    this.shadowDirty = true;
+    this.buildHelpers(this.viewer.settings, this.viewer.theme);
+    return !(first && turn.every((v, i) => Math.abs(v - (i % 5 === 0 ? 1 : 0)) < 1e-9));
+  }
+
+  /**
+   * Material changes, by material name, in layers (a saved scene's, Sketchfab's, yours: see
+   * web/viewer-materials.js). Each changed material is a copy, so the file's own materials (and any
    * other model or view sharing them) stay as they were. Returns how many materials changed.
    */
-  tweakMaterials(tweaks) {
-    for (const copy of this.tweaked.values()) copy.dispose(); // textures are the file's: kept
-    this.tweaked.clear();
-    const byName = new Map((tweaks ?? []).map((t) => [t.name, t]));
-    const tweak = (material) => {
-      const t = byName.get(material.name);
-      if (!t) return material;
-      if (this.tweaked.has(material)) return this.tweaked.get(material);
-      const made = material.clone();
-      if (t.bumpScale != null) {
-        if (made.normalMap && made.normalScale) made.normalScale.set((Math.sign(made.normalScale.x) || 1) * t.bumpScale, (Math.sign(made.normalScale.y) || 1) * t.bumpScale);
-        else if (made.bumpMap) made.bumpScale = t.bumpScale;
-      }
-      if (t.emissiveIntensity != null && 'emissiveIntensity' in made) made.emissiveIntensity = t.emissiveIntensity;
-      if (t.doubleSided != null) made.side = t.doubleSided ? THREE.DoubleSide : THREE.FrontSide;
-      this.tweaked.set(material, made);
-      return made;
-    };
-    for (const [mesh, original] of this.pristine) this.originals.set(mesh, Array.isArray(original) ? original.map(tweak) : tweak(original));
+  tweakMaterials(layers) {
+    const changed = this.mats.apply(layers ?? []);
+    this.shading.clearVariants(); // made again from the new materials
     this.applyMode(this.mode ?? 'lit');
     this.shadowDirty = true;
-    return this.tweaked.size;
+    return changed;
   }
 
   // Helpers -----------------------------------------------------------------------------------------
@@ -1234,12 +1319,23 @@ class Slot {
     this.sceneController?.abort();
     this.sceneController = null;
     this.paneScene = null;
+    // "Sketchfab-like" off goes back to the look before it was on: for this pane's file, not the next one.
+    this.viewer.presetBefore?.delete(this);
     this.note.hidden = true;
     this.badge.hidden = true;
     this.clearMeasures();
     this.highlight([]);
+    this.viewer.materialsCtl?.forgetSlot(this);
     if (this.model) {
-      this.scene.remove(this.model);
+      // The shading's copies go first, and the meshes back to the file's materials, so freeing the
+      // file's never reaches the shared matcaps.
+      this.shading.dispose();
+      for (const [mesh, original] of this.pristine) mesh.material = original;
+      this.pivot.remove(this.model);
+      this.pivot.matrix.identity();
+      this.pivot.updateMatrixWorld(true);
+      this.shadingSig = null;
+      this.baked = null;
       this.mixer?.stopAllAction();
       if (this.mixer) this.mixer.uncacheRoot(this.model);
       const seen = new Set([this.viewer.shared.wireOnly]);
@@ -1247,13 +1343,12 @@ class Slot {
       // Generated textures are shared: keep them.
       seen.add(this.viewer.shared.matcap).add(this.viewer.shared.checker);
       for (const original of this.pristine.values()) for (const m of [].concat(original)) disposeMaterial(m, seen);
-      for (const m of this.tweaked.values()) disposeMaterial(m, seen);
       disposeTree(this.model, seen);
     }
+    this.mats.dispose(); // the copies (their textures are the file's, freed above, or its own)
     this.modeMaterials.clear();
     this.pristine.clear();
     this.originals.clear();
-    this.tweaked.clear();
     this.model = this.gltf = this.info = this.mixer = this.action = this.origin = null;
     this.state = 'empty';
     this.source = null;
@@ -1349,6 +1444,8 @@ class Viewer {
     this.cleanups = [];
     this.envCache = new Map();
     this.sceneSide = 'a';
+    this.lookSide = 'a'; // which pane the Look panel shows and edits, when comparing
+    this.presetBefore = new Map(); // target → its look before "Sketchfab-like" was switched on
     this.buildDom();
     this.inertPage();
     // The page behind keeps its scroll position but can't scroll, and its scrollbar doesn't show through.
@@ -1414,10 +1511,14 @@ class Viewer {
       matcap: makeMatcap(),
       checker: makeChecker(),
       wireOnly: new THREE.MeshBasicMaterial({ wireframe: true, color: 0x000000 }),
-      wireOver: new THREE.MeshBasicMaterial({ wireframe: true, color: 0x000000, transparent: true, opacity: 0.32, depthWrite: false }),
       highlight: new THREE.MeshBasicMaterial({ color: 0x3d7bff, transparent: true, opacity: 0.4, depthWrite: false, depthFunc: THREE.LessEqualDepth, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
       dot: new THREE.SpriteMaterial({ map: canvasTexture(64, (x) => ((x.fillStyle = '#fff'), x.beginPath(), x.arc(32, 32, 24, 0, Math.PI * 2), x.fill(), (x.lineWidth = 8), (x.strokeStyle = '#1b1a19'), x.stroke())), sizeAttenuation: false, depthTest: false, transparent: true }),
     };
+    this.materialsCtl = new MaterialsController({ THREE, viewer: this, h, icon });
+    this.matcaps = new Matcaps(THREE);
+    this.fx = createEffectPasses({ THREE, Pass, FullScreenQuad });
+    this.motion = matchMedia('(prefers-reduced-motion: reduce)');
+    this.grainSeed = 0;
     this.a = new Slot(this, 'a');
     this.b = new Slot(this, 'b');
     this.stage.append(this.a.status, this.b.status, this.a.caption, this.b.caption, this.a.badge, this.b.badge, this.a.note, this.b.note);
@@ -1442,6 +1543,20 @@ class Viewer {
     const onFullscreen = () => this.syncTop();
     document.addEventListener('fullscreenchange', onFullscreen);
     this.cleanups.push(() => document.removeEventListener('fullscreenchange', onFullscreen));
+    // The window moved to a screen of another pixel density (or the page zoom changed): the canvas's
+    // size in CSS pixels may not change, so the ResizeObserver would not say so.
+    let density = null;
+    const watchDensity = () => {
+      density?.removeEventListener('change', onDensity);
+      density = matchMedia(`(resolution: ${devicePixelRatio || 1}dppx)`);
+      density.addEventListener('change', onDensity);
+    };
+    const onDensity = () => {
+      watchDensity();
+      this.resize();
+    };
+    watchDensity();
+    this.cleanups.push(() => density?.removeEventListener('change', onDensity));
     this.canvas.addEventListener('webglcontextlost', (event) => {
       event.preventDefault();
       this.stageMessage('The graphics card dropped this view (it may be busy or out of memory). Close the viewer and open it again.');
@@ -1467,7 +1582,6 @@ class Viewer {
     };
     if (this.shared) {
       this.shared.wireOnly.color.copy(this.theme.wire);
-      this.shared.wireOver.color.copy(this.theme.wire);
       this.shared.highlight.color.copy(this.theme.measure);
     }
   }
@@ -1478,7 +1592,7 @@ class Viewer {
    * pane shows are kept; the rest are freed (see pruneEnvironments).
    */
   environment(key, slot) {
-    const spec = ENVIRONMENTS[key] ? key : 'room';
+    const spec = Object.hasOwn(ENVIRONMENTS, key) ? key : 'room';
     if (this.envCache.has(spec)) return { key: spec, texture: this.envCache.get(spec).texture };
     if (ENVIRONMENTS[spec].file) {
       this.loadEnvironment(spec);
@@ -1529,12 +1643,18 @@ class Viewer {
     this.syncFov();
     this.composerStale = true;
     this.syncBadges();
+    this.syncLookHead?.();
   }
 
-  /** The lens: the viewer's, or a single pane's own (two panes share one camera, so one lens). */
+  /** The field of view framing works with: the left pane's (the one the camera starts from). */
+  lensFov() {
+    return (this.a?.look ?? this.settings).fov;
+  }
+
+  /** The lens between frames: the left pane's (each view sets its own as it draws: see setAspect). */
   syncFov() {
     if (!this.persp) return;
-    const fov = this.comparing() ? this.settings.fov : (this.a.look ?? this.settings).fov;
+    const fov = (this.a.look ?? this.settings).fov;
     if (this.persp.fov === fov) return;
     this.persp.fov = fov;
     this.persp.updateProjectionMatrix();
@@ -1560,9 +1680,10 @@ class Viewer {
       });
       this.gradientTheme = this.theme;
     }
+    let turned = false;
     for (const slot of [this.a, this.b]) {
       const pane = slot.paneScene;
-      const s = (slot.look = pane?.active ? { ...this.settings, ...copy(pane.read.settings) } : this.settings);
+      const s = (slot.look = pane?.active ? paneLook(this.settings, pane.read.settings, pane.overrides).look : this.settings);
       const env = this.environment(s.env, slot);
       slot.envKey = env.key;
       const scene = slot.scene;
@@ -1576,6 +1697,13 @@ class Viewer {
       slot.clear = s.background === 'transparent' ? [new THREE.Color(0), 0] : s.background === 'color' ? [cssColor(s.bgColor), 1] : [this.theme.stage, 1];
       slot.shadow.group.visible = s.shadow;
       slot.shadow.material.opacity = s.shadowOpacity;
+      const blur = ContactShadow.blurFor(s.shadowSoftness);
+      if (blur !== slot.shadow.blur) {
+        slot.shadow.blur = blur;
+        slot.shadowDirty = true;
+      }
+      slot.applyShading(s);
+      if (slot.applyOrientation(s) && this.home) turned = true;
       s.lights.forEach((spec, i) => {
         const light = slot.lights[i];
         if (!light) return;
@@ -1589,6 +1717,11 @@ class Viewer {
       });
     }
     this.pruneEnvironments();
+    if (turned) {
+      // A turned model has other bounds: frame it again, from where the camera looks.
+      this.fitClipping(Math.max(this.framing(new THREE.Vector3(0, 0, 1))?.radius ?? this.radius ?? 1, 1e-4));
+      this.frame();
+    }
     const transparent = [this.a, this.b].some((slot) => slot.source && slot.look.background === 'transparent');
     this.stage.classList.toggle('is-transparent', transparent);
     this.composerStale = true;
@@ -1612,6 +1745,75 @@ class Viewer {
     this.dirty = true;
   }
 
+  /** The panel's width: dragged on its left edge, or with the arrow keys there; remembered. */
+  bindDivider() {
+    const KEY = 'sf2lp.viewer.panelWidth';
+    const DEFAULT = () => (matchMedia('(max-width: 1080px)').matches ? 280 : 320);
+    const MIN = 280;
+    const max = () => Math.max(MIN, Math.round((this.root.clientWidth || innerWidth) * 0.5));
+    let width = null; // null: the default
+    try {
+      const stored = Number(localStorage.getItem(KEY));
+      if (stored >= MIN) width = stored;
+    } catch {}
+    let frame = 0;
+    const apply = () => {
+      frame = 0;
+      const w = width == null ? DEFAULT() : Math.min(max(), Math.max(MIN, width));
+      if (width == null) this.root.style.removeProperty('--vw-panel-w');
+      else this.root.style.setProperty('--vw-panel-w', `${w}px`);
+      this.divider.setAttribute('aria-valuemin', String(MIN));
+      this.divider.setAttribute('aria-valuemax', String(max()));
+      this.divider.setAttribute('aria-valuenow', String(w));
+      // The stage's ResizeObserver resizes the renderer and composer.
+    };
+    const set = (w, save = true) => {
+      width = w == null ? null : Math.round(Math.min(max(), Math.max(MIN, w)));
+      if (save) {
+        try {
+          if (width == null) localStorage.removeItem(KEY);
+          else localStorage.setItem(KEY, String(width));
+        } catch {}
+      }
+      frame ||= requestAnimationFrame(apply);
+    };
+    const current = () => this.panelEl.getBoundingClientRect().width;
+    let drag = null;
+    this.divider.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      this.divider.setPointerCapture(event.pointerId);
+      drag = { x: event.clientX, w: current() };
+      this.root.classList.add('is-resizing');
+    });
+    this.divider.addEventListener('pointermove', (event) => {
+      if (drag) set(drag.w + (drag.x - event.clientX), false);
+    });
+    const end = (event) => {
+      if (!drag) return;
+      drag = null;
+      this.divider.releasePointerCapture?.(event.pointerId);
+      this.root.classList.remove('is-resizing');
+      set(width);
+    };
+    this.divider.addEventListener('pointerup', end);
+    this.divider.addEventListener('pointercancel', end);
+    this.divider.addEventListener('dblclick', () => set(null));
+    this.divider.addEventListener('keydown', (event) => {
+      const w = current();
+      const step = event.shiftKey ? 64 : 16;
+      const to = { ArrowLeft: w + step, ArrowRight: w - step, Home: max(), End: MIN }[event.key];
+      if (to === undefined) return;
+      event.preventDefault();
+      event.stopPropagation(); // not the viewer's own arrow keys
+      set(to);
+    });
+    const onWindow = () => (frame ||= requestAnimationFrame(apply));
+    addEventListener('resize', onWindow);
+    this.cleanups.push(() => (removeEventListener('resize', onWindow), cancelAnimationFrame(frame)));
+    apply();
+  }
+
   comparing() {
     return Boolean(this.b?.source);
   }
@@ -1633,9 +1835,15 @@ class Viewer {
     ];
   }
 
-  setAspect(aspect) {
-    if (this.persp.aspect !== aspect) {
+  /**
+   * The lens for a view: its aspect, and the field of view of the pane's look (each pane draws with its
+   * own, so a pane showing Sketchfab's 45° looks as it does there). No allocation: this runs per frame.
+   */
+  setAspect(aspect, slot = null) {
+    const fov = slot ? (slot.look ?? this.settings).fov : this.persp.fov;
+    if (this.persp.aspect !== aspect || this.persp.fov !== fov) {
       this.persp.aspect = aspect;
+      this.persp.fov = fov;
       this.persp.updateProjectionMatrix();
     }
     const halfHeight = this.orthoHalf ?? 1;
@@ -1649,23 +1857,25 @@ class Viewer {
 
   /** Whether a pane's look needs the post-processing chain, and which effects. */
   effectsFor(view) {
-    const s = view.slot.look ?? this.settings;
-    const shaded = this.settings.mode === 'lit' || this.settings.mode === 'clay';
-    // Ambient occlusion reads the depth of the whole frame through the camera: right for one model, or
-    // for the split comparison (both panes see through the full frame); not for side by side.
-    const ao = shaded && s.ao && s.aoIntensity > 0 && !(this.comparing() && this.settings.layout === 'side');
-    const bloom = shaded && s.bloom && s.bloomStrength > 0;
-    const finish = shaded && (s.sharpen > 0 || (s.vignette && s.vignetteAmount > 0) || s.saturation !== 1 || s.contrast !== 0 || s.brightness !== 0);
-    const any = ao || bloom || finish;
-    return { any, ao, bloom, smaa: any && s.smaa };
+    // Ambient occlusion and reflections read the depth of the whole frame through the camera: right for
+    // one model, or for the split comparison (both panes see through the full frame); not side by side.
+    return effectNeeds(view.slot.look ?? this.settings, { shaded: this.shaded(), sideBySide: this.comparing() && this.settings.layout === 'side' });
+  }
+
+  /** Whether the render mode shows the model's lighting (effects apply), rather than a channel. */
+  shaded() {
+    return this.settings.mode === 'lit' || this.settings.mode === 'clay';
   }
 
   /** Builds, rebuilds or frees the composer to fit what the panes need. */
   syncComposer() {
     this.composerStale = false;
-    const needs = this.views().map((view) => this.effectsFor(view));
-    const want = { ao: needs.some((n) => n.ao), bloom: needs.some((n) => n.bloom), smaa: needs.some((n) => n.smaa), any: needs.some((n) => n.any) };
-    const shape = want.any && `${want.ao}|${want.bloom}|${want.smaa}|${this.camera.isOrthographicCamera}|${this.heavy}`;
+    const views = this.views();
+    const needs = views.map((view) => this.effectsFor(view));
+    const want = Object.fromEntries(['ao', 'bloom', 'dof', 'ssr', 'depth', 'smaa', 'any'].map((k) => [k, needs.some((n) => n[k])]));
+    // Animated grain is the one effect that keeps the view drawing (see loop).
+    this.grainWanted = views.some((view, i) => view.slot.model && needs[i].grain && (view.slot.look ?? this.settings).grainAnimated);
+    const shape = want.any && !this.effectsBroken && `${want.ao}|${want.bloom}|${want.dof}|${want.ssr}|${want.smaa}|${this.camera.isOrthographicCamera}|${this.heavy}`;
     if (shape === this.composerShape) return;
     this.disposeComposer();
     this.composerShape = shape;
@@ -1674,7 +1884,8 @@ class Viewer {
     const composer = new EffectComposer(r); // half-float targets, the canvas's size and pixel ratio
     composer.setPixelRatio(r.getPixelRatio());
     composer.setSize(this.size.width, this.size.height);
-    const passes = { views: new ViewsPass(this) };
+    const quality = this.heavy ? QUALITY.heavy : QUALITY.normal;
+    const passes = { views: new ViewsPass(this, want.depth ? new this.fx.DepthTarget() : null) };
     composer.addPass(passes.views);
     if (want.ao) {
       this.aoHidden = [];
@@ -1683,9 +1894,19 @@ class Viewer {
       passes.ao.updatePdMaterial({ samples: this.heavy ? 8 : 16 });
       composer.addPass(passes.ao);
     }
+    if (want.ssr) {
+      passes.ssr = new this.fx.ReflectionsPass({ steps: quality.ssrSteps });
+      passes.ssr.depth = passes.views.depth.depthTexture;
+      composer.addPass(passes.ssr);
+    }
+    if (want.dof) {
+      passes.dof = new this.fx.DepthOfFieldPass({ taps: quality.dofTaps });
+      passes.dof.depth = passes.views.depth.depthTexture;
+      composer.addPass(passes.dof);
+    }
     if (want.bloom) composer.addPass((passes.bloom = new UnrealBloomPass(new THREE.Vector2(this.size.width, this.size.height), 0.5, 0.4, 0.9)));
     composer.addPass((passes.output = new OutputPass()));
-    composer.addPass((passes.finish = new ShaderPass(FinishShader)));
+    composer.addPass((passes.finish = new this.fx.FinishPass()));
     if (want.smaa) composer.addPass((passes.smaa = new SMAAPass()));
     this.composer = composer;
     this.passes = passes;
@@ -1702,7 +1923,8 @@ class Viewer {
   /** Points the composer's passes at one pane: its scene, its look. No allocation: this runs per frame. */
   setPasses(view, needs, width) {
     const s = view.slot.look ?? this.settings;
-    const { ao, bloom, finish, smaa } = this.passes;
+    const { ao, bloom, finish, smaa, dof, ssr } = this.passes;
+    const cam = this.camera;
     if (ao) {
       ao.enabled = needs.ao;
       ao.scene = view.slot.scene;
@@ -1720,20 +1942,41 @@ class Viewer {
       bloom.threshold = s.bloomThreshold;
     }
     if (smaa) smaa.enabled = needs.smaa;
-    const u = finish.uniforms;
     const target = this.composer.readBuffer;
-    // Sharpening reaches the same distance on screen in a screenshot bigger than the view.
+    const radius = this.radius ?? 1;
+    if (dof) {
+      dof.enabled = needs.dof;
+      const u = dof.uniforms;
+      u.cameraNear.value = cam.near;
+      u.cameraFar.value = cam.far;
+      u.ortho.value = cam.isOrthographicCamera ? 1 : 0;
+      u.span.value = radius;
+      // The focus: how far in front of the camera the focus point is (or what the camera turns around).
+      cam.updateMatrixWorld();
+      const focus = s.dofFocus ? SCRATCH.fromArray(s.dofFocus) : SCRATCH.copy(this.controls.target);
+      u.focus.value = -focus.applyMatrix4(cam.matrixWorldInverse).z;
+      u.blurNear.value = s.dofBlurNear;
+      u.blurFar.value = s.dofBlurFar;
+      // A share of the image's height, so a screenshot of any size blurs alike.
+      u.radius.value = s.dofAperture * DOF_MAX_BLUR * target.height;
+    }
+    if (ssr) {
+      ssr.enabled = needs.ssr;
+      const u = ssr.uniforms;
+      u.proj.value = cam.projectionMatrix; // read as it is when the pass runs: this pane's (see drawView)
+      u.projInv.value = cam.projectionMatrixInverse;
+      u.ortho.value = cam.isOrthographicCamera ? 1 : 0;
+      u.maxDistance.value = radius * 1.5;
+      u.thickness.value = radius * 0.03;
+      ssr.composite.uniforms.intensity.value = s.ssrIntensity;
+    }
+    // Sharpening and grain reach the same distance on screen in a screenshot bigger than the view.
     const reach = Math.max(1, target.width / Math.max(1, width * this.renderer.getPixelRatio())) * (this.shotScale ?? 1);
-    u.texel.value.set(reach / target.width, reach / target.height);
-    u.sharpen.value = s.sharpen;
-    u.saturation.value = s.saturation;
-    u.contrast.value = s.contrast;
-    u.brightness.value = s.brightness;
-    u.vignette.value = s.vignette ? s.vignetteAmount : 0;
-    u.hardness.value = s.vignetteHardness;
-    // The stage colour, as display (sRGB) values: the finish works after tone mapping.
-    u.background.value.copy(view.slot.clear[0]).convertLinearToSRGB();
-    u.backgroundAlpha.value = view.slot.clear[1];
+    // The pane's rectangle in buffer pixels: side by side, the vignette and aberration frame the pane.
+    const k = target.width / Math.max(1, width);
+    const viewport = (this.finishViewport ??= [0, 0, 1, 1]);
+    for (let i = 0; i < 4; i++) viewport[i] = view.viewport[i] * k;
+    setFinishUniforms(finish.uniforms, s, { needs, width: target.width, height: target.height, reach, stage: view.slot.clear, grainSeed: this.grainSeed, grainScale: reach, viewport });
   }
 
   render(width = this.size.width, height = this.size.height) {
@@ -1785,7 +2028,7 @@ class Viewer {
     const r = this.renderer;
     const { slot, viewport, scissor } = view;
     const cam = this.camera;
-    this.setAspect(viewport[2] / viewport[3]);
+    this.setAspect(viewport[2] / viewport[3], slot);
     if (target) {
       // The buffer is reused between panes: clear all of it, transparent (the finish adds the stage).
       const k = target.width / width;
@@ -1807,10 +2050,11 @@ class Viewer {
     if (slot.model) {
       r.render(slot.scene, cam);
       const background = slot.scene.background;
-      if (this.settings.wire && this.settings.mode !== 'wireframe') {
+      const look = slot.look ?? this.settings;
+      if (look.wireframe && this.settings.mode !== 'wireframe') {
         slot.scene.background = null;
         slot.shadow.group.visible = false;
-        slot.scene.overrideMaterial = this.shared.wireOver;
+        slot.scene.overrideMaterial = slot.shading.wireMaterial(look, this.theme.wire);
         r.render(slot.scene, cam);
         slot.scene.overrideMaterial = null;
         slot.shadow.group.visible = (slot.look ?? this.settings).shadow;
@@ -1862,11 +2106,41 @@ class Viewer {
       changed = true;
       this.paintScrubber();
     }
-    if (changed) {
-      this.render();
-      this.paintLabels();
-      this.dirty = false;
+    // Animated grain: a new pattern 24 times a second, only while the tab shows and motion is welcome.
+    if (this.grainWanted && !this.motion.matches && document.visibilityState === 'visible') {
+      const frame = grainFrame(now);
+      if (frame !== this.grainSeed) {
+        this.grainSeed = frame;
+        changed = true;
+      }
     }
+    if (changed) {
+      // Cleared first: a frame that throws must not be retried on every animation frame.
+      this.dirty = false;
+      try {
+        this.render();
+        this.paintLabels();
+      } catch (error) {
+        this.renderFailed(error);
+      }
+    }
+  }
+
+  /**
+   * A frame threw. Through the effects: drop them (the plain drawing stays) and say so, then draw once
+   * more. Otherwise leave the canvas as it is until the next change, rather than throwing every frame.
+   */
+  renderFailed(error) {
+    console.error('[viewer] drawing failed', error);
+    try {
+      this.renderer?.setRenderTarget(null);
+      this.renderer?.setScissorTest(false);
+    } catch {}
+    if (!this.composer || this.effectsBroken) return;
+    this.effectsBroken = true;
+    this.disposeComposer();
+    this.showViewNote('The screen effects failed on this device and are off for now; the model still shows.');
+    this.dirty = true;
   }
 
   // ---- camera -------------------------------------------------------------------------------------
@@ -1884,7 +2158,7 @@ class Viewer {
     const sphere = box.getBoundingSphere(new THREE.Sphere());
     const radius = Math.max(sphere.radius, 1e-4);
     const aspect = this.comparing() && this.settings.layout === 'side' ? this.size.width / 2 / this.size.height : this.size.width / this.size.height;
-    const vfov = THREE.MathUtils.degToRad(this.persp.fov);
+    const vfov = THREE.MathUtils.degToRad(this.lensFov());
     const hfov = 2 * Math.atan(Math.tan(vfov / 2) * aspect);
     const distance = (radius / Math.sin(Math.min(vfov, hfov) / 2)) * 1.08;
     const target = sphere.center.clone();
@@ -1950,7 +2224,7 @@ class Viewer {
     if (ortho === this.camera.isOrthographicCamera) return;
     const target = this.controls.target;
     const offset = this.camera.position.clone().sub(target);
-    const vfov = THREE.MathUtils.degToRad(this.persp.fov);
+    const vfov = THREE.MathUtils.degToRad(this.lensFov());
     if (ortho) {
       const distance = offset.length();
       this.orthoHalf = distance * Math.tan(vfov / 2);
@@ -1984,7 +2258,7 @@ class Viewer {
   }
 
   pan(dx, dy) {
-    const distance = this.camera.isOrthographicCamera ? this.orthoHalf / this.camera.zoom : this.camera.position.distanceTo(this.controls.target) * Math.tan(THREE.MathUtils.degToRad(this.persp.fov) / 2);
+    const distance = this.camera.isOrthographicCamera ? this.orthoHalf / this.camera.zoom : this.camera.position.distanceTo(this.controls.target) * Math.tan(THREE.MathUtils.degToRad(this.lensFov()) / 2);
     const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrix, 0).multiplyScalar(dx * distance * 0.2);
     const up = new THREE.Vector3().setFromMatrixColumn(this.camera.matrix, 1).multiplyScalar(dy * distance * 0.2);
     const move = right.add(up);
@@ -2010,7 +2284,7 @@ class Viewer {
       const [sx, , sw] = scissor;
       if (x < sx || x > sx + sw) continue;
       const [vx, , vw, vh] = viewport;
-      this.setAspect(vw / vh);
+      this.setAspect(vw / vh, slot);
       const ndc = new THREE.Vector2(((x - vx) / vw) * 2 - 1, -(y / vh) * 2 + 1);
       return { slot, ndc };
     }
@@ -2038,7 +2312,7 @@ class Viewer {
       if (!slot.model) continue;
       const [vx, , vw, vh] = viewport;
       const [sx, , sw] = scissor;
-      this.setAspect(vw / vh);
+      this.setAspect(vw / vh, slot);
       this.camera.updateMatrixWorld();
       for (const label of slot.labels) {
         const p = label.at.clone().project(this.camera);
@@ -2104,6 +2378,7 @@ class Viewer {
       this.modelLook = Object.fromEntries(LOOK.filter((k) => !same(this.settings[k], start[k])).map((k) => [k, copy(this.settings[k])]));
       saveModelLook(this.modelKey, this.modelLook);
       this.saveTimer = null;
+      this.syncLookHead?.(); // "Reset" follows what is now kept
     };
     if (now) return write();
     this.saveTimer = setTimeout(write, 300);
@@ -2195,7 +2470,8 @@ class Viewer {
   applyPaneScene(slot, scene, { label = 'Own settings' } = {}) {
     try {
       const read = readScene(scene);
-      slot.paneScene = { read, active: true, label };
+      const key = slot.source?.scene ? `file:${String(slot.source.scene).split(/[?#]/)[0]}` : null;
+      slot.paneScene = { read, active: true, label, key, overrides: loadModelLook(key, PANE_STORE) };
       this.refreshLooks();
       if (slot.model) {
         this.applyMaterials(slot);
@@ -2213,10 +2489,11 @@ class Viewer {
     }
   }
 
-  /** Switches a pane between its own settings and the viewer's look. */
+  /** Switches a pane between its own settings and the viewer's look; the Look panel follows that pane. */
   setPaneActive(slot, active) {
     if (!slot.paneScene) return;
     slot.paneScene.active = active;
+    if (this.comparing()) this.lookSide = slot === this.b ? 'b' : 'a';
     try {
       this.refreshLooks();
       this.applyMaterials(slot);
@@ -2226,14 +2503,18 @@ class Viewer {
     this.renderPanel();
   }
 
-  /** The material changes a pane shows: the model's imported scene's, then the pane's own. */
+  /**
+   * The material changes a pane shows: the model's imported scene's, your changes for this model,
+   * then (on a pane drawing its own settings) the file's, and your changes for that file.
+   */
   applyMaterials(slot) {
     try {
-      const own = slot.paneScene?.active ? slot.paneScene.read.materials : [];
-      slot.tweakMaterials([...(this.imported?.materials ?? []), ...own]);
+      slot.tweakMaterials(this.materialsCtl.layersFor(slot));
     } catch {
-      slot.tweakMaterials([]);
-      this.showViewNote('Couldn’t apply this model’s saved scene; showing the default look.');
+      try {
+        slot.tweakMaterials([]);
+      } catch {}
+      this.showViewNote('Couldn’t apply this model’s material changes; showing its materials as they are.');
     }
     this.dirty = true;
   }
@@ -2267,7 +2548,13 @@ class Viewer {
       slot.badge.hidden = !pane || !slot.source;
       if (slot.badge.hidden) continue;
       slot.badge.replaceChildren(
-        h('span', { class: 'vw-badge-text', text: pane.active ? pane.label : 'Default look' }),
+        h('button', {
+          type: 'button',
+          class: 'vw-badge-text',
+          title: 'Show this side’s settings in the Look panel',
+          text: pane.active ? pane.label : 'Default look',
+          onclick: () => this.selectLookSide(slot, { open: true }),
+        }),
         h('button', {
           type: 'button',
           class: 'vw-badge-btn',
@@ -2278,7 +2565,135 @@ class Viewer {
         }),
       );
     }
+    this.syncTarget();
     this.layoutStatus?.();
+  }
+
+  // ---- the Look panel's target: the one look it shows and edits ------------------------------------
+
+  /** The pane the Look panel edits: the left one, or the one picked when comparing. */
+  lookSlot() {
+    return this.comparing() && this.lookSide === 'b' ? this.b : this.a;
+  }
+
+  /** That pane, when it draws its own settings (then edits go over them); else null (the viewer's look). */
+  paneEditing() {
+    const slot = this.lookSlot();
+    return slot?.source && slot.paneScene?.active ? slot : null;
+  }
+
+  /** Whether the two sides can look different at all (then the panel says which one it edits). */
+  hasTargets() {
+    return this.comparing() && [this.a, this.b].some((slot) => slot.source && slot.paneScene);
+  }
+
+  /** The look the panel shows: exactly what its target pane draws. */
+  targetLook() {
+    const slot = this.paneEditing();
+    return slot ? paneLook(this.settings, slot.paneScene.read.settings, slot.paneScene.overrides) : { look: this.settings, origin: {} };
+  }
+
+  selectLookSide(slot, { open = false } = {}) {
+    const side = slot === this.b ? 'b' : 'a';
+    if (!this.comparing() || (this.lookSide === side && !open)) return;
+    this.lookSide = side;
+    this.syncTarget();
+    if (open && this.tab !== 'look' && this.tab !== 'materials') return this.showTab('look');
+    if (this.tab === 'look' || this.tab === 'materials') this.renderPanel();
+  }
+
+  /**
+   * "Settings for: Left · Right": which pane the Look and Materials panels show and edit. Look shows it
+   * when the sides can look different; Materials whenever there are two sides (each has its materials).
+   */
+  targetsGroup() {
+    const target = this.lookSlot();
+    const sideName = (slot) => (slot === this.b ? 'Right' : 'Left');
+    const lookName = (slot) => (slot.paneScene?.active ? slot.paneScene.label : 'Default look');
+    return h(
+      'div',
+      { class: 'vw-targets', role: 'group', 'aria-label': 'Settings for' },
+      [this.a, this.b].map((slot) =>
+        h(
+          'button',
+          { type: 'button', 'aria-pressed': String(slot === target), title: slot.source?.label ?? '', onclick: () => this.selectLookSide(slot) },
+          h('span', { class: 'vw-target-side', text: sideName(slot) }),
+          h('span', { class: 'vw-target-look', text: lookName(slot) }),
+        ),
+      ),
+    );
+  }
+
+  /** Marks the targeted pane's caption, when the panel could be editing either. */
+  syncTarget() {
+    const show = this.hasTargets?.();
+    for (const slot of [this.a, this.b]) slot?.caption.classList.toggle('is-target', Boolean(show && slot === this.lookSlot()));
+  }
+
+  /**
+   * Changes the look the panel edits. On a pane with its own settings, the change goes over those
+   * settings for that pane alone, and is kept for that file; otherwise it is the viewer's look (set).
+   */
+  setLook(patch) {
+    const slot = this.paneEditing();
+    if (!slot) return this.set(patch);
+    const pane = slot.paneScene;
+    const rest = {};
+    for (const [key, value] of Object.entries(patch)) {
+      if (LOOK.includes(key)) pane.overrides = withOverride(pane.overrides, key, copy(value), pane.read.settings, this.settings);
+      else rest[key] = value;
+    }
+    this.savePaneLook(slot);
+    if (Object.keys(rest).length) this.set(rest);
+    this.refreshLooks();
+    this.dirty = true;
+  }
+
+  savePaneLook(slot, { now = false } = {}) {
+    const pane = slot.paneScene;
+    clearTimeout(pane.saveTimer);
+    const write = () => saveModelLook(pane.key, pane.overrides, PANE_STORE);
+    if (now) return write();
+    pane.saveTimer = setTimeout(write, 300);
+  }
+
+  /** Back to the pane's own settings: your changes over them are dropped. */
+  resetPane(slot = this.paneEditing()) {
+    if (!slot) return;
+    slot.paneScene.overrides = {};
+    this.savePaneLook(slot, { now: true });
+    this.refreshLooks();
+    this.renderPanel();
+  }
+
+  /** "Sketchfab-like" is on when the target's look has every value of the preset. */
+  presetOn() {
+    return presetIsOn(this.targetLook().look, PRESET);
+  }
+
+  /**
+   * Switches "Sketchfab-like" on or off for the panel's target. Off puts back the look the target had
+   * before it was switched on (or, with none remembered, its starting look).
+   */
+  togglePreset() {
+    const slot = this.paneEditing();
+    const id = slot ?? 'view';
+    if (!this.presetOn()) {
+      this.presetBefore.set(id, slot ? copy(slot.paneScene.overrides) : Object.fromEntries(LOOK.map((k) => [k, copy(this.settings[k])])));
+      this.setLook(copy(PRESET));
+      this.flash('Sketchfab-like is on.');
+    } else {
+      const before = this.presetBefore.get(id);
+      this.presetBefore.delete(id);
+      if (slot) {
+        slot.paneScene.overrides = before ?? {};
+        this.savePaneLook(slot);
+        this.refreshLooks();
+      } else if (before) this.set(before);
+      else return this.resetLook();
+      this.flash('Sketchfab-like is off: back to the look before.');
+    }
+    this.renderPanel();
   }
 
   flash(text) {
@@ -2292,6 +2707,10 @@ class Viewer {
 
   onSlotReady(slot) {
     if (this.closed) return;
+    // Turned and shaded as its look says before it is framed, so the first view fits the turned model.
+    const look = slot.look ?? this.settings;
+    slot.applyOrientation(look);
+    slot.applyShading(look);
     slot.applyMode(this.settings.mode);
     this.applyMaterials(slot);
     slot.buildHelpers(this.settings, this.theme);
@@ -2384,15 +2803,18 @@ class Viewer {
     this.dirty = true;
   }
 
-  /** A whole look at once (a preset): settings for this model, like any change by hand. */
-  applyPreset(scene) {
-    const { settings } = readScene(scene);
-    this.set(settings);
-    this.renderPanel();
-  }
-
   /** Makes the current look the starting look for every model, and this model's own look that. */
   saveAsDefault() {
+    const slot = this.paneEditing();
+    if (slot) {
+      // The look this side draws (its Sketchfab settings with your changes) becomes the start for other
+      // models; this model keeps both its looks as they are.
+      saveDefaultLook(this.targetLook().look);
+      this.base = loadBase();
+      this.saveLook({ now: true });
+      this.flash('Saved this side’s look as your default. Models you haven’t changed open with it.');
+      return this.renderPanel();
+    }
     saveDefaultLook(this.settings);
     this.base = loadBase();
     this.saveLook({ now: true });
@@ -2458,7 +2880,8 @@ class Viewer {
     );
     this.tabs = h('div', { class: 'vw-tabs', role: 'tablist', 'aria-label': 'Panels' });
     this.panelBody = h('div', { class: 'vw-panel-body', role: 'tabpanel', tabindex: '-1' });
-    this.panelEl = h('aside', { class: 'vw-panel', 'aria-label': 'Controls' }, h('div', { class: 'vw-grab', 'aria-hidden': 'true' }), this.tabs, this.panelBody);
+    this.divider = h('div', { class: 'vw-divider', role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'aria-label': 'Panel width', title: 'Drag to resize the panel; double-click to reset' });
+    this.panelEl = h('aside', { class: 'vw-panel', 'aria-label': 'Controls' }, this.divider, h('div', { class: 'vw-grab', 'aria-hidden': 'true' }), this.tabs, this.panelBody);
     this.root = h(
       'div',
       { class: 'vw-root', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId },
@@ -2468,6 +2891,7 @@ class Viewer {
     this.tab = 'look';
     this.buildToolbar();
     this.bindStage();
+    this.bindDivider();
     // Keys are heard on the document while the viewer is open, so they work even when focus has
     // dropped to <body>. The dropdown lists handle their own keys.
     const onKey = (event) => !event.target.closest?.('.dd-list') && (this.root.contains(event.target) || event.target === document.body) && this.onKey(event);
@@ -2567,7 +2991,7 @@ class Viewer {
     });
     this.projBtn = h('button', { type: 'button', class: 'vw-tbtn', 'aria-pressed': 'false', title: 'Orthographic (O)', onclick: () => this.setProjection(!this.camera.isOrthographicCamera) });
     this.rotateBtn = h('button', { type: 'button', class: 'vw-tbtn', 'aria-pressed': 'false', title: 'Turn by itself (A)', 'aria-label': 'Turn by itself', onclick: () => this.set({ autoRotate: !this.settings.autoRotate }) }, icon('rotate'));
-    this.wireBtn = h('button', { type: 'button', class: 'vw-tbtn', 'aria-pressed': 'false', title: 'Wireframe over the model (W)', 'aria-label': 'Wireframe overlay', onclick: () => this.set({ wire: !this.settings.wire }) }, icon('wire'));
+    this.wireBtn = h('button', { type: 'button', class: 'vw-tbtn', 'aria-pressed': 'false', title: 'Wireframe over the model (W)', 'aria-label': 'Wireframe overlay', onclick: () => this.toggleWire() }, icon('wire'));
     this.measureBtn = h('button', { type: 'button', class: 'vw-tbtn', 'aria-pressed': 'false', title: 'Measure between two points (T)', 'aria-label': 'Measure', onclick: () => this.toggleMeasure() }, icon('ruler'));
     this.resetBtn = h('button', { type: 'button', class: 'vw-tbtn vw-reset', title: 'Reset view (R)', 'aria-label': 'Reset view', onclick: () => this.resetView() }, icon('reset'));
     this.toolbar.append(this.viewMenu, this.resetBtn, this.projBtn, this.rotateBtn, h('span', { class: 'vw-tsep', 'aria-hidden': 'true' }), this.modeMenu, this.wireBtn, this.measureBtn);
@@ -2580,7 +3004,7 @@ class Viewer {
     this.projBtn.setAttribute('aria-pressed', String(ortho));
     this.projBtn.setAttribute('aria-label', ortho ? 'Orthographic: on' : 'Orthographic: off');
     this.rotateBtn.setAttribute('aria-pressed', String(this.settings.autoRotate));
-    this.wireBtn.setAttribute('aria-pressed', String(this.settings.wire));
+    this.wireBtn.setAttribute('aria-pressed', String(Boolean(this.targetLook().look.wireframe)));
     this.wireBtn.disabled = this.settings.mode === 'wireframe';
     this.measureBtn.setAttribute('aria-pressed', String(this.measuring));
     this.modeMenu.setValue(this.settings.mode);
@@ -2592,10 +3016,27 @@ class Viewer {
       down = { x: event.clientX, y: event.clientY, t: performance.now() };
     });
     this.canvas.addEventListener('pointerup', (event) => {
-      if (!down || !this.measuring) return;
+      if (!down) return;
       const still = Math.hypot(event.clientX - down.x, event.clientY - down.y) < 5 && performance.now() - down.t < 600;
       down = null;
       if (!still) return;
+      if (this.focusPicking) {
+        const found = this.hit(event.clientX, event.clientY);
+        if (!found?.point) return this.say('Click on the model itself to focus there. Esc to stop.');
+        if (this.hasTargets() && found.slot !== this.lookSlot()) this.selectLookSide(found.slot);
+        this.setLook({ dofFocus: found.point.toArray().map((v) => Math.round(v * 1e6) / 1e6) });
+        this.toggleFocusPick(false);
+        this.flash('Focused there.');
+        return;
+      }
+      // A click on a pane (not a drag) makes it the one the Look panel shows.
+      if (!this.measuring) {
+        if (this.hasTargets()) {
+          const at = this.pick(event.clientX, event.clientY);
+          if (at) this.selectLookSide(at.slot);
+        }
+        return;
+      }
       const found = this.hit(event.clientX, event.clientY);
       if (!found?.point) return this.say('Click on the model itself to place a point.');
       const distance = found.slot.addMeasurePoint(found.point, this.theme);
@@ -2665,6 +3106,7 @@ class Viewer {
   }
 
   toggleMeasure(on = !this.measuring) {
+    if (on && this.focusPicking) this.toggleFocusPick(false);
     this.measuring = on;
     this.stage.classList.toggle('is-measuring', on);
     if (on) {
@@ -2758,6 +3200,7 @@ class Viewer {
   renderTabs() {
     const tabs = [
       ['look', 'Look'],
+      ['materials', 'Materials'],
       ['info', 'Info'],
       ['scene', 'Scene'],
     ];
@@ -2798,6 +3241,11 @@ class Viewer {
   }
 
   showTab(id) {
+    if (this.tab === 'materials' && id !== 'materials' && this.renderer) {
+      // A material lit up in the Materials panel goes dark with it.
+      for (const slot of [this.a, this.b]) slot.highlight([]);
+      this.dirty = true;
+    }
     this.tab = id;
     this.renderTabs();
     this.renderPanel();
@@ -2806,21 +3254,34 @@ class Viewer {
 
   renderPanel() {
     if (this.closed) return;
-    const body = this.tab === 'look' ? this.lookPanel() : this.tab === 'info' ? this.infoPanel() : this.scenePanel();
+    const body = this.tab === 'look' ? this.lookPanel() : this.tab === 'materials' ? (this.materialsCtl?.panel() ?? h('p', { class: 'vw-muted vw-pad', text: 'No 3D view.' })) : this.tab === 'info' ? this.infoPanel() : this.scenePanel();
     keepFocus(this.panelBody, () => this.panelBody.replaceChildren(...[].concat(body).filter(Boolean)));
   }
 
   lookPanel() {
-    const s = this.settings;
-    const start = this.startLook(); // what each control resets to
+    // The panel shows one target's look: the viewer's, or (when the target pane draws its own settings)
+    // that pane's, layered. Every control reads and writes that look, so they show what the pane draws.
+    const editing = this.paneEditing();
+    const { look: s, origin } = this.targetLook();
+    const cur = () => this.targetLook().look; // fresh, for controls that read again after a change
+    const start = editing ? paneLook(this.settings, editing.paneScene.read.settings).look : this.startLook(); // what each control resets to
+    const sourceName = editing?.paneScene.label === 'Sketchfab settings' ? 'Sketchfab' : 'this file’s settings';
+    // A quiet mark on a value that comes from the file's own settings (not colour alone: a dot, words
+    // for screen readers, a tooltip).
+    const mark = (...keys) =>
+      editing && keys.some((k) => origin[k] === 'scene')
+        ? h('span', { class: 'vw-from', title: `From ${sourceName}` }, h('span', { class: 'vw-from-dot', 'aria-hidden': 'true' }), h('span', { class: 'vw-sr', text: ` (from ${sourceName})` }))
+        : null;
     const near = (a, b) => (typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 1e-6 : same(a, b));
     const resetButton = (label, isDefault, onReset) =>
       h('button', { type: 'button', class: 'vw-reset-field', 'aria-label': `Reset ${label}`, title: 'Reset', hidden: isDefault, onclick: onReset }, icon('reset', 14));
     // A slider. get/put read and write the value (put saves it); base is where its reset goes.
-    const range = ({ label, min, max, step, get, put, base, format }) => {
+    // Sliders whose short label repeats in the panel get a full name for screen readers.
+    const SPOKEN = { aoIntensity: 'Ambient occlusion strength', bloomStrength: 'Bloom strength', ssrIntensity: 'Reflections strength', vignetteAmount: 'Vignette amount', grainAmount: 'Grain amount', chromaticAmount: 'Aberration amount' };
+    const range = ({ label, min, max, step, get, put, base, format, key, name = SPOKEN[key] ?? label }) => {
       const value = get();
       const out = h('output', { class: 'vw-out num', text: format(value) });
-      const reset = resetButton(label, near(value, base), () => (put(base), this.renderPanel()));
+      const reset = resetButton(name, near(value, base), () => (put(base), this.renderPanel()));
       const input = h('input', {
         type: 'range',
         class: 'vw-range',
@@ -2828,7 +3289,7 @@ class Viewer {
         max: String(max),
         step: String(step),
         value: String(value),
-        'aria-label': label,
+        'aria-label': name,
         oninput: () => {
           const v = Number(input.value);
           out.textContent = format(v);
@@ -2836,10 +3297,10 @@ class Viewer {
           put(v);
         },
       });
-      return h('div', { class: 'vw-field' }, h('div', { class: 'vw-field-head' }, h('span', { text: label }), h('span', { class: 'vw-field-end' }, reset, out)), input);
+      return h('div', { class: 'vw-field' }, h('div', { class: 'vw-field-head' }, h('span', {}, label, key && mark(key)), h('span', { class: 'vw-field-end' }, reset, out)), input);
     };
-    const keyRange = (key, label, min, max, step, format) => range({ label, min, max, step, get: () => s[key], put: (v) => this.set({ [key]: v }), base: start[key], format });
-    const switchEl = ({ label, hint, get, put, rerender = false }) =>
+    const keyRange = (key, label, min, max, step, format) => range({ label, min, max, step, get: () => cur()[key], put: (v) => this.setLook({ [key]: v }), base: start[key], format, key });
+    const switchEl = ({ label, hint, get, put, rerender = false, marked = null }) =>
       h(
         'button',
         {
@@ -2853,16 +3314,16 @@ class Viewer {
             if (rerender) this.renderPanel();
           },
         },
-        h('span', { class: 'vw-switch-words' }, h('span', { text: label }), hint && h('span', { class: 'vw-muted', text: hint })),
+        h('span', { class: 'vw-switch-words' }, h('span', {}, label, marked), hint && h('span', { class: 'vw-muted', text: hint })),
         h('span', { class: 'vw-switch-track', 'aria-hidden': 'true' }, h('i')),
       );
-    const toggle = (label, key, hint, rerender = false) => switchEl({ label, hint, get: () => s[key], put: (v) => this.set({ [key]: v }), rerender });
+    const toggle = (label, key, hint, rerender = false) => switchEl({ label, hint, get: () => cur()[key], put: (v) => this.setLook({ [key]: v }), rerender, marked: mark(key) });
     const pick = (label, key, options, after) =>
       h(
         'div',
         { class: 'vw-field' },
-        h('div', { class: 'vw-field-head' }, h('span', { class: 'vw-field-label', text: label }), h('span', { class: 'vw-field-end' }, resetButton(label, same(s[key], start[key]), () => (this.set({ [key]: start[key] }), this.renderPanel())))),
-        dropdown({ label, value: s[key], options, onChange: (v) => (this.set({ [key]: v }), after?.()), size: 'small', className: 'vw-dd vw-dd-wide' }),
+        h('div', { class: 'vw-field-head' }, h('span', { class: 'vw-field-label' }, label, mark(key)), h('span', { class: 'vw-field-end' }, resetButton(label, same(s[key], start[key]), () => (this.setLook({ [key]: start[key] }), this.renderPanel())))),
+        dropdown({ label, value: s[key], options, onChange: (v) => (this.setLook({ [key]: v }), after?.()), size: 'small', className: 'vw-dd vw-dd-wide' }),
       );
     const signed = (digits, unit = '') => (v) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(digits)}${unit}`;
     const percent = (v) => `${Math.round(v * 100)}%`;
@@ -2871,7 +3332,7 @@ class Viewer {
 
     // Lights: on or off, colour, strength, and where they come from.
     const LIGHT_NAMES = ['Key light', 'Fill light', 'Rim light'];
-    const putLight = (i, field, value) => this.set({ lights: s.lights.map((l, j) => (j === i ? { ...l, [field]: value } : l)) });
+    const putLight = (i, field, value) => this.setLook({ lights: cur().lights.map((l, j) => (j === i ? { ...l, [field]: value } : l)) });
     const lightBlock = (light, i) => {
       const name = LIGHT_NAMES[i];
       const base = start.lights[i];
@@ -2879,44 +3340,134 @@ class Viewer {
       return h(
         'div',
         { class: `vw-light${light.enabled ? ' is-on' : ''}` },
-        switchEl({ label: name, hint: light.enabled ? null : 'Off', get: () => s.lights[i].enabled, put: (v) => putLight(i, 'enabled', v), rerender: true }),
+        switchEl({ label: name, hint: light.enabled ? null : 'Off', get: () => cur().lights[i].enabled, put: (v) => putLight(i, 'enabled', v), rerender: true, marked: mark('lights') }),
         light.enabled && [
           h('label', { class: 'vw-field vw-field-row' }, h('span', { text: 'Colour' }), h('span', { class: 'vw-field-end' }, resetButton(`${name} colour`, same(light.color, base.color), () => (putLight(i, 'color', base.color), this.renderPanel())), colour)),
-          range({ label: 'Strength', min: 0, max: 10, step: 0.05, get: () => s.lights[i].intensity, put: (v) => putLight(i, 'intensity', v), base: base.intensity, format: (v) => v.toFixed(2) }),
-          range({ label: 'From the side', min: -180, max: 180, step: 1, get: () => s.lights[i].azimuth, put: (v) => putLight(i, 'azimuth', v), base: base.azimuth, format: (v) => `${Math.round(v)}° ${Math.abs(v) < 1 ? 'front' : Math.abs(v) > 179 ? 'back' : v > 0 ? 'right' : 'left'}` }),
-          range({ label: 'Height', min: -90, max: 90, step: 1, get: () => s.lights[i].elevation, put: (v) => putLight(i, 'elevation', v), base: base.elevation, format: (v) => `${Math.round(v)}°` }),
+          range({ label: 'Strength', name: `${name} strength`, min: 0, max: 10, step: 0.05, get: () => cur().lights[i].intensity, put: (v) => putLight(i, 'intensity', v), base: base.intensity, format: (v) => v.toFixed(2) }),
+          range({ label: 'From the side', name: `${name} from the side`, min: -180, max: 180, step: 1, get: () => cur().lights[i].azimuth, put: (v) => putLight(i, 'azimuth', v), base: base.azimuth, format: (v) => `${Math.round(v)}° ${Math.abs(v) < 1 ? 'front' : Math.abs(v) > 179 ? 'back' : v > 0 ? 'right' : 'left'}` }),
+          range({ label: 'Height', name: `${name} height`, min: -90, max: 90, step: 1, get: () => cur().lights[i].elevation, put: (v) => putLight(i, 'elevation', v), base: base.elevation, format: (v) => `${Math.round(v)}°` }),
         ],
       );
     };
 
     const comparing = this.comparing();
     const sideBySide = comparing && s.layout === 'side';
-    const panes = [this.a, this.b].filter((slot) => slot.source && slot.paneScene?.active);
     const heavy = this.heavy;
-    const hasOwn = Object.keys(this.modelLook ?? {}).length > 0;
-    const builtInDiffers = LOOK.some((k) => !same(start[k], DEFAULTS[k]));
-    const whereFrom = hasOwn
-      ? 'This model has its own look; changes here are kept for it.'
-      : this.imported
-        ? 'This model starts from its own saved scene.'
-        : builtInDiffers
-          ? 'Your default look. Changes here are kept for this model.'
-          : 'The standard look. Changes here are kept for this model.';
-    const colour = h('input', { type: 'color', class: 'vw-color', value: s.bgColor, 'aria-label': 'Background colour', oninput: (event) => this.set({ bgColor: event.target.value }) });
+    const hasOwnNow = () => Object.keys(this.modelLook ?? {}).length > 0;
+    const overridesNow = () => Object.keys(editing?.paneScene?.overrides ?? {}).length;
+    const hasOwn = hasOwnNow();
+    const builtInDiffers = LOOK.some((k) => !same(this.startLook()[k], DEFAULTS[k]));
+    const target = this.lookSlot();
+    const sideName = (slot) => (slot === this.b ? 'Right' : 'Left');
+    const overrides = overridesNow();
+    const fromScene = editing && Object.values(origin).includes('scene');
+    const describe = (hasOwn, overrides) => editing
+      ? `${comparing ? `The ${sideName(target).toLowerCase()} side` : 'This file'} shows its ${editing.paneScene.label}${overrides ? `, with ${overrides === 1 ? 'one change' : `${overrides} changes`} of yours` : ''}; anything they don’t set comes from your look. Changes here are kept for this file alone.`
+      : hasOwn
+        ? 'This model has its own look; changes here are kept for it.'
+        : this.imported
+          ? 'This model starts from its own saved scene.'
+          : builtInDiffers
+            ? 'Your default look. Changes here are kept for this model.'
+            : 'The standard look. Changes here are kept for this model.';
+    const whereFrom = describe(hasOwn, overrides);
+    const colour = h('input', { type: 'color', class: 'vw-color', value: s.bgColor, 'aria-label': 'Background colour', oninput: (event) => this.setLook({ bgColor: event.target.value }) });
     const gridNote = this.a.gridCell ? `Squares of ${length(this.a.gridCell)}` : null;
+    const presetOn = this.presetOn();
+    // The panel's head (where the look comes from, "Sketchfab-like", the resets) follows every change,
+    // a slider's included, without rebuilding the panel under the pointer.
+    const head = {};
+    const paintPreset = (on) => {
+      head.preset.className = `btn vw-preset${on ? ' is-on' : ''}`;
+      head.preset.setAttribute('aria-pressed', String(on));
+      head.preset.title = on ? 'On: this look is Sketchfab-like. Press to go back to the look before.' : 'Studio light, soft shadows in the corners, a little sharpening and stronger colour';
+      head.preset.replaceChildren(...[on && icon('check', 16), h('span', { text: on ? 'Sketchfab-like · On' : 'Sketchfab-like' })].filter(Boolean));
+    };
+    this.syncLookHead = () => {
+      // The panel's target changed (a pane's file switched, its settings turned off): it is drawn anew.
+      if (!head.preset?.isConnected || this.paneEditing() !== editing) return;
+      const own = hasOwnNow();
+      const changes = overridesNow();
+      paintPreset(this.presetOn());
+      head.reset.disabled = !own;
+      if (head.resetPane) head.resetPane.disabled = !changes;
+      head.where.textContent = describe(own, changes);
+    };
+    head.preset = h('button', { type: 'button', class: 'btn vw-preset', onclick: () => this.togglePreset() });
+    paintPreset(presetOn);
+
+    // The kit the effect and model controls are built with (web/viewer-effects.js, web/viewer-shading.js).
+    const ui = {
+      h, icon, range, keyRange, toggle, pick, switchEl, resetButton, mark, cur, start, same,
+      put: (patch) => this.setLook(patch),
+      rerender: () => this.renderPanel(),
+      reducedMotion: () => Boolean(this.motion?.matches ?? reduceMotion()),
+    };
+    const needs = effectNeeds(s, { shaded: this.shaded(), sideBySide });
+    const focusInfo = () => {
+      // The camera as it is now: read on every call, so the slider follows orbiting, a switch of lens
+      // and a turn of the model after the panel was drawn.
+      const live = () => {
+        const cam = this.camera;
+        return {
+          centre: this.controls?.target ?? new THREE.Vector3(),
+          forward: cam ? cam.getWorldDirection(new THREE.Vector3()) : new THREE.Vector3(0, 0, -1),
+          from: cam?.position.clone() ?? new THREE.Vector3(),
+        };
+      };
+      const along = (p) => {
+        const { from, forward } = live();
+        return p.clone().sub(from).dot(forward);
+      };
+      const pointOf = (f) => (f ? new THREE.Vector3().fromArray(f) : live().centre.clone());
+      const centre = live().centre;
+      const now = along(pointOf(cur().dofFocus));
+      const base = along(centre);
+      const r = this.radius ?? 1;
+      const min = Math.max(1e-4, r * 0.02);
+      const max = Math.max(base * 3, now * 1.25, r * 4);
+      return {
+        text: cur().dofFocus ? `On a point you picked, ${length(Math.max(0, now))} in front of the camera.` : `On the centre of the view, ${length(Math.max(0, base))} away; it follows as you move.`,
+        min,
+        max,
+        step: (max - min) / 500,
+        distance: () => THREE.MathUtils.clamp(along(pointOf(cur().dofFocus)), min, max),
+        pointAt: (d) => {
+          const { from, forward } = live();
+          return from.add(forward.multiplyScalar(d)).toArray().map((v) => Math.round(v * 1e6) / 1e6);
+        },
+        baseDistance: THREE.MathUtils.clamp(base, min, max),
+        format: (d) => length(d),
+      };
+    };
+    const modelInfo = { vertexColors: Boolean(target.info?.vertexColors), points: (target.info?.stats.points ?? 0) > 0 };
 
     return [
+      this.hasTargets() && this.targetsGroup(),
       h(
         'section',
         { class: 'vw-section vw-presets' },
-        h('p', { class: 'vw-muted', text: whereFrom }),
-        panes.length > 0 && h('p', { class: 'vw-muted vw-pane-note', text: `${comparing ? (panes[0] === this.a ? 'The left side' : 'The right side') + (panes.length > 1 ? ' and the right side show' : ' shows') : 'This file shows'} its ${panes[0].paneScene.label}, over the look set here. Use the label on the view to switch.` }),
+        (head.where = h('p', { class: 'vw-muted', text: whereFrom })),
+        fromScene && h('p', { class: 'vw-muted vw-from-legend' }, h('span', { class: 'vw-from-dot', 'aria-hidden': 'true' }), ` marks a value from ${sourceName}.`),
+        target.source && target.paneScene && switchEl({
+          label: target.paneScene.label,
+          hint: target.paneScene.active ? 'On: this side draws them, with your changes' : 'Off: this side draws your default look',
+          get: () => target.paneScene.active,
+          put: (v) => this.setPaneActive(target, v),
+        }),
         h(
           'div',
           { class: 'vw-preset-row' },
-          h('button', { type: 'button', class: 'btn', title: 'Studio light, soft shadows in the corners, a little sharpening and stronger colour', text: 'Sketchfab-like', onclick: () => this.applyPreset(SKETCHFAB_LIKE) }),
-          h('button', { type: 'button', class: 'btn', text: 'Save as my default', onclick: () => this.saveAsDefault() }),
-          h('button', { type: 'button', class: 'btn btn-text', text: 'Reset', title: this.imported ? 'Back to this model’s saved scene' : 'Back to your default look', disabled: !hasOwn, onclick: () => this.resetLook() }),
+          head.preset,
+          h('button', {
+            type: 'button',
+            class: 'btn',
+            text: 'Save as my default',
+            title: editing ? 'Saves the look this side shows (its Sketchfab settings with your changes) as the starting look for other models. This model’s default look stays as it is.' : 'Makes this look the starting look for every model you haven’t changed',
+            onclick: () => this.saveAsDefault(),
+          }),
+          editing && (head.resetPane = h('button', { type: 'button', class: 'btn btn-text', text: `Reset to ${editing.paneScene.label}`, title: `Drop your changes on this side and show its ${editing.paneScene.label} as they are`, disabled: !overrides, onclick: () => this.resetPane() })),
+          (head.reset = h('button', { type: 'button', class: 'btn btn-text', text: 'Reset', title: this.imported ? 'Back to this model’s saved scene' : editing ? 'Back to your default look for this model (what the other side shows, and what Sketchfab’s settings don’t set here)' : 'Back to your default look', disabled: !hasOwn, onclick: () => this.resetLook() })),
         ),
       ),
       h(
@@ -2931,6 +3482,13 @@ class Viewer {
       h(
         'section',
         { class: 'vw-section' },
+        h('h3', { text: 'Model' }),
+        this.settings.mode !== 'lit' && h('p', { class: 'vw-muted', text: 'The render mode in the toolbar shows something else; shading shows in Lit.' }),
+        modelControls(ui, { s, model: modelInfo, baked: target.baked ?? IDENTITY, themeWire: `#${this.theme?.wire.getHexString(THREE.SRGBColorSpace) ?? '1b1a19'}` }),
+      ),
+      h(
+        'section',
+        { class: 'vw-section' },
         h('h3', { text: 'Effects' }),
         toggle('Ambient occlusion', 'ao', sideBySide ? 'Not shown side by side; use Split' : 'Soft shadow in creases and corners', true),
         s.ao && [keyRange('aoIntensity', 'Strength', 0, 1, 0.05, percent), keyRange('aoRadius', 'Reach', 0.02, 1, 0.01, (v) => `${Math.round(v * 100)}% of the model`)],
@@ -2940,6 +3498,7 @@ class Viewer {
         keyRange('sharpen', 'Sharpen', 0, 1, 0.05, percent),
         toggle('Vignette', 'vignette', 'Darker corners', true),
         s.vignette && [keyRange('vignetteAmount', 'Amount', 0, 1, 0.05, percent), keyRange('vignetteHardness', 'Hardness', 0, 1, 0.05, percent)],
+        effectControls(ui, { s, needs, heavy, focusing: Boolean(this.focusPicking), onFocusPick: () => this.toggleFocusPick(), focusInfo }),
         toggle('Smooth edges (SMAA)', 'smaa', 'With effects on; without, the graphics card smooths edges'),
       ),
       h(
@@ -2951,6 +3510,7 @@ class Viewer {
         keyRange('saturation', 'Saturation', 0, 2, 0.05, times),
         keyRange('contrast', 'Contrast', -1, 1, 0.05, signed(2)),
         keyRange('brightness', 'Brightness', -0.5, 0.5, 0.01, signed(2)),
+        balanceControls(ui, { s, range: this.balanceRange, onRange: (r) => ((this.balanceRange = r), this.renderPanel()) }),
         h('p', { class: 'vw-muted', text: 'Applied after tone mapping, as on Sketchfab.' }),
       ),
       h(
@@ -2965,10 +3525,10 @@ class Viewer {
         { class: 'vw-section' },
         h('h3', { text: 'Background' }),
         pick('Background', 'background', Object.entries(BACKGROUNDS).map(([value, label]) => ({ value, label, hint: value === 'transparent' ? 'For screenshots' : null })), () => this.renderPanel()),
-        s.background === 'color' && h('label', { class: 'vw-field vw-field-row' }, h('span', { text: 'Colour' }), h('span', { class: 'vw-field-end' }, resetButton('Background colour', same(s.bgColor, start.bgColor), () => (this.set({ bgColor: start.bgColor }), this.renderPanel())), colour)),
+        s.background === 'color' && h('label', { class: 'vw-field vw-field-row' }, h('span', {}, 'Colour', mark('bgColor')), h('span', { class: 'vw-field-end' }, resetButton('Background colour', same(s.bgColor, start.bgColor), () => (this.setLook({ bgColor: start.bgColor }), this.renderPanel())), colour)),
         s.background === 'environment' && keyRange('envBlur', 'Blur', 0, 1, 0.01, percent),
         toggle('Ground shadow', 'shadow', null, true),
-        s.shadow && keyRange('shadowOpacity', 'Shadow strength', 0, 1, 0.05, percent),
+        s.shadow && [keyRange('shadowOpacity', 'Shadow strength', 0, 1, 0.05, percent), keyRange('shadowSoftness', 'Shadow softness', 0, 1, 0.01, percent)],
       ),
       h(
         'section',
@@ -2979,7 +3539,7 @@ class Viewer {
         toggle('Bounding box', 'bounds'),
         toggle('Dimensions', 'dimensions', 'Width, height and depth of the box'),
       ),
-      builtInDiffers && h('button', { type: 'button', class: 'btn btn-text vw-reset-look', text: 'Use the standard look', title: 'The viewer’s built-in look, for this model', onclick: () => this.resetLook({ builtIn: true }) }),
+      !editing && builtInDiffers && h('button', { type: 'button', class: 'btn btn-text vw-reset-look', text: 'Use the standard look', title: 'The viewer’s built-in look, for this model', onclick: () => this.resetLook({ builtIn: true }) }),
     ];
   }
 
@@ -3156,38 +3716,21 @@ class Viewer {
     };
     tree.append(nodeEl(slot.model, 0));
 
-    // Materials.
-    const materials = h(
-      'ul',
-      { class: 'vw-list vw-materials' },
-      slot.info.materials.map(({ material, meshes }, i) => {
-        const maps = TEXTURE_SLOTS.filter(([key]) => material[key]?.isTexture).map(([, label]) => label);
-        const swatch = h('span', { class: 'vw-swatch', 'aria-hidden': 'true' });
-        if (material.color) swatch.style.background = `#${material.color.getHexString(THREE.SRGBColorSpace)}`;
-        const facts = [
-          material.type.replace(/^Mesh|Material$/g, ''),
-          material.metalness != null && `metal ${material.metalness.toFixed(2)}`,
-          material.roughness != null && `rough ${material.roughness.toFixed(2)}`,
-          material.transparent ? 'blended' : material.alphaTest > 0 ? 'cut-out' : null,
-          material.side === THREE.DoubleSide && 'double-sided',
-        ].filter(Boolean);
-        return h(
-          'li',
-          {},
-          h(
-            'button',
-            { type: 'button', class: 'vw-material', onclick: (event) => highlight(meshes, event.currentTarget) },
-            swatch,
-            h('span', { class: 'vw-material-words' }, h('span', { class: 'vw-material-name', text: material.name || `Material ${i + 1}` }), h('span', { class: 'vw-muted', text: keepTogether(facts).join(' · ') }), maps.length ? h('span', { class: 'vw-muted', text: keepTogether(maps).join(', ') }) : null),
-            h('span', { class: 'vw-muted num', text: `${meshes.length} ${meshes.length === 1 ? 'mesh' : 'meshes'}` }),
-          ),
-        );
-      }),
-    );
     return [
       ...out,
       h('section', { class: 'vw-section' }, h('h3', { text: 'Nodes' }), h('p', { class: 'vw-muted', text: 'Hide parts with the eye; pick a name to highlight it.' }), tree),
-      h('section', { class: 'vw-section' }, h('h3', { text: `Materials (${slot.info.materials.length})` }), h('p', { class: 'vw-muted', text: 'Pick one to highlight the meshes that use it.' }), materials),
+      h(
+        'section',
+        { class: 'vw-section' },
+        h('h3', { text: `Materials (${slot.info.materials.length})` }),
+        h('p', { class: 'vw-muted', text: 'Every material, its channels and textures are in the Materials panel, where you can also change them for this viewer.' }),
+        h('button', { type: 'button', class: 'btn', text: 'Open Materials', onclick: () => {
+            if (comparing && this.lookSlot() !== slot) this.selectLookSide(slot); // Materials shows this file
+            this.showTab('materials');
+            this.tabs.querySelector('#vw-tab-materials')?.focus();
+          },
+        }),
+      ),
     ];
   }
 
@@ -3359,6 +3902,7 @@ class Viewer {
       if (this.closePopover()) return;
       if (this.root.classList.contains('sheet-open') && matchMedia('(max-width: 760px)').matches) return (this.toggleSheet(false), this.sheetBtn.focus());
       if (this.measuring) return this.toggleMeasure(false);
+      if (this.focusPicking) return this.toggleFocusPick(false);
       return this.close();
     }
     if (event.key === 'Tab') return this.trapFocus(event);
@@ -3382,7 +3926,7 @@ class Viewer {
       r: () => this.resetView(),
       o: () => this.setProjection(!this.camera.isOrthographicCamera),
       a: () => this.set({ autoRotate: !this.settings.autoRotate }),
-      w: () => this.set({ wire: !this.settings.wire }),
+      w: () => this.toggleWire(),
       m: () => this.cycleMode(1),
       M: () => this.cycleMode(-1),
       g: () => this.set({ grid: !this.settings.grid }) || this.refreshLook(),
@@ -3403,6 +3947,25 @@ class Viewer {
   }
 
   refreshLook() {
+    if (this.tab === 'look') this.renderPanel();
+  }
+
+  /** The wireframe over the model, on the Look panel's target (W, the toolbar's button). */
+  toggleWire() {
+    this.setLook({ wireframe: !this.targetLook().look.wireframe });
+    this.syncToolbar();
+    this.refreshLook();
+  }
+
+  /** "Click to focus": the next click on the model sets depth of field's focus there. */
+  toggleFocusPick(on = !this.focusPicking) {
+    this.focusPicking = on;
+    this.stage.classList.toggle('is-focusing', on);
+    if (on) {
+      if (this.measuring) this.toggleMeasure(false);
+      this.set({ autoRotate: false });
+      this.say('Click the model where it should be sharp. Esc to stop.');
+    } else this.hint.hidden = true;
     if (this.tab === 'look') this.renderPanel();
   }
 
@@ -3440,15 +4003,18 @@ class Viewer {
     cancelAnimationFrame(this.raf);
     if (this.saveTimer) this.saveLook({ now: true });
     for (const fn of this.cleanups) fn();
+    this.materialsCtl?.flush();
     this.a?.dispose();
     this.b?.dispose();
+    this.materialsCtl?.dispose();
     if (this.renderer) {
       for (const target of this.envCache.values()) target.dispose();
       this.envCache.clear();
       this.gradient?.dispose();
       this.disposeComposer();
+      this.matcaps.dispose();
       for (const key of ['matcap', 'checker']) this.shared[key].dispose();
-      for (const key of ['wireOnly', 'wireOver', 'highlight']) this.shared[key].dispose();
+      for (const key of ['wireOnly', 'highlight']) this.shared[key].dispose();
       this.shared.dot.map.dispose();
       this.shared.dot.dispose();
       this.pmrem.dispose();

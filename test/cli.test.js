@@ -16,7 +16,7 @@ let models;
 /** Runs the CLI with only the environment given (no keys leak in from the shell running the tests). */
 function cli(args, env = {}) {
   return new Promise((resolve) => {
-    execFile(process.execPath, [BIN, ...args], { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, ...env }, timeout: 20_000 }, (error, stdout, stderr) => {
+    execFile(process.execPath, [BIN, ...args], { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, MODELMOVER_NO_KEYCHAIN: '1', ...env }, timeout: 20_000 }, (error, stdout, stderr) => {
       resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr, out: stdout + stderr });
     });
   });
@@ -38,9 +38,14 @@ after(async () => {
 });
 
 test('pair, side configs and model choice', async () => {
-  assert.deepEqual(pickPair({}), { from: 'sketchfab', to: 'lepoly', legacy: true });
+  assert.deepEqual(pickPair({}), { from: 'sketchfab', to: 'lepoly', legacy: true, defaulted: true });
+  assert.equal(pickPair({ from: 'sketchfab', to: 'lepoly' }).defaulted, false);
+  // One side alone isn't completed with the old pair: --from dropbox doesn't quietly go to Lepoly.
+  assert.throws(() => pickPair({ from: 'dropbox' }), /--to as well/);
+  assert.throws(() => pickPair({ to: 's3' }), /--from as well/);
+  assert.equal(pickPair({ from: 'local' }, { listing: true }).from, 'local', '`list` only reads the source');
   assert.equal(pickPair({ from: 'LOCAL', to: 's3' }).legacy, false);
-  assert.throws(() => pickPair({ from: 'ftp' }), UsageError);
+  assert.throws(() => pickPair({ from: 'ftp', to: 's3' }), UsageError);
   assert.throws(() => sideConfig('source', 's3', { 's3-bucket': 'b-1' }, {}), /S3_ACCESS_KEY_ID/);
   assert.throws(() => sideConfig('destination', 's3', { 's3-bucket': 'Bad_Bucket' }, { S3_ACCESS_KEY_ID: 'a', S3_SECRET_ACCESS_KEY: 'b' }), /Bucket names/);
   assert.deepEqual(sideConfig('destination', 's3', { 's3-bucket': 'my-bucket', 's3-region': 'auto', 's3-prefix': 'p/' }, { S3_ACCESS_KEY_ID: 'a', S3_SECRET_ACCESS_KEY: 'b' }), {
@@ -114,4 +119,42 @@ test('local folder → S3: the dry run sends nothing, the copy lands, the secret
   fakes.state.s3.refuse = null;
   assert.equal(failing.code, 1, failing.out);
   assert.match(failing.stdout, /1 failed/);
+});
+
+test('saved accounts and `keys` on the command line: checked before anything runs, never a key shown', async () => {
+  // MODELMOVER_NO_KEYCHAIN is set for every run here (see cli()), so the keychain is never read.
+  const off = await cli(['keys', 'list']);
+  assert.equal(off.code, 2, off.out);
+  assert.match(off.stderr, /keychain is turned off/);
+  for (const [args, said] of [[['keys', 'bogus'], /Use keys list/], [['keys', 'forget'], /Name what to forget/], [['keys', 'rename', 'acct-x'], /new name/]]) {
+    const r = await cli(args);
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.stderr, said, 'a wrong `keys` command is a usage error, keychain or not');
+  }
+  const folder = await cli(['migrate', '--from', 'local', '--from-dir', models, '--to', 'local', '--to-dir', join(dir, 'acct-copies'), '--source-account', 'Studio', '--dry-run']);
+  assert.equal(folder.code, 2, folder.out);
+  assert.match(folder.stderr, /Local folder needs no keys/);
+  const none = await cli(['migrate', '--from', 'local', '--from-dir', models, '--to', 's3', '--destination-account', 'Studio', '--dry-run']);
+  assert.equal(none.code, 2, none.out);
+  assert.match(none.stderr, /No S3-compatible storage account is saved/);
+  const envWins = await cli(['migrate', '--from', 'local', '--from-dir', models, '--to', 's3', '--destination-account', 'Studio', '--dry-run'], { S3_ACCESS_KEY_ID: 'AKIDEXAMPLE', S3_SECRET_ACCESS_KEY: 'secret-value-xyz' });
+  assert.equal(envWins.code, 2, envWins.out);
+  assert.match(envWins.stderr, /come from the environment \(S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY\)/);
+  assert.equal(envWins.out.includes('secret-value-xyz'), false);
+
+  // `list --from sketchfab` reads Sketchfab only: it asks for that key alone, not Lepoly's too.
+  const sf = await cli(['list', '--from', 'sketchfab']);
+  assert.equal(sf.code, 2, sf.out);
+  assert.match(sf.stderr, /Set SKETCHFAB_API_TOKEN \(/);
+  assert.equal(/LEPOLY_API_KEY/.test(sf.stderr), false, sf.stderr);
+
+  const help = await cli(['--help']);
+  for (const text of ['--source-account', '--destination-account', '--no-keychain', 'MODELMOVER_NO_KEYCHAIN', 'keys rename', 'keys forget', 'forget-all', 'MODELMOVER_OUT', 'MODELMOVER_TOKEN']) assert.ok(help.stdout.includes(text), text);
+});
+
+test('the Node version check runs before any other module is loaded', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(BIN, 'utf8');
+  assert.equal(/^import /m.test(source), false, 'no static import: it would load every module before the check');
+  assert.ok(source.indexOf('process.versions.node') < source.indexOf('await import('));
 });

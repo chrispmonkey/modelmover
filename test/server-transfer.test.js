@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/server.js';
-import { S3_KEYS, startFakes } from './fakes.js';
+import { AUTH, S3_KEYS, SESSION, startFakes } from './fakes.js';
 
 const SECRETS = [S3_KEYS.secretAccessKey, S3_KEYS.accessKeyId, 'sf-token', 'lp_fake-key-for-tests'];
 let fakes;
@@ -35,7 +35,7 @@ before(async () => {
   await writeFile(join(root, 'models', 'table', 'table.glb'), Buffer.alloc(80, 3));
   await writeFile(join(root, 'models', 'table', 'model.json'), JSON.stringify({ schema: 'modelmover/model@1', name: 'Table', main: 'table.glb', thumbnail: 'thumb.png' }));
   await writeFile(join(root, 'models', 'table', 'thumb.png'), Buffer.from('PNG-TABLE'));
-  const app = createApp({
+  const app = createApp({ sessionToken: SESSION, 
     outDir: join(root, 'state'),
     env: {},
     bases: { sketchfab: `${fakes.base}/sf`, lepoly: `${fakes.base}/lp` },
@@ -56,7 +56,7 @@ function call(method, path, body, headers = {}) {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body);
     const req = request(
-      { host: '127.0.0.1', port, method, path, headers: { host: `127.0.0.1:${port}`, ...(payload !== undefined ? { 'content-type': 'application/json' } : {}), ...headers } },
+      { host: '127.0.0.1', port, method, path, headers: { host: `127.0.0.1:${port}`, ...AUTH, ...(payload !== undefined ? { 'content-type': 'application/json' } : {}), ...headers } },
       (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
@@ -80,7 +80,7 @@ function call(method, path, body, headers = {}) {
 /** Listens to /api/events until closed; every message is kept in `seen`. */
 function listen() {
   const messages = [];
-  const req = request({ host: '127.0.0.1', port, path: '/api/events', headers: { host: `127.0.0.1:${port}` } }, (res) => {
+  const req = request({ host: '127.0.0.1', port, path: '/api/events', headers: { host: `127.0.0.1:${port}`, ...AUTH } }, (res) => {
     res.setEncoding('utf8');
     res.on('data', (chunk) => {
       messages.push(chunk);
@@ -145,7 +145,9 @@ test('Local → S3: connect, list, practice run, copy, retry failed only, verify
   assert.equal(r.data.session.pair, 'transfer');
   assert.equal(r.data.session.destination.provider, 's3');
   assert.deepEqual(r.data.session.saved.sort(), ['local', 's3']);
-  assert.equal(JSON.stringify(r.data.session).includes('secretAccessKey'), false);
+  // Field names may be listed (so a connect step can leave held ones empty); values and credentials never.
+  assert.equal(JSON.stringify(r.data.session).includes(S3_KEYS.secretAccessKey), false);
+  assert.equal(JSON.stringify(r.data.session).includes('"credentials"'), false);
 
   const { data: models } = await call('GET', '/api/source/models');
   assert.deepEqual(models.map((m) => m.name).sort(), ['Chair', 'Table']);

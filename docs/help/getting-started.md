@@ -38,7 +38,7 @@ You need [Node.js](https://nodejs.org) 22 or newer.
 npx github:chrispmonkey/modelmover
 ```
 
-Your browser opens at `http://localhost:4949`. Keys set in the environment, or in a `.env` file, are held for each platform's connect step, so you don't paste them again: leave the key fields empty to use them. With `SKETCHFAB_API_TOKEN` and `LEPOLY_API_KEY` both set, the app connects Sketchfab → Lepoly and opens straight on the models; you can change either side from the header. See [the CLI reference](/help/cli) to move models without the browser.
+Your browser opens at `http://localhost:4949`. Keys set in the environment, or in a `.env` file, are held for each platform's connect step, so you don't paste them again: leave the key fields empty to use them. With `SKETCHFAB_API_TOKEN` and `LEPOLY_API_KEY` both set, the app connects Sketchfab → Lepoly and opens straight on the models; you can change either side from the header: the **From** and **To** switchers pick another account at once, ⇄ swaps them, and **Accounts** adds, renames or forgets accounts. See [the CLI reference](/help/cli) to move models without the browser.
 
 ## Getting around
 

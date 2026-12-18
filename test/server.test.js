@@ -8,6 +8,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/server.js';
+import { AUTH, SESSION } from './fakes.js';
+// Every request to the app carries the session secret (the fakes ignore the extra header).
+const fetch = (url, init = {}) => globalThis.fetch(url, { ...init, headers: { ...AUTH, ...(init.headers ?? {}) } });
+
 
 let fake;
 let fakeBase;
@@ -60,7 +64,7 @@ before(async () => {
   outDir = await mkdtemp(join(tmpdir(), 'sf2lp-server-'));
   // One model moved by an earlier run, whose asset the Lepoly tab will delete.
   await writeFile(join(outDir, 'manifest.json'), JSON.stringify({ version: 1, items: { m1: { uid: 'm1', name: 'Shoe', assetId: 'A9', libraryId: 'L' }, m2: { uid: 'm2', name: 'Cake', assetId: 'A8', libraryId: 'L' } } }));
-  app = createApp({ outDir, bases: { sketchfab: `${fakeBase}/sf`, lepoly: `${fakeBase}/lp` } });
+  app = createApp({ sessionToken: SESSION,  outDir, bases: { sketchfab: `${fakeBase}/sf`, lepoly: `${fakeBase}/lp` } });
   const listening = await app.listen(40000 + Math.floor(Math.random() * 20000));
   app.server = listening.server;
   appUrl = `http://127.0.0.1:${listening.port}`;
