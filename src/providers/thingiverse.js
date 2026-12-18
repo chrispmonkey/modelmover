@@ -350,12 +350,13 @@ export class ThingiverseProvider {
           if (signal?.aborted) throw error; // a missing image is not worth failing the model for
         });
       }
+      if (this.publish) await this.call('POST', `/things/${thing.id}/publish`, { signal });
     } catch (error) {
-      // A thing without its files is of no use and would be made again by a retry: remove it.
+      // A thing without its files (or left unpublished when publishing was asked) would be made
+      // again by a retry: remove it.
       await this.call('DELETE', `/things/${thing.id}`).catch(() => {});
       throw error;
     }
-    if (this.publish) await this.call('POST', `/things/${thing.id}/publish`, { signal });
     return { id: String(thing.id), url, pending: false, sizeBytes: total };
   }
 

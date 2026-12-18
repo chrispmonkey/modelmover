@@ -157,6 +157,26 @@ test('echo3D: a slow upload is found by its file name; a revoked token is renewe
   state.revokeFirst = false;
 });
 
+test('echo3D: an upload found on a later run (its answer lost, or still processing) gets its name, description and tags then', async () => {
+  const e = echo();
+  const file = join(dir, 'drum.glb');
+  await writeFile(file, Buffer.alloc(10, 1));
+  state.slowUpload = true;
+  const since = new Date().toISOString();
+  const model = canonicalModel({ sourceProvider: 'sketchfab', sourceId: 'd1', name: 'Drum', description: 'A drum', tags: ['music'] });
+  // The first run: echo3D takes the file (the entry now exists); say its answer never arrived.
+  await e.upload({ files: [{ path: file, name: 'drum.glb', sizeBytes: 10 }], main: 'drum.glb' }, model, { workDir: dir }).catch(() => {});
+  state.slowUpload = false;
+  state.posts.length = 0;
+  // The next run looks for it instead of uploading again.
+  const found = await echo().findUploaded(model, { since });
+  assert.equal(found?.id, 'NEW');
+  const posts = state.posts.filter((p) => p.entry === 'NEW');
+  assert.deepEqual(posts.map((p) => p.data), ['name', 'description', 'tags'], 'the metadata a lost upload never got is set');
+  assert.equal(posts[0].value, 'Drum');
+  assert.equal(posts[2].value, 'music');
+});
+
 test('echo3D: wrong client or key say which; files it can’t take are refused', async () => {
   await assert.rejects(echo({ clientSecret: 'wrong' }).connect(), { code: 'INVALID_CLIENT' });
   await assert.rejects(echo({ apiKey: 'nope' }).connect(), { code: 'UNKNOWN_KEY', message: /no collection/ });

@@ -72,6 +72,7 @@ export class Transfer extends EventEmitter {
     this.collectionsResult = null;
     this.cooldownUntil = 0;
     this.controller = new AbortController();
+    this.ending = false;
   }
 
   get busy() {
@@ -310,6 +311,11 @@ export class Transfer extends EventEmitter {
     this.blocked = null;
     if (this.controller.signal.aborted) this.controller = new AbortController();
     this.setStatus('running');
+    this.spawnWorkers();
+  }
+
+  /** Brings the workers up to `concurrency` (those still busy count). */
+  spawnWorkers() {
     const workers = Math.max(1, this.concurrency) - this.activeWorkers;
     for (let i = 0; i < workers; i++) this.worker();
   }
@@ -336,7 +342,9 @@ export class Transfer extends EventEmitter {
       Object.assign(item, { stage: 'queued', progress: 0, error: null, downloadedBytes: 0, uploadedBytes: 0 });
       this.touch(item);
     }
+    // Running but with every worker gone (the last models are processing): start them again.
     if (this.status !== 'running') this.resume();
+    else this.spawnWorkers();
   }
 
   clearAutoResume() {
@@ -369,9 +377,20 @@ export class Transfer extends EventEmitter {
   async afterWorkers() {
     if (this.status === 'pausing') return this.setStatus('paused'); // models processing keep being followed
     if (this.status !== 'running') return;
-    if (this.nextQueued()) return;
-    await Promise.allSettled([...this.watchers]);
-    if (this.status !== 'running' || this.activeWorkers > 0 || this.nextQueued()) return;
+    if (this.nextQueued()) return this.spawnWorkers();
+    if (this.ending) return; // another call already waits for the models processing
+    this.ending = true;
+    try {
+      // Wait for every model processing, including those that start while waiting (a retry).
+      while (this.watchers.size) {
+        await Promise.allSettled([...this.watchers]);
+        if (this.status !== 'running' || this.activeWorkers > 0) return;
+      }
+      // A model processing may have gone back to the queue (a rate limit): move it.
+      if (this.nextQueued()) return this.spawnWorkers();
+    } finally {
+      this.ending = false;
+    }
     if (this.options.mapCollections && this.sourceCollections && this.destination.ensureCollections) {
       this.setStatus('organizing');
       await this.organizeCollections().catch((error) => (this.collectionsResult = { error: error.message }));
@@ -432,7 +451,7 @@ export class Transfer extends EventEmitter {
       let result = null;
       if (!this.destination.capabilities.idempotent) {
         const attempt = this.manifest.attempts[item.key]?.[this.destKey];
-        if (attempt && this.destination.findUploaded) result = await this.destination.findUploaded(model, { since: attempt.startedAt }).catch(() => null);
+        if (attempt && this.destination.findUploaded) result = await this.destination.findUploaded(model, { ...this.options, since: attempt.startedAt }).catch(() => null);
         if (result) item.note = 'Found the upload of an earlier, interrupted attempt.';
         this.manifest.attempts[item.key] = { ...(this.manifest.attempts[item.key] ?? {}), [this.destKey]: { startedAt: new Date().toISOString() } };
         await this.saveManifest();
@@ -475,7 +494,7 @@ export class Transfer extends EventEmitter {
         await this.finish(item, model, result, { workDir });
       }
     } catch (error) {
-      this.fail(item, error);
+      this.fail(item, error, signal);
       if (!this.options.keepFiles && !signal.aborted) await rm(workDir, { recursive: true, force: true }).catch(() => {});
     }
   }
@@ -497,11 +516,13 @@ export class Transfer extends EventEmitter {
   }
 
   watch(item, model, result, { workDir }) {
+    // This run's signal: a stop followed at once by a resume makes a new one, which says nothing about this watch.
+    const signal = this.controller.signal;
     const watcher = (async () => {
       try {
         let ticks = 0;
         const ready = await this.destination.waitReady(result, {
-          signal: this.controller.signal,
+          signal,
           onTick: (v) => {
             ticks++;
             item.progress = v?.processing === 'ready' || v?.processing === 'succeeded' ? 1 : Math.min(0.92, 1 - 0.85 ** ticks);
@@ -510,13 +531,15 @@ export class Transfer extends EventEmitter {
         });
         await this.finish(item, model, { ...result, ...ready, pending: false }, { workDir });
       } catch (error) {
-        if (!this.controller.signal.aborted) {
-          // A failed processing: forget the copy so a retry sends the file again.
+        this.fail(item, error, signal);
+        if (item.stage === 'failed') {
+          // A failed processing: forget the copy so a retry sends the file again. Not when the model
+          // went back to the queue (stopped, a rate limit, a blocked account): the copy is still
+          // there, and the next try follows it instead of sending it again.
           const entry = this.entry(model);
           if (entry) entry.state = 'failed';
           await this.saveManifest();
         }
-        this.fail(item, error);
       }
     })().finally(() => this.watchers.delete(watcher));
     this.watchers.add(watcher);
@@ -539,11 +562,12 @@ export class Transfer extends EventEmitter {
     });
   }
 
-  fail(item, error) {
+  /** `signal`: the one the failed step ran with (a resume after a stop has made a new one since). */
+  fail(item, error, signal = this.controller.signal) {
     const stage = item.stage === 'uploading' ? 'upload' : item.stage === 'processing' ? 'process' : 'download';
     const apiError = error instanceof ApiError ? error : null;
     const code = apiError?.code ?? error?.code ?? 'ERROR';
-    if (this.controller.signal.aborted) {
+    if (signal.aborted) {
       // Stopped by hand: back in the queue, as if it never started.
       Object.assign(item, { stage: 'queued', progress: 0, downloadedBytes: 0, uploadedBytes: 0 });
       return this.touch(item);
@@ -556,6 +580,8 @@ export class Transfer extends EventEmitter {
       this.cooldownUntil = Math.max(this.cooldownUntil ?? 0, Date.now() + rest);
       this.cooldownService = apiError?.service ?? null;
       this.emit('run', this.summary());
+      // From a model processing, with every worker gone: someone has to pick it up again.
+      if (this.status === 'running' && !this.activeWorkers) this.spawnWorkers();
       return;
     }
     if (STOPPING.has(code)) {

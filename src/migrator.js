@@ -239,6 +239,11 @@ export class Migrator extends EventEmitter {
     this.clearAutoResume();
     this.blocked = null;
     this.setStatus('running');
+    this.startWorkers();
+  }
+
+  /** Brings the workers up to `concurrency`. */
+  startWorkers() {
     const workers = Math.max(1, this.concurrency) - this.activeWorkers;
     for (let i = 0; i < workers; i++) this.worker();
   }
@@ -264,7 +269,9 @@ export class Migrator extends EventEmitter {
       Object.assign(item, { stage: 'queued', progress: 0, error: null, downloadedBytes: 0, uploadedBytes: 0 });
       this.touch(item);
     }
+    // Still running but the workers may have stopped (the last models are processing): start them again.
     if (this.status !== 'running') this.resume();
+    else this.startWorkers();
   }
 
   nextQueued() {
@@ -294,9 +301,12 @@ export class Migrator extends EventEmitter {
   async afterWorkers() {
     if (this.status === 'pausing') return this.setStatus('paused');
     if (this.status !== 'running') return;
-    if (this.nextQueued()) return; // a retry was queued while the last worker stopped
+    // A model was queued again while the last worker stopped (a retry, or a rate limit while it was
+    // processing): nobody would take it, so start the workers again.
+    if (this.nextQueued()) return this.startWorkers();
     await Promise.allSettled([...this.watchers]);
-    if (this.status !== 'running' || this.activeWorkers > 0 || this.nextQueued()) return;
+    if (this.status !== 'running' || this.activeWorkers > 0) return;
+    if (this.nextQueued()) return this.startWorkers();
     if (this.options.mapCollections) {
       this.setStatus('organizing');
       await this.organizeCollections().catch((error) => {

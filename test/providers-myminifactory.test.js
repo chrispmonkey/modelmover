@@ -189,3 +189,24 @@ test('MyMiniFactory destination: a glTF with textures goes as one zip; a .glb al
 test('MyMiniFactory: an expired token is refused at connect', async () => {
   await assert.rejects(new MyMiniFactoryProvider({ token: 'old', base: `${base}/api/v2` }).connect(), (error) => error.status === 401 && /expired/.test(error.message));
 });
+
+test('MyMiniFactory destination: a file named outside ASCII still goes up (Content-Disposition is a byte string)', async () => {
+  const p = mmf();
+  const a = join(dir, 'chair-cjk.stl');
+  await writeFile(a, Buffer.alloc(16, 3));
+  const model = canonicalModel({ sourceProvider: 'dropbox', sourceId: 'c', name: 'Chair' });
+  const result = await p.upload({ files: [{ path: a, name: '椅子.stl', sizeBytes: 16 }], main: '椅子.stl' }, model, { workDir: dir });
+  const sent = state.objects.at(-1);
+  const upload = state.bytes.find((x) => x.uploadId === `u${result.id}-0`);
+  assert.ok(upload, 'the bytes were sent');
+  assert.deepEqual(upload.body, Buffer.alloc(16, 3));
+  assert.match(sent.files[0].filename, /^[\x20-\x7e]+\.stl$/);
+  assert.equal(upload.disposition, `filename="${sent.files[0].filename}"`, 'the same name in the object and the upload');
+});
+
+test('MyMiniFactory findUploaded: an older, published object of the same name is not taken for the lost upload', async () => {
+  const p = mmf();
+  // "Knight" (id 11) was published in 2025, long before this attempt began, and uploads are made private.
+  const model = canonicalModel({ sourceProvider: 'thingiverse', sourceId: '42', name: 'Knight' });
+  assert.equal(await p.findUploaded(model, { since: new Date().toISOString() }), null);
+});

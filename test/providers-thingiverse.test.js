@@ -87,7 +87,7 @@ before(async () => {
       return json(200, files()[m[1]] ?? []);
     }
     if ((m = /^\/things\/(\d+)\/categories$/.exec(url.pathname))) return json(200, m[1] === '101' ? [{ name: 'Household' }] : []);
-    if ((m = /^\/things\/(\d+)\/publish$/.exec(url.pathname))) { state.published.push(m[1]); return json(200, { id: Number(m[1]) }); }
+    if ((m = /^\/things\/(\d+)\/publish$/.exec(url.pathname))) { if (state.failPublish) return json(400, { error: 'This thing cannot be published yet.' }); state.published.push(m[1]); return json(200, { id: Number(m[1]) }); }
     if ((m = /^\/things\/(\d+)$/.exec(url.pathname))) {
       if (req.method === 'DELETE') { state.deleted.push(m[1]); return json(200, {}); }
       const thing = things().find((t) => String(t.id) === m[1]) ?? state.created.find((t) => String(t.id) === m[1]);
@@ -200,4 +200,17 @@ test('Thingiverse destination: publish when asked; a refused file removes the ha
 
 test('Thingiverse: a bad token is refused at connect', async () => {
   await assert.rejects(new ThingiverseProvider({ token: 'nope', base }).connect(), (error) => error.status === 401 && /did not accept/.test(error.message));
+});
+
+test('Thingiverse destination: a refused publish removes the thing, so a retry makes no second one', async () => {
+  const file = join(dir, 'mug.stl');
+  await writeFile(file, Buffer.alloc(10, 1));
+  const pkg = { files: [{ path: file, name: 'mug.stl', sizeBytes: 10 }], main: 'mug.stl' };
+  const model = canonicalModel({ sourceProvider: 'local', sourceId: 'mug', name: 'Mug' });
+  state.deleted = [];
+  state.failPublish = true;
+  await assert.rejects(tv({ publish: true }).upload(pkg, model, { workDir: dir }), (error) => error.status === 400);
+  state.failPublish = false;
+  // A 400 makes the transfer forget the attempt (no findUploaded), so a thing left behind would be made again.
+  assert.deepEqual(state.deleted, [String(state.created.at(-1).id)]);
 });

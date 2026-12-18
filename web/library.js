@@ -145,6 +145,8 @@ async function followVersion(location, onTick = () => {}, retryAfter = 3) {
 
 // ---- the manager --------------------------------------------------------------------------------
 
+let offKeys = null; // removes the previous mount's Escape handler
+
 export function mountLibrary(root, ctx = {}) {
   if (!document.querySelector('link[href="/library.css"]')) {
     document.head.append(h('link', { rel: 'stylesheet', href: '/library.css' }));
@@ -255,12 +257,20 @@ export function mountLibrary(root, ctx = {}) {
 
   root.replaceChildren(h('div', { class: 'lib' }, els.side, els.main), els.scrim, els.drawer, els.versionInput, els.dialog);
 
-  root.addEventListener('keydown', (event) => {
+  // `root` outlives this view (the Move tab reuses it): one listener per mount, and none left behind.
+  offKeys?.();
+  const onKey = (event) => {
+    if (!els.drawer.isConnected) return offKeys?.();
     if (event.key === 'Escape' && state.drawer && !els.dialog.open) {
       event.preventDefault();
       closeDrawer();
     }
-  });
+  };
+  root.addEventListener('keydown', onKey);
+  offKeys = () => {
+    root.removeEventListener('keydown', onKey);
+    offKeys = null;
+  };
 
   // ---- errors ----------------------------------------------------------------------------------
 
@@ -641,24 +651,36 @@ export function mountLibrary(root, ctx = {}) {
     updatedAt: asset.updatedAt,
   });
 
+  // Each list or search request takes a ticket; an answer for an older one (another library,
+  // collection or query picked meanwhile) is dropped instead of landing in the new view.
+  let assetsTicket = 0;
+
   async function loadAssets(reset) {
-    if (!state.libraryId) return renderGrid();
+    const ticket = ++assetsTicket;
+    if (!state.libraryId) {
+      state.loadingAssets = state.searching = false;
+      return renderGrid();
+    }
     if (reset) {
       state.assets = [];
       state.cursor = null;
     }
+    state.searching = false;
     state.loadingAssets = true;
     renderGrid();
     try {
       const path = state.collectionId ? `/collections/${state.collectionId}/assets` : `/libraries/${state.libraryId}/assets`;
       const page = await get(path, { limit: PAGE, cursor: state.cursor, thumbnails: '1:1' });
+      if (ticket !== assetsTicket) return;
       state.assets.push(...(page?.data ?? []).map(toCard));
       state.cursor = page?.nextCursor ?? null;
     } catch (error) {
-      showError(error);
+      if (ticket === assetsTicket) showError(error);
     } finally {
-      state.loadingAssets = false;
-      renderGrid();
+      if (ticket === assetsTicket) {
+        state.loadingAssets = false;
+        renderGrid();
+      }
     }
   }
 
@@ -666,22 +688,27 @@ export function mountLibrary(root, ctx = {}) {
     state.query = q;
     state.selected.clear();
     if (!q) return loadAssets(true);
+    const ticket = ++assetsTicket;
+    state.loadingAssets = false;
     state.searching = true;
     state.assets = [];
     state.cursor = null;
     renderGrid();
     try {
       const page = await get('/search', { q, libraryId: state.libraryId, collectionId: state.collectionId ?? undefined, limit: 50, thumbnails: '1:1' });
+      if (ticket !== assetsTicket) return;
       state.assets = (page?.data ?? []).map((result) => ({
         ...toCard({ ...result.asset, thumbnails: result.thumbnails, viewerUrl: result.viewerUrl }),
         version: result.version,
         matchedBy: result.matchedBy,
       }));
     } catch (error) {
-      showError(error);
+      if (ticket === assetsTicket) showError(error);
     } finally {
-      state.searching = false;
-      renderGrid();
+      if (ticket === assetsTicket) {
+        state.searching = false;
+        renderGrid();
+      }
     }
   }
 

@@ -29,7 +29,10 @@ export function resolveLicense(value) {
   if (value === null || value === undefined || value === '') return null;
   if (typeof value === 'object') {
     if (value.id && value.id !== 'custom') return resolveLicense(value.id) ?? { id: 'custom', label: value.label ?? value.id, url: value.url ?? null };
-    return resolveLicense(value.slug ?? value.label ?? value.fullName ?? value.url) ?? (value.label ? { id: 'custom', label: value.label, url: value.url ?? null } : null);
+    const resolved = resolveLicense(value.slug ?? value.label ?? value.fullName ?? value.url);
+    // A custom license keeps the link it came with (resolving its label alone would drop it).
+    if (resolved?.id === 'custom') return { ...resolved, url: value.url ?? resolved.url };
+    return resolved ?? (value.label ? { id: 'custom', label: value.label, url: value.url ?? null } : null);
   }
   const wanted = norm(value);
   for (const license of LICENSES) {

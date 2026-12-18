@@ -263,12 +263,16 @@ export class ScenarioProvider {
     await this.call('POST', `/uploads/${upload.id}/action`, { body: { action: 'complete' }, signal });
     const assetId = await this.waitImported(upload.id, { signal });
 
-    // Scenario names the asset after the file; the rest is set on the asset once it exists.
+    await this.setMetadata(assetId, payload, { signal });
+    return { id: assetId, url: `https://app.scenario.com/assets/${assetId}`, pending: false, sizeBytes: file.sizeBytes, fileName };
+  }
+
+  /** Scenario names the asset after the file; the rest is set on the asset once it exists. */
+  async setMetadata(assetId, payload, { signal } = {}) {
     await this.call('PUT', `/assets/${assetId}`, { body: { name: payload.name, description: payload.description }, signal }).catch((error) => {
       if (error.status >= 500 || error.code === 'NETWORK_ERROR') throw error;
     });
     if (payload.tags.length) await this.call('PUT', `/assets/${assetId}/tags`, { body: { add: payload.tags, strict: false }, signal });
-    return { id: assetId, url: `https://app.scenario.com/assets/${assetId}`, pending: false, sizeBytes: file.sizeBytes, fileName };
   }
 
   async waitImported(uploadId, { signal, timeoutMs = 30 * 60 * 1000 } = {}) {
@@ -300,8 +304,11 @@ export class ScenarioProvider {
     }
   }
 
-  /** After an upload whose answer was lost: the newest uploaded 3D asset of the same name since `since`. */
-  async findUploaded(model, { since } = {}) {
+  /**
+   * After an upload whose answer was lost (or whose import outlasted the wait): the newest uploaded
+   * 3D asset of the same name since `since`, with the name, description and tags it never got set now.
+   */
+  async findUploaded(model, { since, includeTags } = {}) {
     const after = since ? Date.parse(since) - 60_000 : 0;
     const data = await this.call('GET', '/assets', { query: { type: 'uploaded-3d', pageSize: 50, sortBy: 'createdAt', sortDirection: 'desc' } });
     const want = safeName(model.name, 'model');
@@ -309,7 +316,9 @@ export class ScenarioProvider {
       const name = a.metadata?.name ?? a.metadata?.fileName ?? '';
       return (name === model.name || withoutModelExt(name) === want) && (!after || Date.parse(a.createdAt) >= after);
     });
-    return match ? { id: match.id, url: `https://app.scenario.com/assets/${match.id}`, pending: false } : null;
+    if (!match) return null;
+    await this.setMetadata(match.id, this.mapFields(model, { includeTags }).payload);
+    return { id: match.id, url: `https://app.scenario.com/assets/${match.id}`, pending: false };
   }
 
   /** Collections of the same names in the project, holding the moved assets. */
@@ -319,11 +328,12 @@ export class ScenarioProvider {
     const made = [];
     for (const collection of collections) {
       if (!collection.destIds.length) continue;
-      let id = existing.get(collection.name);
+      const name = collection.name.slice(0, 100); // as Scenario keeps it, so a later run finds it again
+      let id = existing.get(name);
       if (!id) {
-        const data = await this.call('POST', '/collections', { body: { name: collection.name.slice(0, 100) } });
+        const data = await this.call('POST', '/collections', { body: { name } });
         id = data.collection?.id ?? data.id;
-        existing.set(collection.name, id);
+        existing.set(name, id);
       }
       for (let i = 0; i < collection.destIds.length; i += 49) {
         await this.call('PUT', `/collections/${id}/assets`, { body: { assetIds: collection.destIds.slice(i, i + 49) } });

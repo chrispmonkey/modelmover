@@ -47,6 +47,7 @@ before(async () => {
       if ((m = sc.match(/^\/collections\/(col_\d+)\/assets$/))) { state.sc.added.push({ id: m[1], ...JSON.parse(body) }); return json(200, {}); }
       if (sc === '/assets' && req.method === 'GET') {
         if (url.searchParams.get('pageSize') === '1') return json(200, { assets: [] });
+        if (url.searchParams.get('type') === 'uploaded-3d') return json(200, { assets: state.sc.foundAsset ? [state.sc.foundAsset] : [] });
         if (!url.searchParams.get('paginationToken')) {
           return json(200, { assets: [asset('asset_1', { collectionIds: ['col_1'], tags: ['rock'], description: 'A mossy rock.' }), { ...asset('img_1'), kind: 'image' }, asset('asset_other', { ownerId: 'proj_B' })], nextPaginationToken: 'p2' });
         }
@@ -143,6 +144,28 @@ test('Scenario destination: multipart upload, import, then name, description, ta
   const { made } = await sc.ensureCollections([{ name: 'Props', destIds: ['asset_new'] }, { name: 'Boats', destIds: ['asset_new'] }]);
   assert.deepEqual(made.map((m) => m.id), ['col_1', 'col_2'], 'reuses one of the same name, makes the other');
   assert.equal(state.sc.added.length, 2);
+});
+
+test('Scenario: an upload found on a later run (its answer lost, or its import slow) gets its name, description and tags then', async () => {
+  state.sc.foundAsset = asset('asset_found', { metadata: { name: 'Drum.glb', fileName: 'Drum.glb' }, createdAt: new Date().toISOString() });
+  const sc = scenario({ projectId: 'proj_A' });
+  const model = canonicalModel({ sourceProvider: 'sketchfab', sourceId: 'd1', name: 'Drum', description: 'A drum', tags: ['music'] });
+  const found = await sc.findUploaded(model, { since: new Date(Date.now() - 1000).toISOString() });
+  state.sc.foundAsset = null;
+  assert.equal(found?.id, 'asset_found');
+  const update = state.sc.updates.findLast((u) => u.id === 'asset_found');
+  assert.equal(update?.name, 'Drum', 'named as the model, not after its file');
+  assert.match(update.description, /^A drum\n\n\*Imported from/);
+  assert.deepEqual(state.sc.tags.findLast((t) => t.id === 'asset_found'), { id: 'asset_found', add: ['music'], strict: false });
+});
+
+test('Scenario: a collection name over 100 characters is found again rather than made twice', async () => {
+  const sc = scenario({ projectId: 'proj_A' });
+  const long = 'L'.repeat(120);
+  const before = state.sc.collections.length;
+  await sc.ensureCollections([{ name: long, destIds: ['asset_new'] }]);
+  await sc.ensureCollections([{ name: long, destIds: ['asset_new'] }]);
+  assert.equal(state.sc.collections.length, before + 1, 'one collection, not one per run');
 });
 
 test('Scenario: a file it can’t take is refused before anything is sent; wrong keys say so', async () => {

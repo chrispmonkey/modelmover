@@ -259,7 +259,7 @@ export function createMcpServer({ env = process.env, outDir = env.MODELMOVER_OUT
         }
         return { id, name: p.name, summary: p.summary, source: p.capabilities.source ? p.asSource : null, destination: p.capabilities.destination ? p.asDestination : null, keys, keysSet };
       });
-      return { platforms, note: 'Keys are read from the environment the MCP server runs in (see "Keeping your keys" in the README). Platforms with keysSet false need them added there, then the server restarted.' };
+      return { platforms, note: 'Keys are read from the environment the MCP server runs in (see "Your keys" in the README, and docs/help/keys.md). Platforms with keysSet false need them added there, then the server restarted.' };
     },
 
     async list_models({ platform, settings, offset = 0, limit = 100 }) {
@@ -294,6 +294,9 @@ export function createMcpServer({ env = process.env, outDir = env.MODELMOVER_OUT
       const pair = pickPair({ from, to });
       const prepared = await prepareTransfer(pair, argsFor({ from, to, settings }), { env, log });
       const chosen = pickModels(prepared.models, models);
+      // A copy stopped at a limit would carry on by itself later, and its models processing are still
+      // followed: stop it, so two copies never write the same records (this one carries on its work).
+      for (const j of jobs.values()) if (j.transfer.status === 'blocked') j.transfer.stop();
       const id = randomUUID();
       const job = { id, from: prepared.source.name, to: prepared.destination.name, transfer: prepared.transfer, startedAt: new Date().toISOString() };
       jobs.set(id, job);
@@ -325,7 +328,7 @@ export function createMcpServer({ env = process.env, outDir = env.MODELMOVER_OUT
     const s = job.transfer.summary();
     const items = [...job.transfer.items.values()];
     const failed = items.filter((i) => i.stage === 'failed').slice(0, 50).map((i) => ({ name: i.name, error: i.error?.explained ? `${i.error.explained.title}. ${i.error.explained.action}` : `${i.error?.code ?? 'ERROR'}: ${i.error?.message ?? 'failed'}` }));
-    const done = s.status === 'done' || (s.status !== 'running' && s.counts.queued === 0 && !s.blocked);
+    const done = s.status === 'done' || (!job.transfer.busy && s.counts.queued === 0 && !s.blocked);
     return {
       from: job.from,
       to: job.to,
@@ -358,7 +361,7 @@ export function createMcpServer({ env = process.env, outDir = env.MODELMOVER_OUT
     } catch (error) {
       // Errors the model can act on (a missing key, a wrong folder, a refused token) come back as tool
       // results, so it can tell the user or try again; they are not protocol errors.
-      log(`${tool.name}: ${error.code ?? error.name}: ${error.message}`);
+      log(redact(`${tool.name}: ${error.code ?? error.name}: ${error.message}`));
       reply(id, result({ error: error.message, ...(error.code ? { code: error.code } : {}) }, true));
     }
   }

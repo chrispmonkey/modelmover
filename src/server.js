@@ -21,7 +21,7 @@ import { helpArticle, helpIndex } from './help.js';
 import { defaultOutDir } from './util.js';
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.hdr': 'application/octet-stream' };
 const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
 const MODEL_TYPES = { '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json' };
 const WRITE_SCOPES = ['asset.create'];
@@ -400,6 +400,12 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     if (side === 'source') {
       if (!info) return { path: `There’s no folder or .zip at ${path}.` };
       if (info.isFile() && !isZip) return { path: 'That’s a file. Give the folder it is in, or a .zip.' };
+      // The same check as a destination's, for a source chosen after its destination.
+      const other = sides.destination;
+      if (other?.id === 'local' && !isZip) {
+        const to = other.provider.path;
+        if (to === path || to.startsWith(path + sep)) return { path: 'The destination folder is inside this one. Copy into a folder outside the source folder, or the copies would be read as new models.' };
+      }
     } else {
       if (isZip) return { path: 'A .zip can only be read. Give a folder to copy into; it is made if it doesn’t exist.' };
       if (info?.isFile()) return { path: 'That’s a file. Give a folder to copy into.' };
@@ -739,7 +745,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
 
   const json = (res, status, body) => {
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(scrub(JSON.stringify(body)));
+    res.end(scrub(JSON.stringify(body ?? null))); // a route with nothing to say answers null (JSON has no undefined)
   };
 
   const errorBody = (error) => ({ error: error instanceof ApiError ? { ...error.toJSON(), explained: explainLimit(error) } : { code: 'ERROR', message: error.message } });
@@ -760,6 +766,12 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
   function trusted(req, port) {
     const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
     if (!allowedHosts.has(req.headers.host)) return false; // DNS rebinding
+    // A plain <img> or <script> GET from another site has no Origin, yet can start a download and write
+    // files here. Browsers say where every request comes from: only this app's page (or the address
+    // bar) may reach it; another site may only link to the app's pages.
+    const site = req.headers['sec-fetch-site'];
+    const linkToPage = req.method === 'GET' && req.headers['sec-fetch-mode'] === 'navigate' && !String(req.url).startsWith('/api/');
+    if (site && site !== 'same-origin' && site !== 'none' && !linkToPage) return false;
     const origin = req.headers.origin;
     if (origin && !allowedHosts.has(origin.replace(/^https?:\/\//, ''))) return false;
     if (req.method === 'GET') return true;
@@ -1015,8 +1027,9 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
   }
 
   async function handle(req, res, port) {
-    const url = new URL(req.url, `http://${req.headers.host}`);
+    // Checked before anything reads the request: a malformed Host header must not reach new URL().
     if (!trusted(req, port)) return json(res, 403, { error: { code: 'FORBIDDEN', message: 'Open this app from http://localhost:' + port } });
+    const url = new URL(req.url, `http://${req.headers.host}`);
 
     if (url.pathname === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
@@ -1116,7 +1129,10 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     connectSide,
     async listen(port = 4949, host = '127.0.0.1') {
       for (let candidate = port; candidate < port + 20; candidate++) {
-        const server = createServer((req, res) => handle(req, res, candidate));
+        // A request that fails outside its route's own error handling must not take the app down.
+        const server = createServer((req, res) =>
+          handle(req, res, candidate).catch((error) => (res.headersSent ? res.destroy(error) : json(res, 500, { error: { code: 'ERROR', message: error.message } }))),
+        );
         const ok = await new Promise((resolve) => {
           server.once('error', () => resolve(false));
           server.listen(candidate, host, () => resolve(true));

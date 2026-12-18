@@ -353,14 +353,19 @@ export class Echo3DProvider {
     let id = body?.id;
     if (!id && /queued|processing/i.test(body?.raw ?? '')) {
       // Processing outlasted echo3D's wait: the entry exists; find it by its file name.
-      id = (await this.findUploaded(model, { since: new Date(started).toISOString(), fileName }))?.id;
+      id = (await this.findEntry(model, { since: new Date(started).toISOString(), fileName }))?.id;
       if (!id) throw new ApiError('echo3D', 202, 'STILL_PROCESSING', 'echo3D took the file and is still processing it. It will appear in the collection; copy this model again later to set its name and tags.');
     }
     if (!id) throw new ApiError('echo3D', 502, 'NO_ENTRY', `echo3D accepted the upload but named no entry: ${String(body?.raw ?? '').slice(0, 120)}`);
+    await this.setMetadata(id, payload, { signal });
+    return { id, url: body?.additionalData?.shortURL ?? null, pending: false, sizeBytes: file.sizeBytes, fileName };
+  }
+
+  /** The name, description and tags, as metadata keys of the entry. */
+  async setMetadata(id, payload, { signal } = {}) {
     await this.setData(id, 'name', payload.name, { signal });
     if (payload.description) await this.setData(id, 'description', payload.description, { signal });
     if (payload.tags.length) await this.setData(id, 'tags', payload.tags.join(','), { signal });
-    return { id, url: body?.additionalData?.shortURL ?? null, pending: false, sizeBytes: file.sizeBytes, fileName };
   }
 
   async setData(entry, data, value, { signal } = {}) {
@@ -387,8 +392,18 @@ export class Echo3DProvider {
     }
   }
 
-  /** After an upload whose answer was lost: the newest model entry with our file name made since `since`. */
-  async findUploaded(model, { since, fileName } = {}) {
+  /**
+   * After an upload whose answer was lost (or that was still processing): the entry, with the name,
+   * description and tags it never got set now.
+   */
+  async findUploaded(model, { since, fileName, includeTags } = {}) {
+    const found = await this.findEntry(model, { since, fileName });
+    if (found) await this.setMetadata(found.id, this.mapFields(model, { includeTags }).payload);
+    return found;
+  }
+
+  /** The newest model entry with our file name made since `since`. */
+  async findEntry(model, { since, fileName } = {}) {
     const wanted = fileName ?? null;
     const after = since ? Date.parse(since) - 60_000 : 0;
     const data = await this.query({ type: 'MODEL_HOLOGRAM', ...(after ? { fromTimestamp: after } : {}) });

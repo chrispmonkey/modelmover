@@ -339,7 +339,7 @@ export class SketchfabProvider {
     for (const collection of collections) {
       if (!collection.destIds.length) continue;
       const models = collection.destIds.map((uid) => ['models', uid]);
-      let uid = existing.get(collection.name);
+      let uid = existing.get(collection.name.slice(0, 64)); // made under that name (cut to 64) on an earlier run
       if (uid) {
         await this.call('POST', `/collections/${uid}/models`, { form: models });
       } else {

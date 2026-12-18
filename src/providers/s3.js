@@ -11,7 +11,7 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { dirname, extname, join } from 'node:path';
+import { dirname, extname, join, posix, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
@@ -70,11 +70,14 @@ export class S3Client {
     this.region = region || regionFromEndpoint(endpoint) || (endpoint ? 'auto' : 'us-east-1');
     this.bucket = bucket;
     this.endpoint = new URL(endpoint || `https://s3.${this.region}.amazonaws.com`);
-    this.pathStyle = forcePathStyle ?? Boolean(endpoint);
+    // A dotted bucket name breaks the TLS certificate of virtual-hosted AWS addresses (*.s3.<region>.amazonaws.com).
+    this.pathStyle = forcePathStyle ?? (Boolean(endpoint) || bucket.includes('.'));
     this.unsignedPayload = unsignedPayload;
   }
 
   url(key = '', query = {}) {
+    // A URL drops "." and ".." segments, so such a key would be sent (and signed) as another key.
+    if (key && key.split('/').some((segment) => segment === '.' || segment === '..')) throw new ApiError('S3', 400, 'BAD_KEY', `This storage path can't be addressed: ${key}`);
     const keyPath = key ? `/${key.split('/').map((segment) => uriEncode(segment)).join('/')}` : '/';
     const base = this.pathStyle
       ? `${this.endpoint.protocol}//${this.endpoint.host}${this.endpoint.pathname.replace(/\/+$/, '')}/${uriEncode(this.bucket)}${key ? keyPath : ''}`
@@ -176,7 +179,7 @@ export class S3Client {
     try {
       return JSON.parse(await this.getText(key, opts));
     } catch (error) {
-      if (error.status === 404 || error instanceof SyntaxError) return null;
+      if (error.status === 404 || error.code === 'BAD_KEY' || error instanceof SyntaxError) return null;
       throw error;
     }
   }
@@ -379,7 +382,7 @@ export class S3Provider {
     const files = [];
     for (const file of entry.files) {
       const path = join(dir, ...file.name.split('/'));
-      if (!path.startsWith(dir)) continue;
+      if (!resolve(path).startsWith(resolve(dir) + sep)) continue;
       const existing = await stat(path).catch(() => null);
       if (existing?.size === file.sizeBytes) done += file.sizeBytes; // from an interrupted run
       else await this.client.download(file.key, path, { signal, expectedBytes: file.sizeBytes, onBytes: (n) => onProgress((done += n), total) });
@@ -421,8 +424,8 @@ export class S3Provider {
     let done = 0;
     const written = [];
     for (const file of pkg.files) {
-      const name = file.name.replace(/\\/g, '/').replace(/^(\.\.\/)+/, '');
-      if (!name || name === 'model.json') continue;
+      const name = posix.normalize(file.name.replace(/\\/g, '/').replace(/^(\.\.\/)+/, ''));
+      if (!name || name === '.' || name === '..' || name.startsWith('../') || name.startsWith('/') || name === 'model.json') continue;
       const result = await this.client.putFile(base + name, file.path, {
         contentType: contentType(name),
         signal,

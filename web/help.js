@@ -103,7 +103,8 @@ export async function mountHelpPage(root, slug) {
   const main = h('div', { class: 'help-main' });
   let current = list.some((a) => a.slug === slug) ? slug : 'getting-started';
 
-  const show = (to, anchor, push = true) => {
+  const show = (wanted, anchor, push = true) => {
+    const to = list.some((a) => a.slug === wanted) ? wanted : 'getting-started';
     current = to;
     const article = list.find((a) => a.slug === to);
     if (push) history.pushState({ help: to }, '', `/help/${to}${anchor ? `#${anchor}` : ''}`);
@@ -130,8 +131,9 @@ export async function mountHelpPage(root, slug) {
     ),
   );
   window.onpopstate = () => {
+    // Back to /help itself shows its first article again, as on load.
     const m = /^\/help\/([a-z0-9-]+)/.exec(location.pathname);
-    if (m) show(m[1], location.hash.slice(1) || null, false);
+    show(m ? m[1] : 'getting-started', location.hash.slice(1) || null, false);
   };
   show(current, location.hash.slice(1) || null, false);
 }

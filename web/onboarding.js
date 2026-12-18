@@ -77,6 +77,12 @@ const POPULAR = [
   ['sketchfab', 'gdrive'],
 ];
 const MONO = { sketchfab: 'SF', thingiverse: 'TV', myminifactory: 'MM', cgtrader: 'CG', fab: 'FB', lepoly: 'LP', unity: 'UN', cesium: 'CI', aps: 'AD', echo3d: 'E3', scenario: 'SC', polycam: 'PC', local: 'LF', s3: 'S3', gdrive: 'GD', dropbox: 'DB', huggingface: 'HF', meshy: 'ME', tripo: 'TR', rodin: 'HR' };
+// Platforms with a logo file in web/logos/ (see its README for sources); the rest show initials.
+const LOGOS = new Set(['aps', 'cesium', 'dropbox', 'fab', 'gdrive', 'huggingface', 'lepoly', 'meshy', 'myminifactory', 'polycam', 'rodin', 'scenario', 'sketchfab', 'thingiverse', 'tripo', 'unity']);
+const mark = (p) =>
+  LOGOS.has(p.id)
+    ? h('span', { class: 'route-mono has-logo', 'aria-hidden': 'true' }, h('img', { src: `/logos/${p.id}.svg`, alt: '', width: 20, height: 20, loading: 'lazy', decoding: 'async' }))
+    : h('span', { class: 'route-mono', 'aria-hidden': 'true', text: initials(p) });
 const initials = (p) => MONO[p.id] ?? p.name.slice(0, 2).toUpperCase();
 
 let catalog = null; // { providers, pairs }
@@ -153,6 +159,7 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
           type: 'button',
           class: `route-tile${chosen ? ' is-chosen' : ''}`,
           'aria-pressed': String(chosen),
+          'data-id': p.id,
           onclick: () => {
             flow[side] = p.id;
             if (side === 'from' && flow.to && !canReceive(flow.to, p.id)) flow.to = null;
@@ -161,10 +168,13 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
               // On a phone the To list is below all the sources: bring it into view.
               if (matchMedia('(max-width: 820px)').matches) cols.to.scrollIntoView({ behavior: 'smooth', block: 'start' });
               cols.to.querySelector('input')?.focus({ preventScroll: true });
+            } else {
+              // The redraw replaced the tile that had focus: give it to the new one.
+              lists[side].querySelector(`[data-id="${CSS.escape(p.id)}"]`)?.focus({ preventScroll: true });
             }
           },
         },
-        h('span', { class: 'route-mono', 'aria-hidden': 'true', text: initials(p) }),
+        mark(p),
         h(
           'span',
           { class: 'route-tile-text' },
@@ -226,10 +236,7 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
     }
 
     function draw() {
-      for (const side of ['from', 'to']) {
-        drawList(side);
-        // Keep the chosen tile's focus after a redraw (clicking re-renders the list).
-      }
+      for (const side of ['from', 'to']) drawList(side);
       drawSummary();
     }
 

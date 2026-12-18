@@ -14,6 +14,60 @@ Pick the models in a browser and watch each one travel: downloaded, uploaded, pr
 - **Knows your Lepoly plan.** It checks storage, the per-file limit and the daily allowance before anything moves. Every refusal comes with what it means and what to do.
 - **No required dependencies.** Node.js and the code in this repository. The 3D viewer and the optimizer use optional packages ([three.js](https://threejs.org), [glTF Transform](https://gltf-transform.dev), [meshoptimizer](https://github.com/zeux/meshoptimizer), [sharp](https://sharp.pixelplumbing.com)) that `npm install` adds. Without them, everything else still works.
 
+## Contents
+
+1. [Use it from an AI assistant (MCP)](#use-it-from-an-ai-assistant-mcp)
+2. [Quick start](#quick-start) (the app in your browser)
+3. [Command line](#command-line)
+4. [Supported platforms and pairs](#supported-platforms-and-pairs)
+5. [Connecting each platform](#connecting-each-platform)
+6. [Your keys](#your-keys)
+7. [The app](#the-app), step by step
+8. [Common recipes](#common-recipes)
+9. [Help](#help) · [Security](#security) · [Limits](#limits) · [What has been tested](#what-has-been-tested) · [Development](#development) · [License](#license)
+
+## Use it from an AI assistant (MCP)
+
+Model Mover also runs as an [MCP](https://modelcontextprotocol.io) server, so Claude, Cursor, VS Code and other assistants can list your models, run a practice run and copy them for you. You need [Node.js](https://nodejs.org) 20.6 or newer. The server is the command `modelmover mcp`, or `npx -y github:chrispmonkey/modelmover mcp` without installing.
+
+**Claude Code:**
+
+```sh
+claude mcp add modelmover -e LEPOLY_API_KEY=lp_… -e THINGIVERSE_TOKEN=… -- npx -y github:chrispmonkey/modelmover mcp
+```
+
+**Claude Desktop, Cursor, VS Code and others** take a JSON entry like this. Claude Desktop: Settings → Developer → Edit Config. Cursor: `~/.cursor/mcp.json`. VS Code: `.vscode/mcp.json`, under `"servers"` instead of `"mcpServers"`.
+
+```json
+{
+  "mcpServers": {
+    "modelmover": {
+      "command": "npx",
+      "args": ["-y", "github:chrispmonkey/modelmover", "mcp"],
+      "env": {
+        "LEPOLY_API_KEY": "lp_…",
+        "SKETCHFAB_API_TOKEN": "…"
+      }
+    }
+  }
+}
+```
+
+Add only the keys for the platforms you use. Each platform's variables are in [Connecting each platform](#connecting-each-platform).
+
+It offers six tools:
+
+| Tool | What it does |
+| --- | --- |
+| `list_platforms` | Every platform, what it can be copied from and to, and whether its keys are set |
+| `list_models` | The models on one platform |
+| `plan_copy` | The practice run |
+| `start_copy` | Starts a copy (runs in the background) |
+| `copy_status` | How a copy is going |
+| `stop_copy` | Stops a copy |
+
+Keys come only from the server's environment, never from the conversation, and the same rules hold: nothing on the source is deleted or changed, and nothing is published unless you ask. Set-up for other assistants, keys from a password manager, and an example are in [the MCP guide](docs/help/mcp.md).
+
 ## Quick start
 
 You need [Node.js](https://nodejs.org) 20.6 or newer.
@@ -22,7 +76,7 @@ You need [Node.js](https://nodejs.org) 20.6 or newer.
 npx github:chrispmonkey/modelmover
 ```
 
-Your browser opens at `http://localhost:4949`. Pick where your models are and where they should go, connect both sides, check, pick models, and press **Copy**. The steps are the same for every pair. [Common recipes](#common-recipes) has a few to start from, and [Connecting each platform](#connecting-each-platform) says what each one asks for.
+Your browser opens at `http://localhost:4949`. Pick where your models are and where they should go, connect both sides, check, pick models, and press **Copy**. The steps are the same for every pair. [The app](#the-app) walks through them, [Common recipes](#common-recipes) has a few to start from, and [Connecting each platform](#connecting-each-platform) says what each one asks for.
 
 Or clone it:
 
@@ -33,23 +87,46 @@ npm install   # optional: the 3D viewer and the optimizer
 npm start
 ```
 
-## Common recipes
+## Command line
 
-In the app, pick the first platform on **From** and the second on **To**. On the command line, set the keys named in brackets (see [Your keys](#your-keys)), run the command, and drop `--dry-run` once the practice run looks right.
+Every pair works from the command line too. Each platform's section in [Connecting each platform](#connecting-each-platform) has its commands, and [Common recipes](#common-recipes) has whole pairs. The default pair, Sketchfab → Lepoly, also has the optimizer and `upgrade`:
 
-- **Sketchfab → Lepoly** (`SKETCHFAB_API_TOKEN`, `LEPOLY_API_KEY`): `modelmover migrate --library my-assets --dry-run`
-- **A folder → Google Drive** (`GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`, `GDRIVE_REFRESH_TOKEN`): `modelmover migrate --from local --from-dir ~/models --to gdrive --gdrive-folder 3D/Models --dry-run`
-- **Meshy generations → Lepoly** (`MESHY_API_KEY`, `LEPOLY_API_KEY`): `modelmover migrate --from meshy --to lepoly --library meshy --dry-run`
-- **Thingiverse → a local backup** (`THINGIVERSE_TOKEN`): `modelmover migrate --from thingiverse --to local --to-dir ~/thingiverse-backup --dry-run`
-- **Lepoly → Cloudflare R2** (`LEPOLY_API_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`): `modelmover migrate --from lepoly --to s3 --s3-endpoint https://<ACCOUNT_ID>.r2.cloudflarestorage.com --s3-region auto --s3-bucket models --dry-run`
-- **Polycam captures → Sketchfab drafts** (`POLYCAM_API_TOKEN`, `SKETCHFAB_API_TOKEN`): `modelmover migrate --from polycam --to sketchfab --dry-run`
-- **A Fab export → Unity Asset Manager** (`UNITY_KEY_ID`, `UNITY_SECRET_KEY`, `UNITY_ORGANIZATION_ID`): `modelmover migrate --from fab --from-dir ~/FabExports --to unity --unity-project <id> --dry-run`
-- **Dropbox → a Hugging Face dataset** (`DROPBOX_REFRESH_TOKEN`, `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET`, `HF_TOKEN`): `modelmover migrate --from dropbox --dropbox-path /3D --to huggingface --hf-repo you/3d-models --dry-run`
-- **Thingiverse → MyMiniFactory** (`THINGIVERSE_TOKEN`, `MYMINIFACTORY_TOKEN`): `modelmover migrate --from thingiverse --to myminifactory --dry-run`
+```sh
+export SKETCHFAB_API_TOKEN=… LEPOLY_API_KEY=…
+modelmover list
+modelmover migrate --library my-assets --dry-run
+modelmover migrate --library my-assets --optimize --wait
+modelmover upgrade
+```
 
-`modelmover list --from <platform>` (with the same options) lists the source's models first. Every other pair is put together the same way, from the commands in [Connecting each platform](#connecting-each-platform).
+(`npx github:chrispmonkey/modelmover` in place of `modelmover` if it isn't installed.)
 
-## Supported pairs
+| Option | |
+| --- | --- |
+| `--from`, `--to` | `sketchfab`, `lepoly`, `scenario`, `polycam` (from only), `echo3d`, `fab` (from only), `cgtrader` (to only), `aps`, `huggingface`, `cesium`, `meshy`, `tripo`, `rodin` (from only), `gdrive`, `dropbox`, `unity`, `thingiverse`, `myminifactory`, `local` or `s3`. Default: Sketchfab → Lepoly. |
+| `--scenario-project` | The Scenario project (`proj_…`), when the key reaches several. |
+| `--cgtrader-category`, `--cgtrader-subcategory`, `--cgtrader-license`, `--cgtrader-price` | CGTrader as destination: where the drafts go; `royalty_free` (default), `editorial` or `custom`; the price in USD (default 0, free). |
+| `--aps-bucket`, `--aps-prefix`, `--aps-create-bucket`, `--aps-region` | The APS bucket key and the folder in it; make the bucket, in that region, if it doesn't exist. |
+| `--hf-repo`, `--hf-type`, `--hf-prefix`, `--hf-branch` | The Hugging Face repo (`owner/name`), `dataset` (default) or `model`, a folder in it, and a branch (default `main`). |
+| `--cesium-gltf` | Cesium ion as destination: keep models as glTF instead of tiling them as 3D Tiles. |
+| `--meshy-previews` | Meshy as source: also copy Text to 3D previews that were refined. |
+| `--tripo-days`, `--rodin-days` | How many days back to look (default 9 and 8; the files are kept 7). |
+| `--gdrive-folder`, `--dropbox-path` | The folder: a Drive path, id or link (default: the top of My Drive), or a Dropbox path such as `/3D/Models` (default: the top). |
+| `--unity-project`, `--unity-collection` | The Unity project, when the service account reaches several; as a source, only these collections. |
+| `--thingiverse-category` | Thingiverse as destination: the category for new things (default Other). |
+| `--from-dir`, `--to-dir` | The folder for a local side (a `.zip` can be read). |
+| `--s3-bucket`, `--s3-endpoint`, `--s3-region`, `--s3-prefix` | The bucket for an S3 side. Leave the endpoint out for AWS; the region is `auto` for R2. |
+| `--library` | Lepoly as destination: the library, created if none has that name. Lepoly as source: only these libraries. |
+| `--dry-run` | The practice run: what would move, be skipped or fail, and what each field becomes. |
+| `--models` | Only these models, by id or exact name. |
+| `--format` | Sketchfab `glb`, `source`, `gltf` or `usdz`. Lepoly `original` or `glb`. Polycam `glb`, `obj`, `fbx`, `usdz`, `stl`, `dae` or `ply`. echo3D `glb`, `original` or `usdz`. Meshy `glb`, `fbx`, `obj`, `usdz`, `stl` or `3mf` (those the task made). Cesium ion `glb`. The others send the files as they are. |
+| `--yes`, `--wait` | Don't ask before copying (or before `remove`). Wait out daily limits instead of stopping. |
+| `--publish`, `--private` | Sketchfab as destination. `--publish` also publishes new Thingiverse things. |
+| `--out`, `--concurrency`, `--no-tags`, `--no-collections`, `--no-keep`, `--optimize`, `--port`, `--no-open` | See `--help`. |
+
+Keys come only from the environment (a `.env` file, a password manager, or variables you set), never from options, so they stay out of your shell history. See [Your keys](#your-keys). The exit code is 0 when every model arrived, 1 when some failed or the move stopped, and 2 for a mistake in the command. `--help` and [the CLI reference](docs/help/cli.md) have the rest.
+
+## Supported platforms and pairs
 
 Some platforms can only be one side. Any source can go to any destination, except into the very same place: Sketchfab → Sketchfab isn't offered, and the command line takes one project, collection, bucket, repo or folder per platform (see [the CLI reference](docs/help/cli.md#choosing-the-pair)).
 
@@ -75,17 +152,6 @@ Some platforms can only be one side. Any source can go to any destination, excep
 | **MyMiniFactory** | Your own objects | New private objects |
 | **Local folder** | Model files under a folder, or in a `.zip` | One folder per model, with a `model.json` |
 | **S3-compatible** | Model folders, or loose model files, under a bucket and prefix | One folder per model, with a `model.json` |
-
-### What has been tested
-
-Every platform passes the automated tests, which run against fake servers built from each platform's API documentation. Only two have also been tried with real accounts:
-
-| Tested | Platforms |
-| --- | --- |
-| **With real accounts** | Sketchfab, Lepoly |
-| **Automated tests only** | Local folder, S3-compatible storage, Scenario, Polycam, echo3D, Fab, CGTrader, Autodesk Platform Services, Hugging Face, Cesium ion, Meshy, Tripo, Hyper3D Rodin, Google Drive, Dropbox, Unity Asset Manager, Thingiverse, MyMiniFactory |
-
-The local-folder and Fab tests read and write real files on disk; the others talk to fake servers, so a real account may answer in ways the documentation doesn't describe. For any platform in the second row, start with `--dry-run` (or **Try a practice run** in the app), then copy a single model and check it before copying the rest. If something goes wrong, [open an issue](https://github.com/chrispmonkey/modelmover/issues) with what the app said.
 
 Only your own models are read: on Sketchfab, never purchases or likes; on Thingiverse and MyMiniFactory, never likes, collections or purchases. On Sketchfab, new models arrive as drafts, and on Thingiverse unpublished, unless you ask to publish them. On CGTrader they always arrive as drafts, and on MyMiniFactory as private objects. On Lepoly they arrive in the library you choose, on Scenario and Unity in the project, and on echo3D in the collection. A folder, bucket, repo or drive gets one folder per model, with a `model.json` beside the files. What each field becomes, pair by pair, is in [docs/platforms.md](docs/platforms.md) and in the app's help.
 
@@ -117,6 +183,8 @@ The app asks for each of these, says where to find it, and checks it before goin
 | MyMiniFactory | A user access token. It lasts about six hours. | Your own API client's authorize link, then the address bar | `MYMINIFACTORY_TOKEN` | [connect-myminifactory](docs/help/connect-myminifactory.md) |
 
 Each platform below says what it does, what the app's connect step asks for, and one command for each direction it supports. On the command line, export the keys first (or put them in `.env`), and add `--dry-run` to see what would happen before anything moves. Every pair but Sketchfab → Lepoly asks before copying in a terminal; `--yes` skips the question.
+
+Jump to a platform: [Sketchfab](#sketchfab) · [Lepoly](#lepoly) · [Scenario](#scenario) · [Polycam](#polycam) · [echo3D](#echo3d) · [Local folder](#local-folder) · [S3-compatible storage](#s3-compatible-storage) · [Fab](#fab) · [CGTrader](#cgtrader) · [Autodesk Platform Services](#autodesk-platform-services) · [Hugging Face](#hugging-face) · [Cesium ion](#cesium-ion) · [Meshy](#meshy) · [Tripo](#tripo) · [Hyper3D Rodin](#hyper3d-rodin) · [Google Drive](#google-drive) · [Dropbox](#dropbox) · [Unity Asset Manager](#unity-asset-manager) · [Thingiverse](#thingiverse) · [MyMiniFactory](#myminifactory).
 
 ### Sketchfab
 
@@ -352,6 +420,25 @@ modelmover migrate --from myminifactory --to gdrive --gdrive-folder Prints --dry
 modelmover migrate --from thingiverse --to myminifactory --dry-run                    # to
 ```
 
+## Your keys
+
+You don't need a password manager. Use whichever of these suits you; [Keeping your keys](docs/help/keys.md) walks through each one.
+
+- **Paste them in the app.** Run `modelmover` and paste each key when its connect step asks. Nothing is saved; they're forgotten when the program stops.
+- **A `.env` file.** Copy `.env.example` to `.env`, fill in the keys you need, and run `chmod 600 .env`. It is read from the folder you run in, and git ignores it.
+- **Environment variables for one command**, such as `LEPOLY_API_KEY=… modelmover list --from lepoly`.
+- **Any password manager with a command-line tool.** The keys go in as environment variables, so none is written to a file:
+
+```sh
+op run --env-file=.env.1password -- modelmover      # 1Password: .env.1password holds op:// references only
+bws run -- modelmover                               # Bitwarden Secrets Manager
+doppler run -- modelmover                           # Doppler (or: infisical run -- modelmover)
+LEPOLY_API_KEY="$(security find-generic-password -a "$USER" -s lepoly-api-key -w)" modelmover   # macOS Keychain
+LEPOLY_API_KEY="$(pass show lepoly/api-key)" modelmover                                        # pass
+```
+
+Keys from the environment also fill in the app's connect steps, so you don't paste them again.
+
 ## The app
 
 The first time you open it, it walks you through five steps:
@@ -386,6 +473,22 @@ Sketchfab → Lepoly also has:
 
 The **3D viewer** opens any model, from either side of the move, without leaving the app. It can compare the original and the copy side by side, change the lighting, inspect textures and wireframes, measure, and save a screenshot.
 
+## Common recipes
+
+In the app, pick the first platform on **From** and the second on **To**. On the command line, set the keys named in brackets (see [Your keys](#your-keys)), run the command, and drop `--dry-run` once the practice run looks right.
+
+- **Sketchfab → Lepoly** (`SKETCHFAB_API_TOKEN`, `LEPOLY_API_KEY`): `modelmover migrate --library my-assets --dry-run`
+- **A folder → Google Drive** (`GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`, `GDRIVE_REFRESH_TOKEN`): `modelmover migrate --from local --from-dir ~/models --to gdrive --gdrive-folder 3D/Models --dry-run`
+- **Meshy generations → Lepoly** (`MESHY_API_KEY`, `LEPOLY_API_KEY`): `modelmover migrate --from meshy --to lepoly --library meshy --dry-run`
+- **Thingiverse → a local backup** (`THINGIVERSE_TOKEN`): `modelmover migrate --from thingiverse --to local --to-dir ~/thingiverse-backup --dry-run`
+- **Lepoly → Cloudflare R2** (`LEPOLY_API_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`): `modelmover migrate --from lepoly --to s3 --s3-endpoint https://<ACCOUNT_ID>.r2.cloudflarestorage.com --s3-region auto --s3-bucket models --dry-run`
+- **Polycam captures → Sketchfab drafts** (`POLYCAM_API_TOKEN`, `SKETCHFAB_API_TOKEN`): `modelmover migrate --from polycam --to sketchfab --dry-run`
+- **A Fab export → Unity Asset Manager** (`UNITY_KEY_ID`, `UNITY_SECRET_KEY`, `UNITY_ORGANIZATION_ID`): `modelmover migrate --from fab --from-dir ~/FabExports --to unity --unity-project <id> --dry-run`
+- **Dropbox → a Hugging Face dataset** (`DROPBOX_REFRESH_TOKEN`, `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET`, `HF_TOKEN`): `modelmover migrate --from dropbox --dropbox-path /3D --to huggingface --hf-repo you/3d-models --dry-run`
+- **Thingiverse → MyMiniFactory** (`THINGIVERSE_TOKEN`, `MYMINIFACTORY_TOKEN`): `modelmover migrate --from thingiverse --to myminifactory --dry-run`
+
+`modelmover list --from <platform>` (with the same options) lists the source's models first. Every other pair is put together the same way, from the commands in [Connecting each platform](#connecting-each-platform).
+
 ## Help
 
 Press `?` anywhere in the app, or open `http://localhost:4949/help`. The help is searchable and works from the keyboard, and a `?` next to each field opens the article for it. The articles are plain Markdown in [docs/help](docs/help):
@@ -401,74 +504,6 @@ Press `?` anywhere in the app, or open `http://localhost:4949/help`. The help is
 - privacy and security
 - FAQ
 - the CLI reference
-
-## Without the browser
-
-Every pair works from the command line too. Each platform's section above has its commands, and [Common recipes](#common-recipes) has whole pairs. The default pair, Sketchfab → Lepoly, also has the optimizer and `upgrade`:
-
-```sh
-export SKETCHFAB_API_TOKEN=… LEPOLY_API_KEY=…
-modelmover list
-modelmover migrate --library my-assets --dry-run
-modelmover migrate --library my-assets --optimize --wait
-modelmover upgrade
-```
-
-(`npx github:chrispmonkey/modelmover` in place of `modelmover` if it isn't installed.)
-
-| Option | |
-| --- | --- |
-| `--from`, `--to` | `sketchfab`, `lepoly`, `scenario`, `polycam` (from only), `echo3d`, `fab` (from only), `cgtrader` (to only), `aps`, `huggingface`, `cesium`, `meshy`, `tripo`, `rodin` (from only), `gdrive`, `dropbox`, `unity`, `thingiverse`, `myminifactory`, `local` or `s3`. Default: Sketchfab → Lepoly. |
-| `--scenario-project` | The Scenario project (`proj_…`), when the key reaches several. |
-| `--cgtrader-category`, `--cgtrader-subcategory`, `--cgtrader-license`, `--cgtrader-price` | CGTrader as destination: where the drafts go; `royalty_free` (default), `editorial` or `custom`; the price in USD (default 0, free). |
-| `--aps-bucket`, `--aps-prefix`, `--aps-create-bucket`, `--aps-region` | The APS bucket key and the folder in it; make the bucket, in that region, if it doesn't exist. |
-| `--hf-repo`, `--hf-type`, `--hf-prefix`, `--hf-branch` | The Hugging Face repo (`owner/name`), `dataset` (default) or `model`, a folder in it, and a branch (default `main`). |
-| `--cesium-gltf` | Cesium ion as destination: keep models as glTF instead of tiling them as 3D Tiles. |
-| `--meshy-previews` | Meshy as source: also copy Text to 3D previews that were refined. |
-| `--tripo-days`, `--rodin-days` | How many days back to look (default 9 and 8; the files are kept 7). |
-| `--gdrive-folder`, `--dropbox-path` | The folder: a Drive path, id or link (default: the top of My Drive), or a Dropbox path such as `/3D/Models` (default: the top). |
-| `--unity-project`, `--unity-collection` | The Unity project, when the service account reaches several; as a source, only these collections. |
-| `--thingiverse-category` | Thingiverse as destination: the category for new things (default Other). |
-| `--from-dir`, `--to-dir` | The folder for a local side (a `.zip` can be read). |
-| `--s3-bucket`, `--s3-endpoint`, `--s3-region`, `--s3-prefix` | The bucket for an S3 side. Leave the endpoint out for AWS; the region is `auto` for R2. |
-| `--library` | Lepoly as destination: the library, created if none has that name. Lepoly as source: only these libraries. |
-| `--dry-run` | The practice run: what would move, be skipped or fail, and what each field becomes. |
-| `--models` | Only these models, by id or exact name. |
-| `--format` | Sketchfab `glb`, `source`, `gltf` or `usdz`. Lepoly `original` or `glb`. Polycam `glb`, `obj`, `fbx`, `usdz`, `stl`, `dae` or `ply`. echo3D `glb`, `original` or `usdz`. Meshy `glb`, `fbx`, `obj`, `usdz`, `stl` or `3mf` (those the task made). Cesium ion `glb`. The others send the files as they are. |
-| `--yes`, `--wait` | Don't ask before copying (or before `remove`). Wait out daily limits instead of stopping. |
-| `--publish`, `--private` | Sketchfab as destination. `--publish` also publishes new Thingiverse things. |
-| `--out`, `--concurrency`, `--no-tags`, `--no-collections`, `--no-keep`, `--optimize`, `--port`, `--no-open` | See `--help`. |
-
-Keys come only from the environment (a `.env` file, a password manager, or variables you set), never from options, so they stay out of your shell history. See [Your keys](#your-keys). The exit code is 0 when every model arrived, 1 when some failed or the move stopped, and 2 for a mistake in the command. `--help` and [the CLI reference](docs/help/cli.md) have the rest.
-
-### Your keys
-
-You don't need a password manager. Use whichever of these suits you; [Keeping your keys](docs/help/keys.md) walks through each one.
-
-- **Paste them in the app.** Run `modelmover` and paste each key when its connect step asks. Nothing is saved; they're forgotten when the program stops.
-- **A `.env` file.** Copy `.env.example` to `.env`, fill in the keys you need, and run `chmod 600 .env`. It is read from the folder you run in, and git ignores it.
-- **Environment variables for one command**, such as `LEPOLY_API_KEY=… modelmover list --from lepoly`.
-- **Any password manager with a command-line tool.** The keys go in as environment variables, so none is written to a file:
-
-```sh
-op run --env-file=.env.1password -- modelmover      # 1Password: .env.1password holds op:// references only
-bws run -- modelmover                               # Bitwarden Secrets Manager
-doppler run -- modelmover                           # Doppler (or: infisical run -- modelmover)
-LEPOLY_API_KEY="$(security find-generic-password -a "$USER" -s lepoly-api-key -w)" modelmover   # macOS Keychain
-LEPOLY_API_KEY="$(pass show lepoly/api-key)" modelmover                                        # pass
-```
-
-Keys from the environment also fill in the app's connect steps, so you don't paste them again.
-
-## From an AI assistant (MCP)
-
-Model Mover also runs as an [MCP](https://modelcontextprotocol.io) server, so Claude, Cursor, VS Code and other assistants can list your models, run a practice run and copy them for you:
-
-```sh
-claude mcp add modelmover -e LEPOLY_API_KEY=lp_… -e THINGIVERSE_TOKEN=… -- npx -y github:chrispmonkey/modelmover mcp
-```
-
-It offers six tools: `list_platforms`, `list_models`, `plan_copy` (the practice run), `start_copy` (runs in the background), `copy_status` and `stop_copy`. Keys come only from the server's environment, never from the conversation, and the same rules hold: nothing on the source is deleted or changed, and nothing is published unless you ask. Set-up for other assistants, keys from a password manager, and an example are in [the MCP guide](docs/help/mcp.md).
 
 ## Security
 
@@ -496,6 +531,17 @@ It offers six tools: `list_platforms`, `list_models`, `plan_copy` (the practice 
 - **A local folder** is limited only by the free space on the disk.
 
 Short rate limits are waited out automatically. The full details are in [docs/platforms.md](docs/platforms.md#limits).
+
+## What has been tested
+
+Every platform passes the automated tests, which run against fake servers built from each platform's API documentation. Only two have also been tried with real accounts:
+
+| Tested | Platforms |
+| --- | --- |
+| **With real accounts** | Sketchfab, Lepoly |
+| **Automated tests only** | Local folder, S3-compatible storage, Scenario, Polycam, echo3D, Fab, CGTrader, Autodesk Platform Services, Hugging Face, Cesium ion, Meshy, Tripo, Hyper3D Rodin, Google Drive, Dropbox, Unity Asset Manager, Thingiverse, MyMiniFactory |
+
+The local-folder and Fab tests read and write real files on disk; the others talk to fake servers, so a real account may answer in ways the documentation doesn't describe. For any platform in the second row, start with `--dry-run` (or **Try a practice run** in the app), then copy a single model and check it before copying the rest. If something goes wrong, [open an issue](https://github.com/chrispmonkey/modelmover/issues) with what the app said.
 
 ## Development
 

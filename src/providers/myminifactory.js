@@ -335,8 +335,10 @@ export class MyMiniFactoryProvider {
     if (tooBig) throw new ApiError('MyMiniFactory', 413, 'UPLOAD_TOO_LARGE', `${tooBig.fileName} is over MyMiniFactory’s 100 MB a file.`);
     const used = new Set();
     for (const f of files) {
-      let name = f.fileName;
-      for (let n = 2; used.has(name.toLowerCase()); n++) name = `${withoutExt(f.fileName)}-${n}${extOf(f.fileName)}`;
+      // The name rides in the Content-Disposition header, a byte string: anything outside ASCII is made safe.
+      const plain = /^[\x20-\x7e]+$/.test(f.fileName) ? f.fileName : `${safeName(withoutExt(f.fileName), 'file')}${extOf(f.fileName)}`;
+      let name = plain;
+      for (let n = 2; used.has(name.toLowerCase()); n++) name = `${withoutExt(plain)}-${n}${extOf(plain)}`;
       used.add(name.toLowerCase());
       f.fileName = name;
     }
@@ -430,15 +432,20 @@ export class MyMiniFactoryProvider {
   }
 
   /**
-   * After an upload whose answer was lost: the user's newest object of the same name. Private
+   * After an upload whose answer was lost: the user's newest private object of the same name. Private
    * objects have no publication date, so the newest is the one with the highest id.
    */
-  async findUploaded(model) {
+  async findUploaded(model, { since } = {}) {
     if (!this.account) await this.connect();
     const name = model.name.slice(0, 255);
+    const after = since ? Date.parse(since) - 60_000 : 0;
     let best = null;
     for await (const object of this.pages(`/users/${encodeURIComponent(this.account.username)}/objects`)) {
-      if (object.name === name && (!best || Number(object.id) > Number(best.id))) best = object;
+      if (object.name !== name) continue;
+      // Uploads are made private: a public object, or one published before the attempt, is another of the user's.
+      if (object.visibility !== undefined && object.visibility !== null && String(object.visibility) !== '0') continue;
+      if (after && object.published_at && Date.parse(object.published_at) < after) continue;
+      if (!best || Number(object.id) > Number(best.id)) best = object;
     }
     return best ? { id: String(best.id), url: best.url ?? null, pending: false } : null;
   }

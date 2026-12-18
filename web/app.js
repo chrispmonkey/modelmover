@@ -215,7 +215,9 @@ function resetCatalog() {
 /** The first run, or changing a side: web/onboarding.js, then back to the catalog. */
 function renderOnboarding(start) {
   events?.close();
-  state.view = 'move';
+  // Not 'move': the Copy tab then leads back to the catalog instead of doing nothing.
+  state.view = 'setup';
+  for (const button of els.tabs?.children ?? []) button.setAttribute('aria-pressed', 'false');
   startOnboarding(app, {
     session: state.session,
     start,
@@ -226,6 +228,7 @@ function renderOnboarding(start) {
     onDone: (session) => {
       state.session = session;
       state.fromOnboarding = true;
+      state.view = 'move';
       resetCatalog();
       renderAccounts();
       enterCatalog();
