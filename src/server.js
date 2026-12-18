@@ -129,7 +129,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
 
   /** The Lepoly client of whatever is connected: the move's, else a Lepoly source or destination. */
   function lepolyClient() {
-    return session.lepoly ?? SIDES.map((side) => sides[side]).find((s) => s?.id === 'lepoly')?.provider.client ?? null;
+    return session.lepoly ?? [sides.destination, sides.source].find((s) => s?.id === 'lepoly')?.provider.client ?? null;
   }
 
   async function plan(libraryId, refresh) {
@@ -541,6 +541,12 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     const wanted = new Set(Array.isArray(body.ids) ? body.ids : []);
     const chosen = (await sourceList()).filter((m) => wanted.has(m.sourceId));
     if (!chosen.length) throw new ApiError('app', 400, 'NOTHING_SELECTED', 'Select at least one model.');
+    const libraryId = body.options?.libraryId;
+    if (sides.destination.id === 'lepoly' && typeof libraryId === 'string' && libraryId) {
+      if (!(sides.destination.libraries ?? []).some((l) => l.id === libraryId)) throw new ApiError('app', 400, 'NO_LIBRARY', 'This key reaches no library with that id.');
+      sides.destination.provider.libraryId = libraryId;
+      sides.destination.options = { ...sides.destination.options, libraryId };
+    }
     if (sides.destination.id === 'lepoly' && !sides.destination.provider.libraryId) throw new ApiError('app', 400, 'NO_LIBRARY', 'Choose the Lepoly library to copy into.');
     return clientSnapshot(await t.start(chosen, transferOptions(body.options ?? body)));
   }
