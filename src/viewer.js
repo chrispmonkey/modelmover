@@ -204,7 +204,8 @@ export async function confined(root, file) {
 }
 
 /**
- * The viewer's routes. `get()` returns { session, migrator }: the server's live state.
+ * The viewer's routes. `get()` returns { session, migrator, lepoly }: the server's live state (lepoly:
+ * the Lepoly client of whatever is connected, the move's or a Lepoly source or destination).
  * Resolves true when it answered the request.
  */
 export function createViewerRoutes({ get }) {
@@ -355,8 +356,9 @@ export function createViewerRoutes({ get }) {
   }
 
   async function viewLepoly(req, res, assetId, versionWanted) {
-    const { session } = connected();
-    const lepoly = session.lepoly;
+    const { session, lepoly: connectedLepoly } = get();
+    const lepoly = session.lepoly ?? connectedLepoly;
+    if (!lepoly) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect Lepoly first.');
     let versionId = versionWanted;
     if (versionWanted === 'current') {
       const asset = await lepoly.asset(assetId);

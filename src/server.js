@@ -1,21 +1,30 @@
 import { createServer } from 'node:http';
-import { createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { pipeline } from 'node:stream/promises';
-import { extname, join, dirname } from 'node:path';
+import { extname, join, dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Sketchfab } from './sketchfab.js';
 import { Lepoly } from './lepoly.js';
 import { Migrator, FORMATS } from './migrator.js';
+import { Transfer } from './transfer.js';
 import { ApiError } from './http.js';
 import { explainLimit, preflight, PRICING_URL } from './plans.js';
 import { optimizerAvailable } from './optimize.js';
-import { createViewerRoutes, findThree, serveVendor } from './viewer.js';
+import { confined, createViewerRoutes, findThree, serveVendor } from './viewer.js';
+import { PROVIDERS, createProvider, listProviders, supportedPairs, SketchfabProvider, LepolyProvider } from './providers/index.js';
+import { canonicalModel } from './providers/metadata.js';
+import { helpArticle, helpIndex } from './help.js';
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
+const MODEL_TYPES = { '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json' };
 const WRITE_SCOPES = ['asset.create'];
+const SIDES = ['source', 'destination'];
+// Pages of the single-page app: served index.html, so a reload or a shared link lands in the right view.
+const PAGES = /^\/(help(\/[a-z0-9-]+)?|start)\/?$/;
 
 // The page's Content Security Policy. Everything comes from this server; the 3D viewer adds only what
 // three.js needs to read models:
@@ -64,18 +73,48 @@ const LEPOLY_ROUTES = [
 
 export const allowedLepolyRoute = (method, path) => LEPOLY_ROUTES.some((route) => route.method === method && route.pattern.test(path));
 
+const pick = (object, keys) => Object.fromEntries(keys.filter((key) => object?.[key] !== undefined && object?.[key] !== null).map((key) => [key, object[key]]));
+const httpUrl = (value) => (/^https?:\/\//i.test(String(value ?? '')) ? value : null);
+const expandPath = (path) => resolve(String(path).replace(/^~(?=$|[\\/])/, homedir()));
+const csv = (rows) => rows.map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+
 /**
  * The local app: serves the interface and a small JSON API on 127.0.0.1.
- * Keys live in this process's memory only; they are sent to Sketchfab and Lepoly and nowhere else.
+ *
+ * Credentials live in this process's memory only (`vault`): they are sent to the service they belong
+ * to and nowhere else, never back to the browser, never to disk. Two layers share them:
+ *   - the Sketchfab → Lepoly move (session, migrator: optimize, full quality later, the Lepoly tab);
+ *   - any other source → destination pair (sides, transfer: ./providers/ and ./transfer.js).
  */
-// `bases` points the clients at other API roots and `threeDir` at another copy of three; only the tests use them.
-export function createApp({ outDir, concurrency, env = process.env, bases = {}, threeDir = findThree() } = {}) {
+// `bases` points the clients at other API roots, `providerConfig` adds settings per provider and
+// `threeDir` points at another copy of three; only the tests use them.
+export function createApp({ outDir, concurrency, env = process.env, bases = {}, providerConfig = {}, threeDir = findThree() } = {}) {
   const session = { sketchfab: null, lepoly: null, me: null, key: null, models: null, collectionsCount: null, plan: null };
   let migrator = null;
+  const vault = new Map(); // provider id → credentials, in memory only
+  const sides = { source: null, destination: null }; // { id, provider, options, libraries }
+  let transfer = null;
+  let sourceModels = null;
   const listeners = new Set();
+  const stateDir = outDir ?? './sketchfab-export';
+
+  // Every credential value given since the last full disconnect, the wrong ones included (an error
+  // could quote them), so nothing that leaves this process can carry one.
+  const given = new Set();
+  const PLAIN_FIELDS = ['path', 'endpoint', 'region', 'bucket', 'prefix'];
+  function remember(credentials) {
+    for (const [name, value] of Object.entries(credentials ?? {})) if (!PLAIN_FIELDS.includes(name) && typeof value === 'string' && value.trim().length >= 6) given.add(value.trim());
+  }
+  function secrets() {
+    for (const credentials of vault.values()) remember(credentials);
+    // As typed, and as JSON writes it (a secret with a quote or a backslash in it is escaped there).
+    const forms = new Set([...given].flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]));
+    return [...forms].sort((a, b) => b.length - a.length);
+  }
+  const scrub = (text) => secrets().reduce((out, secret) => out.split(secret).join('[hidden]'), text);
 
   const broadcast = (event, data) => {
-    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    const payload = scrub(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     for (const res of listeners) res.write(payload);
   };
 
@@ -88,15 +127,24 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     });
   }
 
+  /** The Lepoly client of whatever is connected: the move's, else a Lepoly source or destination. */
+  function lepolyClient() {
+    return session.lepoly ?? SIDES.map((side) => sides[side]).find((s) => s?.id === 'lepoly')?.provider.client ?? null;
+  }
+
   async function plan(libraryId, refresh) {
     if (session.plan && !refresh) return session.plan;
-    const target = libraryId ?? (await session.lepoly.libraries())[0]?.id;
+    const lepoly = lepolyClient();
+    const target = libraryId ?? (await lepoly.libraries())[0]?.id;
     if (!target) return null; // no library yet: nothing to announce into
-    session.plan = await session.lepoly.plan(target);
+    session.plan = await lepoly.plan(target);
     return session.plan;
   }
 
-  async function connect({ sketchfabToken, lepolyKey }) {
+  // ---- the Sketchfab → Lepoly move ------------------------------------------------------------------
+
+  async function connect({ sketchfabToken, lepolyKey }, { mirror = true } = {}) {
+    remember({ token: sketchfabToken, key: lepolyKey });
     const errors = {};
     const sketchfab = sketchfabToken ? new Sketchfab(sketchfabToken, bases.sketchfab ? { base: bases.sketchfab } : undefined) : null;
     const lepoly = lepolyKey ? new Lepoly(lepolyKey, bases.lepoly ? { base: bases.lepoly } : undefined) : null;
@@ -111,6 +159,18 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     Object.assign(session, { sketchfab, lepoly, me, key, models: null, collectionsCount: null, plan: null });
     bindMigrator();
     await migrator.loadManifest();
+    if (mirror) {
+      // The same two accounts, as the source and destination of the any-to-any layer.
+      vault.set('sketchfab', { token: sketchfabToken.trim() });
+      vault.set('lepoly', { key: lepolyKey.trim() });
+      const source = new SketchfabProvider({ ...(providerConfig.sketchfab ?? {}), client: sketchfab, ...(bases.sketchfab ? { base: bases.sketchfab } : {}) });
+      const destination = new LepolyProvider({ ...(providerConfig.lepoly ?? {}), client: lepoly });
+      await Promise.all([source.connect().catch(() => null), destination.connect().catch(() => null)]);
+      sides.source = { id: 'sketchfab', provider: source, options: {} };
+      sides.destination = { id: 'lepoly', provider: destination, options: {} };
+      transfer = null;
+      sourceModels = null;
+    }
     return { ok: true, session: publicSession() };
   }
 
@@ -119,12 +179,45 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     return error.message;
   }
 
+  function forgetMove() {
+    Object.assign(session, { sketchfab: null, lepoly: null, me: null, key: null, models: null, collectionsCount: null, plan: null });
+    migrator = null;
+  }
+
+  // ---- any source → any destination ---------------------------------------------------------------
+
+  /** 'migrator' for Sketchfab → Lepoly (optimize, full quality later), 'transfer' for any other pair. */
+  const pairKind = () => (!sides.source || !sides.destination ? null : sides.source.id === 'sketchfab' && sides.destination.id === 'lepoly' ? 'migrator' : 'transfer');
+  const busy = () => Boolean(migrator?.busy || transfer?.busy);
+
+  function publicSide(side) {
+    const s = sides[side];
+    if (!s) return null;
+    const p = s.provider;
+    return {
+      provider: s.id,
+      name: PROVIDERS[s.id].name,
+      scope: p.scope ?? null,
+      account: pick(p.account, ['id', 'name', 'username', 'planName', 'preset', 'canUpload', 'endpoint']),
+      capabilities: { source: p.capabilities.source, destination: p.capabilities.destination, formats: p.capabilities.formats, maxFileBytes: p.capabilities.maxFileBytes ?? null, idempotent: p.capabilities.idempotent },
+      plan: p.plan ? pick(p.plan, ['name', 'tier', 'storageBytes', 'maxUploadBytes', 'modelsPerDay', 'overPlan', 'upgradeTo', 'private']) : null,
+      options: s.options ?? {},
+      libraries: s.libraries ?? null,
+      zip: s.id === 'local' && p.root !== p.path,
+    };
+  }
+
   function publicSession() {
     return {
       connected: Boolean(session.sketchfab && session.lepoly),
       sketchfab: session.me,
       lepoly: session.key ? { name: session.key.name, space: session.key.space, preset: session.key.preset, scopes: session.key.scopes, expiresAt: session.key.expiresAt } : null,
-      outDir: migrator?.outDir ?? null,
+      pair: pairKind(),
+      source: publicSide('source'),
+      destination: publicSide('destination'),
+      saved: [...vault.keys()],
+      library: Boolean(lepolyClient()),
+      outDir: migrator?.outDir ?? resolve(stateDir),
       formats: FORMATS,
       optimizer: optimizerAvailable(),
       viewer: Boolean(threeDir),
@@ -132,17 +225,396 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     };
   }
 
-  async function models(refresh) {
-    if (!session.models || refresh) session.models = await session.sketchfab.listModels();
-    return session.models;
+  function cleanCredentials(entry, raw = {}) {
+    const out = {};
+    for (const field of entry.credentials) {
+      const value = raw?.[field.name];
+      if (typeof value === 'string' && value.trim()) out[field.name] = value.trim().slice(0, 4096);
+    }
+    return out;
+  }
+
+  function cleanOptions(id, side, raw = {}) {
+    if (id === 'sketchfab' && side === 'destination') return { publish: raw.publish === true, private: raw.private === true };
+    if (id === 'lepoly' && side === 'destination') return typeof raw.libraryId === 'string' && raw.libraryId ? { libraryId: raw.libraryId.slice(0, 128) } : {};
+    if (id === 'lepoly' && side === 'source') {
+      const ids = (Array.isArray(raw.libraryIds) ? raw.libraryIds : raw.libraryId ? [raw.libraryId] : []).filter((v) => typeof v === 'string' && v).slice(0, 100);
+      return ids.length ? { libraryIds: ids } : {};
+    }
+    return {};
+  }
+
+  /** What went wrong while connecting, in plain words, on the field to fix. */
+  function fieldErrors(id, error) {
+    const code = String(error?.code ?? '');
+    const status = error?.status;
+    const said = error?.message ?? String(error);
+    if (code === 'NETWORK_ERROR' || code === 'ECONNREFUSED' || code === 'ENOTFOUND') {
+      return id === 's3' ? { endpoint: 'Couldn’t reach the storage at this endpoint. Check the address, and that this computer is online.' } : { _: `Couldn’t reach ${PROVIDERS[id].name}. Check that this computer is online, then try again.` };
+    }
+    if (id === 'sketchfab') {
+      if (status === 401 || code === 'UNAUTHORIZED') return { token: 'Sketchfab didn’t accept this token. Copy it again from Settings → Password & API; a token stops working once a new one is generated.' };
+      if (code === 'RATE_LIMITED') return { _: 'Sketchfab asked to slow down. Wait a minute and try again.' };
+    }
+    if (id === 'lepoly') {
+      if (status === 401 || code === 'UNAUTHORIZED') return { key: 'Lepoly didn’t accept this key: it may be mistyped, expired or revoked. Make a new one in your space’s settings → API keys.' };
+      if (status === 403) return { key: 'This key may not do that. Make a key with the edit or manage preset.' };
+    }
+    if (id === 's3') {
+      const map = {
+        InvalidAccessKeyId: ['accessKeyId', 'This storage doesn’t know this access key ID. Copy it again, and check the endpoint is the one the key was made for.'],
+        SignatureDoesNotMatch: ['secretAccessKey', 'The secret doesn’t match the access key ID. Copy the secret again (it is shown once); if it is right, the region may be wrong.'],
+        NoSuchBucket: ['bucket', 'There is no bucket of that name at this endpoint. Check the spelling, and the endpoint or region.'],
+        PermanentRedirect: ['region', 'The bucket is in another region. Set the region to the bucket’s.'],
+        AuthorizationHeaderMalformed: ['region', 'The region is wrong for this bucket. Set it to the bucket’s region (auto for R2).'],
+        AccessDenied: ['accessKeyId', 'These keys may not list this bucket. Give the key read and write access to it.'],
+        UNAUTHORIZED: ['accessKeyId', 'Fill in the access key ID and the secret.'],
+        NO_BUCKET: ['bucket', 'Name the bucket.'],
+        ERR_INVALID_URL: ['endpoint', 'The endpoint is not a web address. It looks like https://<account>.r2.cloudflarestorage.com.'],
+      };
+      if (map[code]) return { [map[code][0]]: map[code][1] };
+      if (error instanceof TypeError && /URL/i.test(said)) return { endpoint: map.ERR_INVALID_URL[1] };
+    }
+    if (id === 'local') {
+      if (code === 'EACCES' || code === 'EPERM') return { path: 'This app may not use that folder. Choose another, or change its permissions.' };
+      if (code === 'NOT_FOUND' || code === 'ENOENT') return { path: 'There’s nothing at that path.' };
+      if (code === 'BAD_ZIP' || /zip/i.test(said)) return { path: `That .zip can’t be read: ${said}` };
+    }
+    return { _: said };
+  }
+
+  /** Checks a folder before using it: a source must exist; a destination is a folder, not a zip. */
+  async function checkLocal(side, path) {
+    const info = await stat(path).catch(() => null);
+    const isZip = extname(path).toLowerCase() === '.zip';
+    if (side === 'source') {
+      if (!info) return { path: `There’s no folder or .zip at ${path}.` };
+      if (info.isFile() && !isZip) return { path: 'That’s a file. Give the folder it is in, or a .zip.' };
+    } else {
+      if (isZip) return { path: 'A .zip can only be read. Give a folder to copy into; it is made if it doesn’t exist.' };
+      if (info?.isFile()) return { path: 'That’s a file. Give a folder to copy into.' };
+      const other = sides.source;
+      if (other?.id === 'local') {
+        const from = other.provider.path;
+        if (path === from || path.startsWith(from + sep)) return { path: 'Copy into a folder outside the source folder, or the copies would be read as new models.' };
+      }
+    }
+    return null;
+  }
+
+  /** Connects one side with credentials (or those already held for that provider). */
+  async function connectSide(body = {}) {
+    const { side, provider: id } = body;
+    if (!SIDES.includes(side)) throw new ApiError('app', 400, 'BAD_SIDE', 'Say whether this is the source or the destination.');
+    const entry = PROVIDERS[id];
+    if (!entry) throw new ApiError('app', 400, 'UNKNOWN_PROVIDER', `Unknown provider "${id}". Known: ${Object.keys(PROVIDERS).join(', ')}.`);
+    if (!entry.capabilities[side]) throw new ApiError('app', 400, 'WRONG_SIDE', `${entry.name} can’t be the ${side}.`);
+    if (busy()) throw new ApiError('app', 409, 'BUSY', 'Pause the move before changing where models come from or go.');
+    remember(body.credentials);
+    // A field left empty falls back to what is held for this provider (so a saved secret needn't be retyped).
+    const credentials = { ...(vault.get(id) ?? {}), ...cleanCredentials(entry, body.credentials) };
+    const errors = {};
+    for (const field of entry.credentials) if (field.required && !credentials[field.name]) errors[field.name] = `Fill in the ${field.label.toLowerCase().replace(/ \(.*\)$/, '')}.`;
+    if (Object.keys(errors).length) return { ok: false, errors, help: entry.guide.help };
+    const options = cleanOptions(id, side, body.options);
+    const config = { ...(providerConfig[id] ?? {}), ...credentials, ...options };
+    if ((id === 'sketchfab' || id === 'lepoly') && bases[id]) config.base = bases[id];
+    if (id === 'local') {
+      config.path = expandPath(credentials.path);
+      const problem = await checkLocal(side, config.path);
+      if (problem) return { ok: false, errors: problem, help: entry.guide.help };
+    }
+    let provider;
+    try {
+      provider = createProvider(id, config);
+      await provider.connect();
+    } catch (error) {
+      return { ok: false, errors: fieldErrors(id, error), code: error?.code ?? 'ERROR', help: entry.guide.help };
+    }
+    if (id === 'lepoly' && side === 'destination' && provider.account?.canUpload === false) {
+      return { ok: false, errors: { key: 'This key can only read. To copy models into Lepoly, make a key with the edit or manage preset.' }, help: entry.guide.help };
+    }
+    if (id === 's3' && side === 'destination' && sides.source?.id === 's3' && sides.source.provider.scope === provider.scope) {
+      return { ok: false, errors: { prefix: 'This is where the models come from. Choose another bucket or prefix.' }, help: entry.guide.help };
+    }
+    let libraries = null;
+    if (id === 'lepoly') {
+      libraries = (await provider.client.libraries().catch(() => [])).map((l) => ({ id: l.id, name: l.name, slug: l.slug ?? null, assetCount: l.assetCount ?? null }));
+      if (options.libraryId && !libraries.some((l) => l.id === options.libraryId)) return { ok: false, errors: { libraryId: 'This key reaches no library with that id.' }, help: entry.guide.help };
+    }
+    const before = { ...sides };
+    sides[side] = { id, provider, options, libraries };
+    vault.set(id, credentials);
+    if (side === 'source') sourceModels = null;
+    transfer = null;
+    const synced = await syncMove();
+    if (!synced.ok) {
+      Object.assign(sides, before);
+      return { ok: false, errors: synced.errors, help: entry.guide.help };
+    }
+    return { ok: true, session: publicSession() };
+  }
+
+  /** Keeps the Sketchfab → Lepoly move bound to the connected pair, or lets it go. */
+  async function syncMove() {
+    if (pairKind() === 'migrator') {
+      const token = vault.get('sketchfab')?.token;
+      const key = vault.get('lepoly')?.key;
+      if (session.sketchfab?.token === token && session.lepoly?.key === key && migrator) return { ok: true };
+      const result = await connect({ sketchfabToken: token, lepolyKey: key }, { mirror: false });
+      if (!result.ok) return { ok: false, errors: { ...(result.errors.sketchfab ? { token: result.errors.sketchfab } : {}), ...(result.errors.lepoly ? { key: result.errors.lepoly } : {}) } };
+      return { ok: true };
+    }
+    if (session.sketchfab || session.lepoly) forgetMove();
+    return { ok: true };
+  }
+
+  async function disconnectSide(body = {}) {
+    if (busy()) throw new ApiError('app', 409, 'BUSY', 'Pause the move before disconnecting.');
+    const which = SIDES.includes(body.side) ? [body.side] : SIDES;
+    for (const side of which) sides[side] = null;
+    // Forget the credentials of every provider no longer connected on either side.
+    for (const id of [...vault.keys()]) if (!SIDES.some((side) => sides[side]?.id === id)) vault.delete(id);
+    if (!sides.source && !sides.destination) given.clear();
+    if (which.includes('source')) sourceModels = null;
+    transfer = null;
+    await syncMove();
+    return publicSession();
+  }
+
+  function requirePair() {
+    if (!pairKind()) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect where models come from and where they go first.');
+  }
+
+  function bindTransfer() {
+    requirePair();
+    const source = sides.source.provider;
+    const destination = sides.destination.provider;
+    if (transfer && transfer.source === source && transfer.destination === destination) return transfer;
+    transfer = new Transfer({ source, destination, stateDir, concurrency: Math.max(1, Math.min(Number(concurrency) || 2, 4)) });
+    transfer.on('items', (items) => broadcast('items', items.map(clientItem)));
+    transfer.on('run', (run) => broadcast('run', clientRun(run)));
+    return transfer;
+  }
+
+  // Transfer items and runs, in the shape the page already reads for the move (uid, assetId, viewerUrl).
+  const clientItem = (item) => ({ ...item, uid: item.sourceId, assetId: item.destId, viewerUrl: httpUrl(item.destUrl) });
+  const clientRun = (run) => ({ ...run, kind: 'transfer', task: 'move', heldBack: { count: 0, bytes: 0 }, outDir: resolve(stateDir) });
+  const clientSnapshot = (snapshot) => (snapshot ? { run: clientRun(snapshot.run), items: snapshot.items.map(clientItem) } : null);
+
+  function activeSnapshot() {
+    const kind = pairKind();
+    if (kind === 'migrator') return migrator ? migrator.snapshot() : null;
+    if (kind === 'transfer' && transfer) return clientSnapshot(transfer.snapshot());
+    return null;
+  }
+
+  async function sourceList(refresh = false) {
+    if (!sides.source) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect where models come from first.');
+    if (!sourceModels || refresh) sourceModels = await sides.source.provider.listModels();
+    return sourceModels;
+  }
+
+  function thumbnailOf(model) {
+    if (httpUrl(model.thumbnail)) return model.thumbnail;
+    if (model.thumbnail && sides.source?.id === 'local') return `/api/source/thumbnail?id=${encodeURIComponent(model.sourceId)}`;
+    return null;
+  }
+
+  async function clientModels(models) {
+    const t = pairKind() === 'transfer' ? bindTransfer() : null;
+    if (t) await t.loadManifest();
+    return models.map((m) => {
+      const entry = t?.entry(m);
+      const main = Object.keys(m.formats ?? {})[0] ?? null;
+      return {
+        id: m.sourceId,
+        name: m.name,
+        description: (m.description ?? '').slice(0, 280),
+        tags: m.tags,
+        collections: m.collections,
+        license: m.license?.label ?? null,
+        visibility: m.visibility,
+        createdAt: m.createdAt,
+        sizeBytes: m.sizeBytes,
+        format: main,
+        faceCount: m.extra?.faceCount ?? null,
+        available: m.extra?.available !== false,
+        thumbnail: thumbnailOf(m),
+        url: httpUrl(m.url),
+        transferred: entry && ['done', 'processing'].includes(entry.state) ? { state: entry.state, destId: entry.destId, url: httpUrl(entry.url), at: entry.transferredAt ?? null } : null,
+      };
+    });
+  }
+
+  /** The move's Sketchfab models as canonical records, for the practice run of Sketchfab → Lepoly. */
+  function canonicalFromMove(model) {
+    const sizes = Object.values(model.archives ?? {}).map((a) => a.size).filter(Number.isFinite);
+    return canonicalModel({
+      sourceProvider: 'sketchfab',
+      sourceId: model.uid,
+      name: model.name,
+      description: model.description,
+      tags: model.tags,
+      categories: model.categories,
+      license: model.license,
+      url: model.viewerUrl,
+      sizeBytes: model.archives?.glb?.size ?? (sizes.length ? Math.max(...sizes) : null),
+      formats: Object.fromEntries(Object.entries(model.archives ?? {}).map(([f, a]) => [f, { sizeBytes: a.size }])),
+      thumbnail: model.thumbnail,
+      createdAt: model.createdAt,
+      visibility: model.isPrivate ? 'private' : model.publishedAt ? 'public' : 'draft',
+      extra: { available: model.available, faceCount: model.faceCount },
+    });
+  }
+
+  function transferOptions(raw = {}) {
+    const out = { mapCollections: raw.mapCollections !== false, includeTags: raw.includeTags !== false };
+    const formats = sides.source?.provider.capabilities.formats.out ?? [];
+    if (typeof raw.format === 'string' && formats.includes(raw.format)) out.format = raw.format;
+    if (typeof raw.publish === 'boolean') out.publish = raw.publish;
+    if (typeof raw.private === 'boolean') out.private = raw.private;
+    return out;
+  }
+
+  /** The limits each side puts on a move, for the pre-flight check. */
+  async function limits() {
+    const describe = async (side) => {
+      const s = sides[side];
+      if (!s) return null;
+      const p = s.provider;
+      let plan = p.plan ? pick(p.plan, ['name', 'tier', 'storageBytes', 'maxUploadBytes', 'modelsPerDay', 'overPlan', 'upgradeTo', 'private']) : null;
+      if (side === 'destination' && pairKind() === 'migrator') plan = await planOrNull();
+      return { provider: s.id, name: PROVIDERS[s.id].name, maxFileBytes: plan?.maxUploadBytes ?? p.capabilities.maxFileBytes ?? null, plan, planName: p.account?.planName ?? plan?.name ?? null };
+    };
+    return { source: await describe('source'), destination: await describe('destination') };
+  }
+
+  const planOrNull = () => plan(undefined, false).catch(() => null);
+
+  /** What would happen, without moving anything: no download, no upload. */
+  async function dryRun(body = {}) {
+    requirePair();
+    const kind = pairKind();
+    let runner;
+    let all;
+    if (kind === 'migrator') {
+      requireSession();
+      all = (await models()).map(canonicalFromMove);
+      await migrator.loadManifest();
+      const destination = sides.destination.provider;
+      const current = await planOrNull();
+      destination.plan = current;
+      destination.capabilities.maxFileBytes = current?.maxUploadBytes ?? null;
+      runner = new Transfer({ source: sides.source.provider, destination, stateDir });
+      // This pair's record is the move's manifest.json.
+      runner.loadManifest = async () => migrator.manifest;
+      runner.entry = (model) => {
+        const entry = migrator.manifest.items[model.sourceId];
+        return entry ? { state: 'done', destId: entry.assetId } : null;
+      };
+    } else {
+      runner = bindTransfer();
+      all = await sourceList();
+    }
+    const wanted = Array.isArray(body.ids) && body.ids.length ? new Set(body.ids) : null;
+    const chosen = wanted ? all.filter((m) => wanted.has(m.sourceId)) : all;
+    const report = await runner.dryRun(chosen, transferOptions(body.options ?? {}));
+    for (const row of report.models) {
+      const model = chosen.find((m) => m.sourceId === row.sourceId);
+      if (row.action === 'transfer' && model?.extra?.available === false) Object.assign(row, { action: 'fail', reason: `${PROVIDERS[sides.source.id].name} has no file to download for this model.` });
+    }
+    report.totals = {
+      models: report.models.length,
+      transfer: report.models.filter((r) => r.action === 'transfer').length,
+      skip: report.models.filter((r) => r.action === 'skip').length,
+      fail: report.models.filter((r) => r.action === 'fail').length,
+      bytes: report.models.filter((r) => r.action === 'transfer').reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0),
+    };
+    return { ...report, kind, uploads: 0, limits: await limits() };
+  }
+
+  async function startTransfer(body = {}) {
+    requirePair();
+    if (pairKind() === 'migrator') return routes['POST /api/migration']({ ...(body.options ?? {}), ...body, uids: body.ids ?? body.uids });
+    const t = bindTransfer();
+    const wanted = new Set(Array.isArray(body.ids) ? body.ids : []);
+    const chosen = (await sourceList()).filter((m) => wanted.has(m.sourceId));
+    if (!chosen.length) throw new ApiError('app', 400, 'NOTHING_SELECTED', 'Select at least one model.');
+    if (sides.destination.id === 'lepoly' && !sides.destination.provider.libraryId) throw new ApiError('app', 400, 'NO_LIBRARY', 'Choose the Lepoly library to copy into.');
+    return clientSnapshot(await t.start(chosen, transferOptions(body.options ?? body)));
+  }
+
+  /** What's running: the move, or the transfer. */
+  function runner() {
+    requirePair();
+    if (pairKind() === 'migrator') {
+      requireSession();
+      return migrator;
+    }
+    return bindTransfer();
+  }
+
+  const runSummary = (r) => (r === migrator ? r.summary() : clientRun(r.summary()));
+
+  async function retry(body = {}) {
+    const r = runner();
+    const ids = Array.isArray(body.ids ?? body.uids) ? body.ids ?? body.uids : undefined;
+    if (r === migrator) r.retry(ids);
+    else r.retry(ids?.map((id) => r.sourceKey({ sourceId: String(id) })));
+    return runSummary(r);
+  }
+
+  /** Checks that what landed is still at the destination. Reads only. */
+  async function verify() {
+    const r = runner();
+    const items = [...r.items.values()];
+    const landed = items.filter((item) => (item.stage === 'done' || item.stage === 'skipped') && (item.destId ?? item.assetId));
+    const exists = r === migrator ? (id) => session.lepoly.assetExists(id) : (id) => (r.destination.exists ? r.destination.exists(id) : true);
+    const missing = [];
+    const unchecked = [];
+    const queue = [...landed];
+    await Promise.all(
+      Array.from({ length: 4 }, async () => {
+        for (let item = queue.shift(); item; item = queue.shift()) {
+          try {
+            if (!(await exists(item.destId ?? item.assetId))) missing.push({ id: item.sourceId ?? item.uid, name: item.name });
+          } catch (error) {
+            unchecked.push({ id: item.sourceId ?? item.uid, name: item.name, message: error.message });
+          }
+        }
+      }),
+    );
+    const failed = items.filter((item) => item.stage === 'failed');
+    return {
+      total: items.length,
+      landed: landed.length,
+      present: landed.length - missing.length - unchecked.length,
+      missing,
+      unchecked,
+      failed: failed.map((item) => ({ id: item.sourceId ?? item.uid, name: item.name, code: item.error?.code ?? null, message: item.error?.explained?.title ?? item.error?.message ?? null })),
+      waiting: items.filter((item) => !['done', 'skipped', 'failed'].includes(item.stage)).length,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  async function recordsCsv() {
+    if (pairKind() === 'migrator') return (await routes['GET /api/manifest.csv']()).csv;
+    const t = bindTransfer();
+    const rows = [['source_provider', 'source_scope', 'source_id', 'name', 'source_url', 'destination_provider', 'destination_scope', 'destination_id', 'destination_url', 'state', 'format', 'file', 'size_bytes', 'transferred_at']];
+    for (const r of await t.records()) rows.push([r.source.provider, r.source.scope, r.source.id, r.name, r.sourceUrl, r.destination.provider, r.destination.scope, r.destination.id, r.destination.url, r.state, r.format, r.fileName, r.sizeBytes, r.transferredAt]);
+    return csv(rows);
   }
 
   // ---- HTTP -------------------------------------------------------------------------------------
 
   const json = (res, status, body) => {
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(JSON.stringify(body));
+    res.end(scrub(JSON.stringify(body)));
   };
+
+  const errorBody = (error) => ({ error: error instanceof ApiError ? { ...error.toJSON(), explained: explainLimit(error) } : { code: 'ERROR', message: error.message } });
+  const errorStatus = (error) => (error instanceof ApiError ? (error.status >= 400 && error.status < 600 ? error.status : 502) : 500);
 
   async function readBody(req) {
     const chunks = [];
@@ -169,7 +641,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
 
   /** Streams a file from the browser to Lepoly: a new asset in a library, or a new version of an asset. */
   async function uploadFile(req, url) {
-    requireSession();
+    const lepoly = requireLepoly();
     const fileName = String(url.searchParams.get('fileName') ?? '').replace(/[\\/]/g, '').slice(0, 200);
     const libraryId = url.searchParams.get('libraryId');
     const assetId = url.searchParams.get('assetId');
@@ -179,7 +651,6 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     try {
       await pipeline(req, createWriteStream(filePath));
       const { size } = await stat(filePath);
-      const lepoly = session.lepoly;
       const upload = assetId ? await lepoly.stageVersion(assetId, { fileName, sizeBytes: size }) : await lepoly.stage(libraryId, { fileName, sizeBytes: size });
       await lepoly.sendFile(upload, filePath);
       const note = url.searchParams.get('note') || undefined;
@@ -191,13 +662,22 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     }
   }
 
+  async function models(refresh) {
+    if (!session.models || refresh) session.models = await session.sketchfab.listModels();
+    return session.models;
+  }
+
   const routes = {
     'GET /api/session': async () => publicSession(),
     'POST /api/connect': async (body) => connect(body),
     'POST /api/disconnect': async () => {
-      if (migrator && ['running', 'pausing', 'organizing'].includes(migrator.status)) throw new ApiError('app', 409, 'BUSY', 'Pause the move before disconnecting.');
-      Object.assign(session, { sketchfab: null, lepoly: null, me: null, key: null, models: null });
-      migrator = null;
+      if (busy()) throw new ApiError('app', 409, 'BUSY', 'Pause the move before disconnecting.');
+      forgetMove();
+      Object.assign(sides, { source: null, destination: null });
+      vault.clear();
+      given.clear();
+      transfer = null;
+      sourceModels = null;
       return publicSession();
     },
     'GET /api/models': async (_body, url) => {
@@ -214,18 +694,15 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       }
       return { count: session.collectionsCount };
     },
-    'GET /api/libraries': async () => {
-      requireSession();
-      return session.lepoly.libraries();
-    },
+    'GET /api/libraries': async () => requireLepoly().libraries(),
     'POST /api/libraries': async (body) => {
-      requireSession();
+      const lepoly = requireLepoly();
       const name = String(body.name ?? '').trim();
       if (!name) throw new ApiError('app', 400, 'NAME_REQUIRED', 'Give the library a name.');
-      return session.lepoly.createLibrary(name.slice(0, 100), 'Models moved from Sketchfab.');
+      return lepoly.createLibrary(name.slice(0, 100), `Models moved from ${sides.source ? PROVIDERS[sides.source.id].name : 'Sketchfab'}.`);
     },
     'GET /api/plan': async (_body, url) => {
-      requireSession();
+      requireLepoly();
       return plan(url.searchParams.get('libraryId') || undefined, url.searchParams.has('refresh'));
     },
     'POST /api/explain': async (body) => explainLimit(body),
@@ -291,14 +768,121 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       for (const [uid, entry] of Object.entries(migrator.manifest.items)) {
         rows.push([uid, entry.name, entry.sketchfabUrl, entry.assetId, entry.viewerUrl, entry.format, entry.fileName, entry.sizeBytes, entry.migratedAt]);
       }
-      return { csv: rows.map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',')).join('\n') };
+      return { csv: csv(rows) };
     },
+
+    // ---- any source → any destination ----
+    'GET /api/providers': async () => ({ providers: listProviders(), pairs: supportedPairs() }),
+    'GET /api/connections': async () => {
+      const { pair, source, destination, saved } = publicSession();
+      return { pair, source, destination, saved };
+    },
+    'POST /api/connections': async (body) => connectSide(body),
+    'POST /api/connections/disconnect': async (body) => disconnectSide(body),
+    'GET /api/source/models': async (_body, url) => clientModels(await sourceList(url.searchParams.has('refresh'))),
+    'GET /api/source/collections': async () => {
+      if (!sides.source) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect where models come from first.');
+      const list = sides.source.provider.collections ? await sides.source.provider.collections() : [];
+      return list.map((c) => ({ id: c.id, name: c.name, models: c.modelIds.length }));
+    },
+    'GET /api/destination/libraries': async () => {
+      if (sides.destination?.id !== 'lepoly') throw new ApiError('app', 400, 'NOT_LEPOLY', 'Only a Lepoly destination has libraries.');
+      const libraries = (await sides.destination.provider.client.libraries()).map((l) => ({ id: l.id, name: l.name, slug: l.slug ?? null, assetCount: l.assetCount ?? null }));
+      sides.destination.libraries = libraries;
+      return libraries;
+    },
+    'GET /api/transfer': async () => {
+      if (!pairKind()) return null;
+      return pairKind() === 'migrator' ? (migrator ? migrator.snapshot() : null) : clientSnapshot(bindTransfer().snapshot());
+    },
+    'POST /api/transfer': async (body) => startTransfer(body),
+    'POST /api/transfer/dry-run': async (body) => dryRun(body),
+    'POST /api/transfer/pause': async () => {
+      const r = runner();
+      r.pause();
+      return runSummary(r);
+    },
+    'POST /api/transfer/resume': async () => {
+      const r = runner();
+      r.resume();
+      return runSummary(r);
+    },
+    'POST /api/transfer/stop': async () => {
+      const r = runner();
+      // The move has no abort: it pauses once the models in flight land.
+      if (typeof r.stop === 'function') r.stop();
+      else r.pause();
+      return runSummary(r);
+    },
+    'POST /api/transfer/retry': async (body) => retry(body),
+    'POST /api/transfer/reset': async () => {
+      if (pairKind() === 'migrator') return routes['POST /api/migration/reset']();
+      if (busy()) throw new ApiError('app', 409, 'BUSY', 'Pause the transfer first.');
+      transfer = null;
+      sourceModels = null;
+      await bindTransfer().loadManifest();
+      return null;
+    },
+    'POST /api/transfer/verify': async () => verify(),
+    'GET /api/help': async (_body, url) => helpIndex({ full: url.searchParams.has('full') }),
   };
 
-  const viewer = createViewerRoutes({ get: () => ({ session, migrator }) });
+  const viewer = createViewerRoutes({ get: () => ({ session, migrator, lepoly: lepolyClient() }) });
 
   function requireSession() {
     if (!session.sketchfab || !session.lepoly) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect Sketchfab and Lepoly first.');
+  }
+
+  function requireLepoly() {
+    const lepoly = lepolyClient();
+    if (!lepoly) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect Lepoly first.');
+    return lepoly;
+  }
+
+  function sendStream(res, file, type) {
+    res.writeHead(200, { 'content-type': type, 'content-length': file.size, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    const stream = createReadStream(file.path);
+    stream.on('error', (error) => res.destroy(error));
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  }
+
+  /** A local source model's thumbnail (Sketchfab and Lepoly thumbnails are links the page loads itself). */
+  async function sourceThumbnail(res, url) {
+    const s = sides.source;
+    const entry = s?.id === 'local' ? s.provider.index.get(url.searchParams.get('id')) : null;
+    const type = IMAGE_TYPES[extname(entry?.thumbnail ?? '').toLowerCase()];
+    const file = type ? await confined(s.provider.root, entry.thumbnail) : null;
+    if (!file) return json(res, 404, { error: { code: 'NOT_FOUND', message: 'No thumbnail.' } });
+    sendStream(res, file, type);
+  }
+
+  /** A model file on this computer for the 3D viewer: a local source's, or the copy in a local destination. */
+  async function transferView(res, url) {
+    const id = url.searchParams.get('id') ?? '';
+    const side = url.searchParams.get('side') === 'source' ? 'source' : 'destination';
+    const s = sides[side];
+    let file = null;
+    if (s?.id === 'local' && side === 'source') {
+      const entry = s.provider.index.get(id);
+      const main = entry?.files.find((f) => f.name === entry.main);
+      file = main ? await confined(s.provider.root, main.path) : null;
+    } else if (s?.id === 'local' && side === 'destination' && pairKind() === 'transfer') {
+      const t = bindTransfer();
+      await t.loadManifest();
+      const entry = t.entry({ sourceId: id });
+      if (entry?.destId && !/[\\/]|\.\./.test(entry.destId)) {
+        const folder = join(s.provider.path, entry.destId);
+        const sidecar = JSON.parse(await readFile(join(folder, 'model.json'), 'utf8').catch(() => '{}'));
+        file = sidecar.main ? await confined(folder, sidecar.main) : null;
+      }
+    } else {
+      throw new ApiError('app', 404, 'NOT_VIEWABLE', 'Only models in a local folder are opened from here.');
+    }
+    if (!file) throw new ApiError('app', 404, 'FILE_MISSING', 'The model’s file isn’t there any more.');
+    const type = MODEL_TYPES[extname(file.path).toLowerCase()];
+    if (!type) throw new ApiError('app', 415, 'NOT_VIEWABLE', `The viewer opens GLB and glTF; this model is a ${extname(file.path) || 'file'}.`);
+    sendStream(res, file, type);
   }
 
   async function handle(req, res, port) {
@@ -307,7 +891,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
 
     if (url.pathname === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
-      res.write(`event: hello\ndata: ${JSON.stringify(migrator ? migrator.snapshot() : null)}\n\n`);
+      res.write(scrub(`event: hello\ndata: ${JSON.stringify(activeSnapshot())}\n\n`));
       listeners.add(res);
       const ping = setInterval(() => res.write(': ping\n\n'), 20000);
       req.on('close', () => {
@@ -319,26 +903,25 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
 
     if (url.pathname.startsWith('/api/lepoly/')) {
       try {
-        requireSession();
+        const lepoly = requireLepoly();
         const path = url.pathname.slice('/api/lepoly'.length);
         if (!allowedLepolyRoute(req.method, path)) return json(res, 404, { error: { code: 'NOT_FOUND', message: `Lepoly has no ${req.method} ${path}.` } });
         const body = ['POST', 'PATCH', 'PUT'].includes(req.method) ? await readBody(req) : undefined;
         const query = Object.fromEntries(url.searchParams);
-        const answer = await session.lepoly.call(req.method, path, { query, body: body && Object.keys(body).length ? body : undefined });
+        const answer = await lepoly.call(req.method, path, { query, body: body && Object.keys(body).length ? body : undefined });
         if (req.method === 'DELETE' || req.method === 'PATCH' || req.method === 'POST') session.plan = null;
         // A model deleted here is no longer "in Lepoly" for the Move tab, which can then move it again.
         const deleted = req.method === 'DELETE' && path.match(/^\/assets\/([^/]+)$/);
-        if (deleted) await migrator.forgetAsset(decodeURIComponent(deleted[1]));
+        if (deleted) await migrator?.forgetAsset(decodeURIComponent(deleted[1]));
         res.writeHead(answer.status === 204 ? 200 : answer.status, {
           'content-type': 'application/json; charset=utf-8',
           'cache-control': 'no-store',
           ...(answer.headers.get('location') ? { 'x-lepoly-location': answer.headers.get('location') } : {}),
           ...(answer.headers.get('retry-after') ? { 'x-lepoly-retry-after': answer.headers.get('retry-after') } : {}),
         });
-        return res.end(JSON.stringify(answer.data ?? null));
+        return res.end(scrub(JSON.stringify(answer.data ?? null)));
       } catch (error) {
-        const status = error instanceof ApiError ? (error.status >= 400 && error.status < 600 ? error.status : 502) : 500;
-        return json(res, status, { error: error instanceof ApiError ? { ...error.toJSON(), explained: explainLimit(error) } : { code: 'ERROR', message: error.message } });
+        return json(res, errorStatus(error), errorBody(error));
       }
     }
 
@@ -346,9 +929,16 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       try {
         return json(res, 202, await uploadFile(req, url));
       } catch (error) {
-        const status = error instanceof ApiError ? (error.status >= 400 && error.status < 600 ? error.status : 502) : 500;
-        return json(res, status, { error: error instanceof ApiError ? { ...error.toJSON(), explained: explainLimit(error) } : { code: 'ERROR', message: error.message } });
+        return json(res, errorStatus(error), errorBody(error));
       }
+    }
+
+    if (url.pathname === '/api/source/thumbnail' && req.method === 'GET') return sourceThumbnail(res, url).catch((error) => json(res, errorStatus(error), errorBody(error)));
+    if (url.pathname === '/api/transfer/view' && req.method === 'GET') return transferView(res, url).catch((error) => json(res, errorStatus(error), errorBody(error)));
+
+    if (url.pathname.startsWith('/api/help/') && req.method === 'GET') {
+      const article = await helpArticle(url.pathname.slice('/api/help/'.length)).catch(() => null);
+      return article ? json(res, 200, article) : json(res, 404, { error: { code: 'NOT_FOUND', message: 'No such help article.' } });
     }
 
     if (await viewer(req, res, url)) return;
@@ -358,22 +948,22 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       if (!route) return json(res, 404, { error: { code: 'NOT_FOUND', message: 'No such route.' } });
       try {
         const body = req.method === 'POST' ? await readBody(req) : undefined;
-        if (url.pathname === '/api/manifest.csv') {
-          const { csv } = await route(body, url);
-          res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="sketchfab-to-lepoly-manifest.csv"' });
-          return res.end(csv);
+        if (url.pathname === '/api/manifest.csv' || url.pathname === '/api/transfer/records.csv') {
+          const text = url.pathname === '/api/manifest.csv' ? (await route(body, url)).csv : await recordsCsv();
+          const name = url.pathname === '/api/manifest.csv' ? 'sketchfab-to-lepoly-manifest.csv' : 'sketchfab-to-lepoly-transfers.csv';
+          res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="${name}"` });
+          return res.end(scrub(text));
         }
         return json(res, 200, await route(body, url));
       } catch (error) {
-        const status = error instanceof ApiError ? (error.status >= 400 && error.status < 600 ? error.status : 502) : 500;
-        return json(res, status, { error: error instanceof ApiError ? { ...error.toJSON(), explained: explainLimit(error) } : { code: 'ERROR', message: error.message } });
+        return json(res, errorStatus(error), errorBody(error));
       }
     }
 
     if (url.pathname.startsWith('/vendor/three/')) return serveVendor(req, res, url.pathname, threeDir).catch((error) => res.destroy(error));
 
-    // Static files.
-    const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+    // Static files; the app's own pages are index.html.
+    const file = url.pathname === '/' || PAGES.test(url.pathname) ? 'index.html' : url.pathname.slice(1);
     if (file.includes('..') || !TYPES[extname(file)]) return json(res, 404, { error: { code: 'NOT_FOUND', message: 'Not found.' } });
     try {
       const content = await readFile(join(WEB_DIR, file));
@@ -389,8 +979,12 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     }
   }
 
+  // The CSV route is answered by recordsCsv(); it is listed so unknown-route checks find it.
+  routes['GET /api/transfer/records.csv'] = async () => null;
+
   return {
     connect,
+    connectSide,
     async listen(port = 4949, host = '127.0.0.1') {
       for (let candidate = port; candidate < port + 20; candidate++) {
         const server = createServer((req, res) => handle(req, res, candidate));
@@ -403,6 +997,8 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       throw new Error(`No free port between ${port} and ${port + 19}.`);
     },
     async connectFromEnv() {
+      // S3 keys from the environment are held for the onboarding, which then only asks for the bucket.
+      if (env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY) vault.set('s3', { accessKeyId: env.S3_ACCESS_KEY_ID.trim(), secretAccessKey: env.S3_SECRET_ACCESS_KEY.trim() });
       const sketchfabToken = env.SKETCHFAB_API_TOKEN || env.SKETCHFAB_TOKEN;
       const lepolyKey = env.LEPOLY_API_KEY;
       if (!sketchfabToken || !lepolyKey) return null;
