@@ -40,4 +40,18 @@ A short "slow down" from any platform puts the model back in the queue and rests
 | Description | 1024 characters | 5000 characters |
 | Tags | 42, each up to 48 characters | none (kept in the description) |
 
-S3-compatible storage takes objects up to 5 TiB; a local folder is limited only by the disk. Sizes are in binary units, as Lepoly counts them (500 MB = 500 × 1024² bytes). The full tables are in [what moves](/help/what-moves#limits); Lepoly's are on [lepoly.com/pricing](https://lepoly.com/pricing), Sketchfab's on [sketchfab.com/plans](https://sketchfab.com/plans).
+S3-compatible storage takes objects up to 5 TiB; a local folder is limited only by the disk.
+
+| Platform | What limits a copy |
+| --- | --- |
+| CGTrader | No published size or rate limits. Drafts only, with at least 5 tags (the app adds some). |
+| Autodesk Platform Services | No published object size. Transient buckets delete files after 24 hours, temporary ones after 30 days. |
+| Hugging Face | 500 GB a file. Private repos count toward the account's storage. |
+| Cesium ion | Uploads count toward the account's storage; tiling can take up to an hour. |
+| Meshy, Tripo, Rodin | Files are kept 3, 7 and 7 days; older generations can't be copied. |
+| Google Drive | 5,120 GB a file. A refresh token made while the Google app is in Testing ends after 7 days. |
+| Dropbox | 350 GB a file, and the account's free space. |
+| Unity Asset Manager | No published size limit. |
+| Thingiverse | No published size limit. |
+| MyMiniFactory | 100 MB a file; the token lasts about six hours. |
+ Scenario and echo3D publish no size limit; they refuse a file that's too big when it's uploaded. Polycam's API needs an Enterprise plan with the API add-on, and echo3D's conversions to GLB or USDZ count toward that account's storage and credits. Sizes are in binary units, as Lepoly counts them (500 MB = 500 × 1024² bytes). The full tables are in [what moves](/help/what-moves#limits); Lepoly's are on [lepoly.com/pricing](https://lepoly.com/pricing), Sketchfab's on [sketchfab.com/plans](https://sketchfab.com/plans).

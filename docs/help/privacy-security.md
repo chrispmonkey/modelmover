@@ -2,14 +2,21 @@
 
 ## Everything runs on your computer
 
-The app is a small program on this computer and a page in your browser. There is no server of ours in between: the program talks to Sketchfab, Lepoly or your storage directly, and to nothing else.
+The app is a small program on this computer and a page in your browser. There is no server of ours in between: the program talks to the platforms you connect (Sketchfab, Lepoly, CGTrader, Hugging Face, Google Drive and the rest) or your storage directly, and to nothing else.
 
 ## Your keys never leave this machine
 
 - Tokens and keys are held **in the program's memory only**. They are never written to disk, never sent back to the page, and forgotten when you disconnect or stop the program.
-- They go only to the service they belong to: the Sketchfab token to Sketchfab, the Lepoly key to Lepoly, the S3 keys to the endpoint you gave.
+- They go only to the service they belong to: the Sketchfab token to Sketchfab, the Lepoly key to Lepoly, the S3 keys to the endpoint you gave, and so on for every platform. Where a platform hands files over through another store, the key isn't sent on:
+  - Autodesk Platform Services: the client id and secret go to Autodesk; files move through signed links to Autodesk's S3, without the token.
+  - Cesium ion: the token goes to ion; uploads use the temporary storage credentials ion gives for each asset.
+  - Hugging Face: the token goes to huggingface.co, and is dropped when a download is redirected elsewhere.
+  - Google Drive: the client and refresh token go to Google's sign-in and the Drive API only.
+  - Dropbox: the tokens go to Dropbox's API only.
+  - Unity: the service account key goes to Unity's API; files go through signed upload and download links.
+  - Thingiverse and MyMiniFactory: the token goes to their APIs, never to the storage files are uploaded to or downloaded from.
 - The page never sees them. It asks the program, which adds the key on the way out. Anything the program sends to the page is checked so that no key can slip into it, even inside an error message.
-- Keys from environment variables (`SKETCHFAB_API_TOKEN`, `LEPOLY_API_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`) are read the same way. Keep them in a password manager such as 1Password and pass them with `op run`, rather than in a file.
+- Keys from environment variables (`SKETCHFAB_API_TOKEN`, `LEPOLY_API_KEY`, `S3_ACCESS_KEY_ID` and the rest) are read the same way. You can paste them in the app each time, keep them in a `.env` file that only you can read, or pass them from a password manager. [Keeping your keys](/help/keys) shows each way.
 
 ## The local server only answers this browser
 
@@ -27,4 +34,10 @@ In the export folder you choose (`./modelmover-export` by default): copies of th
 
 ## Copy, not move
 
-Nothing at the source is deleted, changed or unpublished. The only deletions the app makes are ones you ask for in the Lepoly library tab, after a confirmation that names what goes.
+Nothing at the source is deleted, changed or unpublished. Deletions at a destination are limited to:
+
+- ones you ask for in the Lepoly library tab, after a confirmation that names what goes;
+- files the app itself wrote, when it copies a model again into the same folder of a bucket, repo or drive (S3, Autodesk Platform Services, Hugging Face, Google Drive, Dropbox) and a file from the last copy is no longer part of the model. Google Drive moves them to the trash, and Dropbox keeps them in Deleted files;
+- a half-made item from a copy that failed: a Thingiverse thing whose file didn't upload, or a Cesium ion asset whose upload failed.
+
+CGTrader, Unity Asset Manager and MyMiniFactory are never deleted from. If a CGTrader file upload fails after the draft is made, the error names the draft for you to delete.

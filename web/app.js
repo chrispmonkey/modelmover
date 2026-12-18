@@ -41,8 +41,8 @@ const state = {
 
 const isTransfer = () => state.session?.pair === 'transfer';
 // How each platform is named in running text ("In Lepoly", "In the folder").
-const SHORT = { sketchfab: 'Sketchfab', lepoly: 'Lepoly', local: 'the folder', s3: 'the bucket' };
-const src = () => ({ local: 'the source folder', s3: 'the source bucket' })[state.session?.source?.provider] ?? SHORT[state.session?.source?.provider] ?? 'Sketchfab';
+const SHORT = { sketchfab: 'Sketchfab', lepoly: 'Lepoly', local: 'the folder', s3: 'the bucket', scenario: 'Scenario', polycam: 'Polycam', echo3d: 'echo3D', fab: 'the Fab folder', cgtrader: 'CGTrader', aps: 'APS', huggingface: 'the repo', cesium: 'Cesium ion', meshy: 'Meshy', tripo: 'Tripo', rodin: 'Rodin', gdrive: 'Google Drive', dropbox: 'Dropbox', unity: 'Unity', thingiverse: 'Thingiverse', myminifactory: 'MyMiniFactory' };
+const src = () => ({ local: 'the source folder', s3: 'the source bucket', fab: 'the Fab export folder', gdrive: 'the source Drive folder', dropbox: 'the source Dropbox folder' })[state.session?.source?.provider] ?? SHORT[state.session?.source?.provider] ?? 'Sketchfab';
 const dst = () => SHORT[state.session?.destination?.provider] ?? 'Lepoly';
 const cap = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const destIs = (id) => (state.session?.destination?.provider ?? 'lepoly') === id;
@@ -54,6 +54,22 @@ function sideLabel(side) {
   if (!s) return '';
   if (s.provider === 'sketchfab') return `${s.account?.username ?? s.account?.name ?? 'you'} on Sketchfab`;
   if (s.provider === 'lepoly') return `${s.account?.name ?? 'Lepoly'} on Lepoly`;
+  if (s.provider === 'scenario') return `${s.account?.name ?? 'project'} on Scenario`;
+  if (s.provider === 'polycam') return 'your Polycam workspace';
+  if (s.provider === 'echo3d') return `${s.account?.name ?? 'collection'} on echo3D`;
+  if (s.provider === 'thingiverse') return `${s.account?.name ?? 'you'} on Thingiverse`;
+  if (s.provider === 'myminifactory') return `${s.account?.username ?? 'you'} on MyMiniFactory`;
+  if (s.provider === 'unity') return `${s.account?.name ?? 'project'} on Unity Asset Manager`;
+  if (s.provider === 'gdrive') return `${s.account?.folder ?? 'My Drive'} on Google Drive`;
+  if (s.provider === 'dropbox') return `${s.account?.folder ?? '/'} on Dropbox`;
+  if (s.provider === 'meshy') return 'your Meshy account';
+  if (s.provider === 'tripo') return 'your Tripo API key';
+  if (s.provider === 'rodin') return 'your Hyper3D account';
+  if (s.provider === 'cesium') return `${s.account?.name ?? 'your account'} on Cesium ion`;
+  if (s.provider === 'aps') return `bucket ${s.account?.name ?? ''} on APS`;
+  if (s.provider === 'huggingface') return `${s.account?.repo ?? 'repo'} on Hugging Face`;
+  if (s.provider === 'cgtrader') return `drafts on CGTrader`;
+  if (s.provider === 'fab') return `Fab exports in ${baseName(s.scope)}`;
   if (s.provider === 'local') return `${s.zip ? '' : 'folder '}${baseName(s.scope)}`;
   return `bucket ${String(s.scope ?? '').split('/').slice(1).join('/')}`;
 }

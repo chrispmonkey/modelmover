@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Added
+- A guide to keeping your keys, with or without a password manager: pasting them into the app, a `.env` file, environment variables, or 1Password, Bitwarden, Doppler, Infisical, the macOS Keychain or `pass`.
+- Keys in the environment now fill in the app's connect steps for every platform, not only S3.
+- The README has a section on connecting each platform, and every platform has a help guide in the app.
+- **Scenario** as a source and a destination: a project's 3D assets, with their names, descriptions, tags and collections. Uploads use Scenario's multipart upload. Set `SCENARIO_API_KEY` and `SCENARIO_API_SECRET`, plus `--scenario-project` when the key reaches several projects.
+- **echo3D** as a source and a destination: a collection's 3D models as GLB (converted when echo3D has none), the original upload or USDZ. Uploads carry `name`, `description` and `tags` metadata. Set `ECHO3D_API_KEY`, `ECHO3D_CLIENT_ID` and `ECHO3D_CLIENT_SECRET`.
+- **Polycam** as a source: a workspace's captures, converted by Polycam to GLB (or OBJ, FBX, USDZ, STL, DAE or PLY). It needs Polycam's Enterprise API. Set `POLYCAM_API_TOKEN`. Polycam's API can't take finished models, so it isn't offered as a destination.
+- **Fab** as a source: the folder you exported your Fab assets to from the Epic Games Launcher (Fab has no API). Use `--from fab --from-dir <folder>`.
+- **CGTrader** as a destination: each model becomes a free draft (never published) in the category and subcategory you choose, with its file and thumbnail. Models with fewer than five tags get extra ones from their categories and name. Set `CGTRADER_ACCESS_TOKEN` and pass `--cgtrader-category` and `--cgtrader-subcategory`, plus `--cgtrader-license` and `--cgtrader-price` if you need them. CGTrader's API can't list your own models, so it isn't offered as a source.
+- **Autodesk Platform Services (APS)** as a source and a destination: a bucket in APS Object Storage that your own APS app owns, laid out like S3 (one folder per model with a `model.json`). Files go up and down through signed S3 links. Set `APS_CLIENT_ID` and `APS_CLIENT_SECRET` and pass `--aps-bucket`, with optional `--aps-prefix`, `--aps-create-bucket` and `--aps-region`. ACC and BIM 360 hubs aren't supported.
+- **Hugging Face** as a source and a destination: a dataset (default) or model repo, one folder per model with a `model.json`, each model one commit. A missing repo is made private. Uploads use Git LFS. Set `HF_TOKEN` and `--hf-repo owner/name`, with optional `--hf-type`, `--hf-prefix` and `--hf-branch`.
+- **Cesium ion** as a source and a destination: your own glTF assets as GLB, and new assets tiled as 3D Tiles, or kept as glTF with `--cesium-gltf`. 3D Tiles assets can't be copied out, because ion keeps no model file for them. Set `CESIUM_ION_TOKEN` to a token with `assets:list`, `assets:read` and `assets:write`.
+- **Meshy, Tripo and Hyper3D Rodin** as sources: the models you generated through their APIs, while the generator still keeps the files (Meshy 3 days, or 14 on a Studio team; Tripo and Rodin 7 days). Set `MESHY_API_KEY`, `TRIPO_API_KEY` or `RODIN_API_KEY`; `--meshy-previews`, `--tripo-days` and `--rodin-days` reach further. None of them can be a destination, because their APIs make models but don't take finished ones.
+- **Google Drive** and **Dropbox** as sources and destinations: one folder per model with a `model.json`, resumable or session uploads for large files, and credentials you make and paste in. Replaced files go to the Drive trash or Dropbox's Deleted files, never a permanent delete. Set `GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET` and `GDRIVE_REFRESH_TOKEN`, or `DROPBOX_REFRESH_TOKEN`, `DROPBOX_APP_KEY` and `DROPBOX_APP_SECRET` (or `DROPBOX_ACCESS_TOKEN`), with `--gdrive-folder` or `--dropbox-path`.
+- **Unity Asset Manager** as a source and a destination: a project's 3D Model assets, with their names, descriptions, tags and collections (by path). Set `UNITY_KEY_ID`, `UNITY_SECRET_KEY` and `UNITY_ORGANIZATION_ID`, plus `--unity-project` when the service account reaches several projects.
+- **Thingiverse** and **MyMiniFactory** as sources and destinations: your own things or objects with every file, tags, license and image. New Thingiverse things stay unpublished unless you pass `--publish`; new MyMiniFactory objects are private. Set `THINGIVERSE_TOKEN` or `MYMINIFACTORY_TOKEN`.
+- Only Sketchfab and Lepoly have been tried with real accounts. Every other platform has automated tests only (against fake servers, or real files on disk for local folders and Fab): start with `--dry-run`, then one model. The README's "What has been tested" table lists each one.
+
 ### Changed
 - Copies and records go to `./modelmover-export` by default. If a `./sketchfab-export` from 1.0 is already there, it keeps being used so runs resume.
 - The README opens with the first step of the app, now titled Model Mover.

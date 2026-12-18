@@ -51,6 +51,116 @@ export function sideConfig(side, id, args, env = process.env) {
     if (side === 'source') return { key, libraryIds: args.library ? list(args.library) : null };
     return { key, includeTags: args['no-tags'] !== true };
   }
+  if (id === 'scenario') {
+    const apiKey = env.SCENARIO_API_KEY;
+    const apiSecret = env.SCENARIO_API_SECRET;
+    if (!apiKey || !apiSecret) throw new UsageError('Set SCENARIO_API_KEY and SCENARIO_API_SECRET (or put them in a .env file).');
+    const projectId = args['scenario-project'] || env.SCENARIO_PROJECT_ID || null;
+    return { apiKey, apiSecret, ...(projectId ? { projectId } : {}) };
+  }
+  if (id === 'polycam') {
+    const token = env.POLYCAM_API_TOKEN;
+    if (!token) throw new UsageError('Set POLYCAM_API_TOKEN (or put it in a .env file).');
+    return { token };
+  }
+  if (id === 'echo3d') {
+    const apiKey = env.ECHO3D_API_KEY;
+    const clientId = env.ECHO3D_CLIENT_ID;
+    const clientSecret = env.ECHO3D_CLIENT_SECRET;
+    if (!apiKey || !clientId || !clientSecret) throw new UsageError('Set ECHO3D_API_KEY, ECHO3D_CLIENT_ID and ECHO3D_CLIENT_SECRET (or put them in a .env file).');
+    return { apiKey, clientId, clientSecret };
+  }
+  if (id === 'thingiverse') {
+    const token = env.THINGIVERSE_TOKEN;
+    if (!token) throw new UsageError('Set THINGIVERSE_TOKEN (or put it in a .env file).');
+    return side === 'destination' ? { token, publish: args.publish === true, ...(args['thingiverse-category'] ? { category: args['thingiverse-category'] } : {}) } : { token };
+  }
+  if (id === 'myminifactory') {
+    const token = env.MYMINIFACTORY_TOKEN;
+    if (!token) throw new UsageError('Set MYMINIFACTORY_TOKEN (or put it in a .env file).');
+    return { token };
+  }
+  if (id === 'unity') {
+    const keyId = env.UNITY_KEY_ID;
+    const secretKey = env.UNITY_SECRET_KEY;
+    const organizationId = env.UNITY_ORGANIZATION_ID;
+    if (!keyId || !secretKey || !organizationId) throw new UsageError('Set UNITY_KEY_ID, UNITY_SECRET_KEY and UNITY_ORGANIZATION_ID (or put them in a .env file).');
+    const projectId = args['unity-project'] || env.UNITY_PROJECT_ID || null;
+    const collections = side === 'source' && args['unity-collection'] ? [].concat(args['unity-collection']).flatMap((v) => String(v).split(',')).map((v) => v.trim()).filter(Boolean) : [];
+    return { keyId, secretKey, organizationId, ...(projectId ? { projectId } : {}), ...(collections.length ? { collections } : {}) };
+  }
+  if (id === 'gdrive') {
+    const clientId = env.GDRIVE_CLIENT_ID;
+    const clientSecret = env.GDRIVE_CLIENT_SECRET;
+    const refreshToken = env.GDRIVE_REFRESH_TOKEN;
+    if (!clientId || !clientSecret || !refreshToken) throw new UsageError('Set GDRIVE_CLIENT_ID, GDRIVE_CLIENT_SECRET and GDRIVE_REFRESH_TOKEN (or put them in a .env file).');
+    const folder = args['gdrive-folder'] ?? env.GDRIVE_FOLDER ?? '';
+    return { clientId, clientSecret, refreshToken, ...(folder ? { folder } : {}) };
+  }
+  if (id === 'dropbox') {
+    const { DROPBOX_REFRESH_TOKEN: refreshToken, DROPBOX_APP_KEY: appKey, DROPBOX_APP_SECRET: appSecret, DROPBOX_ACCESS_TOKEN: accessToken } = env;
+    if (!(refreshToken && appKey) && !accessToken) throw new UsageError('Set DROPBOX_REFRESH_TOKEN, DROPBOX_APP_KEY and DROPBOX_APP_SECRET, or DROPBOX_ACCESS_TOKEN for a short run (or put them in a .env file).');
+    const path = args['dropbox-path'] ?? env.DROPBOX_PATH ?? '';
+    return { ...(refreshToken && appKey ? { refreshToken, appKey, ...(appSecret ? { appSecret } : {}) } : { accessToken }), ...(path ? { path } : {}) };
+  }
+  if (id === 'meshy') {
+    const apiKey = env.MESHY_API_KEY;
+    if (!apiKey) throw new UsageError('Set MESHY_API_KEY (or put it in a .env file).');
+    return { apiKey, ...(args['meshy-previews'] === true ? { includePreviews: true } : {}) };
+  }
+  if (id === 'tripo' || id === 'rodin') {
+    const name = id.toUpperCase();
+    const apiKey = env[`${name}_API_KEY`];
+    if (!apiKey) throw new UsageError(`Set ${name}_API_KEY (or put it in a .env file).`);
+    const days = args[`${id}-days`];
+    if (days !== undefined && !(Number(days) > 0)) throw new UsageError(`--${id}-days is a number of days, more than 0.`);
+    return { apiKey, ...(days !== undefined ? { days: Number(days) } : {}) };
+  }
+  if (id === 'cesium') {
+    const token = env.CESIUM_ION_TOKEN;
+    if (!token) throw new UsageError('Set CESIUM_ION_TOKEN (or put it in a .env file).');
+    return side === 'destination' ? { token, keepGltf: args['cesium-gltf'] === true } : { token };
+  }
+  if (id === 'aps') {
+    const clientId = env.APS_CLIENT_ID;
+    const clientSecret = env.APS_CLIENT_SECRET;
+    if (!clientId || !clientSecret) throw new UsageError('Set APS_CLIENT_ID and APS_CLIENT_SECRET (or put them in a .env file).');
+    const bucket = args['aps-bucket'] || env.APS_BUCKET;
+    if (!bucket) throw new UsageError('Name the bucket with --aps-bucket <key>.');
+    if (!/^[-_.a-z0-9]{3,128}$/.test(bucket)) throw new UsageError('A bucket key is 3 to 128 lower-case letters, digits, hyphens, underscores and dots.');
+    return {
+      clientId,
+      clientSecret,
+      bucket,
+      ...(args['aps-prefix'] ? { prefix: args['aps-prefix'] } : {}),
+      ...(side === 'destination' && args['aps-create-bucket'] === true ? { createBucket: true } : {}),
+      ...(args['aps-region'] ? { region: args['aps-region'] } : {}),
+    };
+  }
+  if (id === 'huggingface') {
+    const token = env.HF_TOKEN || env.HUGGING_FACE_HUB_TOKEN;
+    if (!token) throw new UsageError('Set HF_TOKEN (or put it in a .env file).');
+    const repo = args['hf-repo'] || env.HF_REPO;
+    if (!repo) throw new UsageError('Name the repo with --hf-repo <owner/name>.');
+    if (!/^[A-Za-z0-9][\w.-]*\/[\w.-]+$/.test(repo)) throw new UsageError('--hf-repo is owner/name, such as ann/3d-models.');
+    const repoType = args['hf-type'] || 'dataset';
+    if (!['dataset', 'model'].includes(repoType)) throw new UsageError('--hf-type is dataset or model.');
+    return { token, repo, repoType, ...(args['hf-prefix'] ? { prefix: args['hf-prefix'] } : {}), ...(args['hf-branch'] ? { branch: args['hf-branch'] } : {}) };
+  }
+  if (id === 'cgtrader') {
+    const token = env.CGTRADER_ACCESS_TOKEN;
+    if (!token) throw new UsageError('Set CGTRADER_ACCESS_TOKEN (or put it in a .env file).');
+    const category = args['cgtrader-category'];
+    const subcategory = args['cgtrader-subcategory'];
+    if (!category || !subcategory) throw new UsageError('Name where the models go with --cgtrader-category <slug> and --cgtrader-subcategory <slug>, such as furniture and chair.');
+    const price = args['cgtrader-price'] === undefined ? 0 : Number(args['cgtrader-price']);
+    if (!Number.isFinite(price) || price < 0) throw new UsageError('--cgtrader-price is a number of dollars, 0 or more.');
+    return { token, category, subcategory, license: args['cgtrader-license'] || 'royalty_free', price };
+  }
+  if (id === 'fab') {
+    if (!args['from-dir']) throw new UsageError('Name your Fab export folder with --from-dir <path>.');
+    return { path: expand(args['from-dir']) };
+  }
   if (id === 'local') {
     const dir = side === 'source' ? args['from-dir'] : args['to-dir'];
     if (!dir) throw new UsageError(`Name the folder with ${flag('dir')} <path>.`);
@@ -80,8 +190,15 @@ export function sideConfig(side, id, args, env = process.env) {
 export async function pairConfig(pair, args, env = process.env) {
   const source = sideConfig('source', pair.from, args, env);
   const destination = sideConfig('destination', pair.to, args, env);
+  if (pair.from === 'scenario' && pair.to === 'scenario') throw new UsageError('The CLI takes one Scenario project (--scenario-project) for one side. Copy project to project through a local folder.');
+  if (pair.from === 'cesium' && pair.to === 'cesium') throw new UsageError('The CLI takes one Cesium ion token (CESIUM_ION_TOKEN) for both sides, which would only duplicate the account’s assets.');
+  if (pair.from === 'echo3d' && pair.to === 'echo3d') throw new UsageError('The CLI takes one echo3D collection (ECHO3D_API_KEY) for both sides. Copy collection to collection through a local folder.');
+  for (const id of ['unity', 'thingiverse', 'myminifactory']) if (pair.from === id && pair.to === id) throw new UsageError(`The CLI takes one ${PROVIDERS[id].name} account for both sides, which would only duplicate it. Copy through a local folder instead.`);
+  for (const id of ['gdrive', 'dropbox']) if (pair.from === id && pair.to === id) throw new UsageError(`The CLI takes one ${id === 'gdrive' ? 'Drive folder (--gdrive-folder)' : 'Dropbox folder (--dropbox-path)'} for one side. Copy folder to folder through a local folder.`);
+  if (pair.from === 'aps' && pair.to === 'aps') throw new UsageError('The CLI takes one APS bucket (--aps-bucket) for one side. Copy bucket to bucket through a local folder.');
+  if (pair.from === 'huggingface' && pair.to === 'huggingface') throw new UsageError('The CLI takes one repo (--hf-repo) for one side. Copy repo to repo through a local folder.');
   if (pair.from === 's3' && pair.to === 's3') throw new UsageError('The CLI takes one bucket (--s3-…) for one side. Copy bucket to bucket in the app, or through a local folder.');
-  if (pair.from === 'local') {
+  if (pair.from === 'local' || pair.from === 'fab') {
     const info = await stat(source.path).catch(() => null);
     if (!info) throw new UsageError(`There’s no folder or .zip at ${source.path}.`);
     if (info.isFile() && extname(source.path).toLowerCase() !== '.zip') throw new UsageError(`${source.path} is a file. Give the folder it is in, or a .zip.`);
@@ -89,7 +206,7 @@ export async function pairConfig(pair, args, env = process.env) {
   if (pair.to === 'local') {
     if (extname(destination.path).toLowerCase() === '.zip') throw new UsageError('A .zip can only be read. Give --to-dir a folder; it is made if it doesn’t exist.');
     if ((await stat(destination.path).catch(() => null))?.isFile()) throw new UsageError(`${destination.path} is a file. Give --to-dir a folder.`);
-    if (pair.from === 'local' && (destination.path === source.path || destination.path.startsWith(source.path + sep))) {
+    if ((pair.from === 'local' || pair.from === 'fab') && (destination.path === source.path || destination.path.startsWith(source.path + sep))) {
       throw new UsageError('Copy into a folder outside the source folder, or the copies would be read as new models.');
     }
   }
@@ -148,7 +265,7 @@ const where = (provider) => `${provider.name}${provider.scope ? ` (${provider.sc
 /** `list` for any source but Sketchfab. */
 export async function runList(pair, args) {
   const config = sideConfig('source', pair.from, args);
-  if (pair.from === 'local' && !(await stat(config.path).catch(() => null))) throw new UsageError(`There’s no folder or .zip at ${config.path}.`);
+  if ((pair.from === 'local' || pair.from === 'fab') && !(await stat(config.path).catch(() => null))) throw new UsageError(`There’s no folder or .zip at ${config.path}.`);
   const source = await connected('source', pair.from, config);
   const models = await source.listModels();
   let total = 0;

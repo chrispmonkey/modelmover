@@ -106,7 +106,7 @@ const s3Credentials = (extra = {}) => ({ ...S3_KEYS, endpoint: `${fakes.base}/s3
 test('providers: every platform with its credential fields and onboarding guide, no functions', async () => {
   const { status, data } = await call('GET', '/api/providers');
   assert.equal(status, 200);
-  assert.deepEqual(data.providers.map((p) => p.id), ['sketchfab', 'lepoly', 'local', 's3']);
+  assert.deepEqual(data.providers.map((p) => p.id), ['sketchfab', 'lepoly', 'local', 's3', 'scenario', 'polycam', 'echo3d', 'fab', 'cgtrader', 'aps', 'huggingface', 'cesium', 'meshy', 'tripo', 'rodin', 'gdrive', 'dropbox', 'unity', 'thingiverse', 'myminifactory']);
   for (const p of data.providers) {
     assert.ok(p.guide.steps.length && p.guide.scope && p.guide.help, p.id);
     assert.ok(p.credentials.every((c) => c.name && c.label), p.id);

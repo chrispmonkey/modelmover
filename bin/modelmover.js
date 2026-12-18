@@ -13,7 +13,9 @@ import { findThree } from '../src/viewer.js';
 import { UsageError, pickPair, runList as runPairList, runTransfer, chooseModels, concurrencyOf } from '../src/cli.js';
 
 const HELP = `
-modelmover: copy your 3D models between Sketchfab, Lepoly, local folders and S3-compatible storage
+modelmover: copy your own 3D models between platforms, folders and storage
+(Sketchfab, Lepoly, Scenario, echo3D, Thingiverse, MyMiniFactory, Unity, Cesium ion, Autodesk APS,
+Hugging Face, Google Drive, Dropbox, S3; from Polycam, Fab, Meshy, Tripo, Rodin; to CGTrader as drafts)
 (The old command name, sketchfab-to-lepoly, still works.)
 
 Usage
@@ -25,20 +27,58 @@ Usage
                                       Sketchfab → Lepoly: delete those moved models from Lepoly
 
 Choosing the pair (default: --from sketchfab --to lepoly)
-  --from <provider>, --to <provider>  sketchfab, lepoly, local or s3
+  --from <provider>, --to <provider>  sketchfab, lepoly, scenario, polycam (source only), echo3d, fab (source only),
+                                      cgtrader (destination only), aps, huggingface, cesium,
+                                      meshy, tripo, rodin (sources only), gdrive, dropbox, unity, thingiverse, myminifactory,
+                                      local or s3
   --from-dir <path>, --to-dir <path>  The folder for a local side (a .zip can be read)
   --s3-bucket <name>                  The bucket for an s3 side
   --s3-endpoint <url>                 The endpoint (leave out for AWS)
   --s3-region <region>                The region (auto for R2)
   --s3-prefix <prefix>                The folder inside the bucket
+  --scenario-project <proj_…>         The Scenario project, when the key reaches several
+  --thingiverse-category <name>       Thingiverse destination: category for new things (default Other)
+  --unity-project <id>                The Unity project, when the service account reaches several
+  --unity-collection <path[,path]>    Unity source: only these collections
+  --gdrive-folder <path|id|link>      The Google Drive folder (default: the top of My Drive)
+  --dropbox-path </path>              The Dropbox folder (default: the top)
+  --meshy-previews                    Meshy source: also copy Text to 3D previews that were refined
+  --tripo-days <n>, --rodin-days <n>  How far back to look (default 9 and 8; files are kept 7 days)
+  --cesium-gltf                       Cesium ion destination: keep models as glTF, not 3D Tiles
+  --aps-bucket <key>, --aps-prefix <prefix>
+                                      The APS OSS bucket (--aps-create-bucket, --aps-region to make it)
+  --hf-repo <owner/name>              The Hugging Face repo (--hf-type dataset|model, --hf-prefix, --hf-branch)
+  --cgtrader-category <slug>, --cgtrader-subcategory <slug>
+                                      CGTrader destination: where the drafts go
+  --cgtrader-license <license>        royalty_free (default), editorial or custom
+  --cgtrader-price <usd>              0 (free) by default
   --library <id|slug|name>            Lepoly destination: the library (created if none has that name)
                                       Lepoly source: only these libraries (comma-separated)
-  --publish, --private                Sketchfab destination: publish once processed; make it private
+  --publish, --private                Sketchfab destination: publish once processed; make it private.
+                                      Thingiverse destination: --publish publishes new things
 
 Keys (from the environment or a .env file in this folder, never from options)
   SKETCHFAB_API_TOKEN                 https://sketchfab.com/settings/password (API token)
   LEPOLY_API_KEY                      In Lepoly: space settings → API keys (edit or manage to upload)
   S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY
+  SCENARIO_API_KEY, SCENARIO_API_SECRET  In Scenario: the project's API settings
+  POLYCAM_API_TOKEN                   In the Polycam dashboard: API Keys (Enterprise plan)
+  ECHO3D_API_KEY, ECHO3D_CLIENT_ID, ECHO3D_CLIENT_SECRET
+                                      In the echo3D console: the collection's API details
+  CGTRADER_ACCESS_TOKEN               From a CGTrader OAuth application
+  APS_CLIENT_ID, APS_CLIENT_SECRET    From your app in the APS developer portal
+  HF_TOKEN                            Hugging Face: Settings → Access Tokens
+  THINGIVERSE_TOKEN, MYMINIFACTORY_TOKEN
+                                      User access tokens, copied from the address bar after approving your app
+  UNITY_KEY_ID, UNITY_SECRET_KEY, UNITY_ORGANIZATION_ID
+                                      A Unity Cloud service account's key, and your organization id
+  GDRIVE_CLIENT_ID, GDRIVE_CLIENT_SECRET, GDRIVE_REFRESH_TOKEN
+                                      An OAuth client and a refresh token from the OAuth Playground
+  DROPBOX_REFRESH_TOKEN, DROPBOX_APP_KEY, DROPBOX_APP_SECRET
+                                      Or DROPBOX_ACCESS_TOKEN for a short run
+  MESHY_API_KEY, TRIPO_API_KEY, RODIN_API_KEY
+                                      From each generator's API keys page
+  CESIUM_ION_TOKEN                    Cesium ion → Access Tokens (assets:list, :read, :write)
 
 Moving
   --dry-run                 Print the practice run: what would move, be skipped or fail, and what each
@@ -81,6 +121,28 @@ try {
     's3-endpoint': { type: 'string' },
     's3-region': { type: 'string' },
     's3-prefix': { type: 'string' },
+    'scenario-project': { type: 'string' },
+    'cesium-gltf': { type: 'boolean', default: false },
+    'thingiverse-category': { type: 'string' },
+    'unity-project': { type: 'string' },
+    'unity-collection': { type: 'string', multiple: true },
+    'gdrive-folder': { type: 'string' },
+    'dropbox-path': { type: 'string' },
+    'meshy-previews': { type: 'boolean', default: false },
+    'tripo-days': { type: 'string' },
+    'rodin-days': { type: 'string' },
+    'aps-bucket': { type: 'string' },
+    'aps-prefix': { type: 'string' },
+    'aps-region': { type: 'string' },
+    'aps-create-bucket': { type: 'boolean', default: false },
+    'hf-repo': { type: 'string' },
+    'hf-type': { type: 'string' },
+    'hf-prefix': { type: 'string' },
+    'hf-branch': { type: 'string' },
+    'cgtrader-category': { type: 'string' },
+    'cgtrader-subcategory': { type: 'string' },
+    'cgtrader-license': { type: 'string' },
+    'cgtrader-price': { type: 'string' },
     publish: { type: 'boolean', default: false },
     private: { type: 'boolean', default: false },
     format: { type: 'string' },

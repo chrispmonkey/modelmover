@@ -21,11 +21,13 @@ after(async () => {
 
 const s3 = (extra = {}) => createProvider('s3', { ...S3_KEYS, endpoint: `${fakes.base}/s3`, region: 'auto', bucket: 'models-bucket', ...extra });
 
-test('the registry lists four providers that are each both a source and a destination', () => {
-  assert.deepEqual(listProviders().map((p) => p.id), ['sketchfab', 'lepoly', 'local', 's3']);
-  assert.equal(supportedPairs().length, 16);
+test('the registry lists every provider, with the one-way ones marked', () => {
+  assert.deepEqual(listProviders().map((p) => p.id), ['sketchfab', 'lepoly', 'local', 's3', 'scenario', 'polycam', 'echo3d', 'fab', 'cgtrader', 'aps', 'huggingface', 'cesium', 'meshy', 'tripo', 'rodin', 'gdrive', 'dropbox', 'unity', 'thingiverse', 'myminifactory']);
+  assert.deepEqual(listProviders().filter((p) => !p.capabilities.destination).map((p) => p.id), ['polycam', 'fab', 'meshy', 'tripo', 'rodin']);
+  assert.deepEqual(listProviders().filter((p) => !p.capabilities.source).map((p) => p.id), ['cgtrader']);
+  assert.equal(supportedPairs().length, 285, '19 sources × 15 destinations');
   assert.ok(listProviders().every((p) => typeof p.create === 'undefined'), 'no functions for the browser');
-  assert.throws(() => createProvider('dropbox'), /Unknown provider/);
+  assert.throws(() => createProvider('geocities'), /Unknown provider/);
 });
 
 test('Lepoly source: libraries → assets over pages, collections, the footer read back', async () => {

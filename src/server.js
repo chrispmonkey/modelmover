@@ -24,6 +24,29 @@ const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image
 const MODEL_TYPES = { '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json' };
 const WRITE_SCOPES = ['asset.create'];
 const SIDES = ['source', 'destination'];
+// Providers read from a folder on this computer (path expansion, thumbnails served from disk).
+const FOLDER_SOURCES = new Set(['local', 'fab']);
+
+// The environment variables that hold each provider's credentials (first one set wins).
+export const ENV_CREDENTIALS = {
+  sketchfab: { token: ['SKETCHFAB_API_TOKEN', 'SKETCHFAB_TOKEN'] },
+  lepoly: { key: ['LEPOLY_API_KEY'] },
+  s3: { accessKeyId: ['S3_ACCESS_KEY_ID'], secretAccessKey: ['S3_SECRET_ACCESS_KEY'] },
+  scenario: { apiKey: ['SCENARIO_API_KEY'], apiSecret: ['SCENARIO_API_SECRET'] },
+  polycam: { token: ['POLYCAM_API_TOKEN'] },
+  echo3d: { apiKey: ['ECHO3D_API_KEY'], clientId: ['ECHO3D_CLIENT_ID'], clientSecret: ['ECHO3D_CLIENT_SECRET'] },
+  cgtrader: { token: ['CGTRADER_ACCESS_TOKEN'] },
+  aps: { clientId: ['APS_CLIENT_ID'], clientSecret: ['APS_CLIENT_SECRET'] },
+  huggingface: { token: ['HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN'] },
+  cesium: { token: ['CESIUM_ION_TOKEN'] },
+  meshy: { apiKey: ['MESHY_API_KEY'] },
+  tripo: { apiKey: ['TRIPO_API_KEY'] },
+  rodin: { apiKey: ['RODIN_API_KEY'] },
+  thingiverse: { token: ['THINGIVERSE_TOKEN'] },
+  myminifactory: { token: ['MYMINIFACTORY_TOKEN'] },
+  unity: { keyId: ['UNITY_KEY_ID'], secretKey: ['UNITY_SECRET_KEY'], organizationId: ['UNITY_ORGANIZATION_ID'] },
+  gdrive: { clientId: ['GDRIVE_CLIENT_ID'], clientSecret: ['GDRIVE_CLIENT_SECRET'], refreshToken: ['GDRIVE_REFRESH_TOKEN'] },
+};
 // Pages of the single-page app: served index.html, so a reload or a shared link lands in the right view.
 const PAGES = /^\/(help(\/[a-z0-9-]+)?|start)\/?$/;
 
@@ -205,7 +228,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       plan: p.plan ? pick(p.plan, ['name', 'tier', 'storageBytes', 'maxUploadBytes', 'modelsPerDay', 'overPlan', 'upgradeTo', 'private']) : null,
       options: s.options ?? {},
       libraries: s.libraries ?? null,
-      zip: s.id === 'local' && p.root !== p.path,
+      zip: FOLDER_SOURCES.has(s.id) && p.root !== p.path,
     };
   }
 
@@ -277,7 +300,90 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       if (map[code]) return { [map[code][0]]: map[code][1] };
       if (error instanceof TypeError && /URL/i.test(said)) return { endpoint: map.ERR_INVALID_URL[1] };
     }
-    if (id === 'local') {
+    if (id === 'scenario') {
+      if (status === 401 || code === 'UNAUTHORIZED') return { apiSecret: 'Scenario didn’t accept this key and secret. Copy both again; the secret is shown once, when the key is made.' };
+      if (code === 'CHOOSE_PROJECT' || code === 'NO_PROJECT') return { projectId: said };
+      if (status === 403) return { apiKey: 'This key may not read assets in this project. Make a key in the project itself.' };
+    }
+    if (id === 'polycam') {
+      if (status === 401 || code === 'UNAUTHORIZED') return { token: `${said} Make a new token in the Polycam dashboard → API Keys.` };
+      if (status === 403) return { token: said };
+    }
+    if (id === 'echo3d') {
+      if (code === 'INVALID_CLIENT') return { clientSecret: 'echo3D didn’t accept this client id and secret. Copy both again; if the secret is lost, make a new API client.' };
+      if (code === 'UNKNOWN_KEY' || status === 404) return { apiKey: 'echo3D knows no collection with this API key. Copy it again from the collection’s API details.' };
+      if (status === 401 || status === 403) return { apiKey: 'This API client’s account may not use this collection. Make the client with an account that has access to it.' };
+    }
+    if (id === 'thingiverse') {
+      if (code === 'NOT_A_USER') return { token: 'This is the App Token. Get a user access token: open the authorize link and copy access_token from the address bar.' };
+      if (status === 401 || code === 'UNAUTHORIZED') return { token: 'Thingiverse didn’t accept this token. Get a new one through the authorize link.' };
+      if (status === 403) return { token: said };
+    }
+    if (id === 'myminifactory') {
+      if (code === 'NOT_A_USER') return { token: 'This looks like an API key. Get a user access token through the authorize link.' };
+      if (status === 401 || code === 'UNAUTHORIZED') return { token: 'MyMiniFactory didn’t accept this token. It lasts about six hours; get a new one.' };
+      if (code === 'CHALLENGED' || status === 403) return { token: said };
+    }
+    if (id === 'unity') {
+      if (status === 401 || code === 'UNAUTHORIZED') return { secretKey: 'Unity didn’t accept this key id and secret key. Copy both again; if the secret is lost, add a new key to the service account.' };
+      if (code === 'NO_ORGANIZATION') return { organizationId: said };
+      if (code === 'CHOOSE_PROJECT' || code === 'NO_PROJECT') return { projectId: said };
+      if (status === 403) return { keyId: 'This service account has no Asset Manager role in this project. Give it Asset Management Viewer to read, or Contributor to copy models in.' };
+    }
+    if (id === 'gdrive') {
+      if (code === 'INVALID_GRANT') return { refreshToken: 'Google didn’t accept this refresh token: it was revoked, expired (7 days while the app is in Testing), or was made with another client. Make a new one in the OAuth Playground.' };
+      if (code === 'INVALID_CLIENT' || code === 'NO_CLIENT') return { clientSecret: 'Google didn’t accept this client id and secret. Copy both again from the Clients page.' };
+      if (code === 'NO_CREDENTIALS') return { refreshToken: 'Fill in the refresh token.' };
+      if (code === 'INSUFFICIENT_SCOPE') return { refreshToken: 'This refresh token can’t use Drive files. Make it again with the https://www.googleapis.com/auth/drive scope.' };
+      if (code === 'API_DISABLED') return { clientId: said };
+      if (code === 'NOT_FOUND' || code === 'NOT_A_FOLDER') return { folder: said };
+      if (status === 401) return { refreshToken: 'Google Drive didn’t accept the token. Make a new refresh token.' };
+    }
+    if (id === 'dropbox') {
+      if (code === 'NO_CREDENTIALS') return { refreshToken: 'Give a refresh token with the app key and secret, or an access token.' };
+      if (code === 'NO_CLIENT') return { appKey: 'A refresh token needs the app key (and secret) of the app it was made for.' };
+      if (code === 'INVALID_GRANT') return { refreshToken: 'Dropbox didn’t accept this refresh token: it was revoked or made for another app. Make a new one.' };
+      if (code === 'INVALID_CLIENT') return { appSecret: 'Dropbox didn’t accept this app key and secret. Copy both again from the Settings tab.' };
+      if (code === 'EXPIRED_TOKEN') return { accessToken: 'This access token has expired (they last a few hours). Use a refresh token with the app key and secret.' };
+      if (code === 'MISSING_SCOPE') return { accessToken: said };
+      if (code === 'UNAUTHORIZED' || status === 401) return { accessToken: 'Dropbox didn’t accept this token. Copy it again, or generate a new one.' };
+      if (code === 'NOT_FOUND' || code === 'NOT_A_FOLDER') return { path: said };
+    }
+    if (['meshy', 'tripo', 'rodin'].includes(id)) {
+      const where = { meshy: 'on Meshy’s API Keys page', tripo: 'in the Tripo API console', rodin: 'in the Hyper3D API dashboard' }[id];
+      if (status === 401 || code === 'UNAUTHORIZED') return { apiKey: `${said} Make a new key ${where}.` };
+      if (status === 403) return { apiKey: id === 'meshy' ? `${said} Check the key’s IP allowlist.` : said };
+    }
+    if (id === 'cesium') {
+      if (code === 'MISSING_SCOPE' || code === 'PLAN_LIMIT' || status === 402) return { token: said };
+      if (status === 401 || code === 'UNAUTHORIZED') return { token: 'Cesium ion didn’t accept this token. Copy it again from Access Tokens, or make a new one.' };
+      if (status === 403) return { token: 'This token may not do that. Make one with assets:list, assets:read and assets:write.' };
+    }
+    if (id === 'aps') {
+      if (code === 'INVALID_CLIENT' || status === 401) return { clientSecret: 'APS didn’t accept this client ID and secret. Copy both again from the APS developer portal.' };
+      if (code === 'INVALID_SCOPE') return { clientId: 'APS refused the scopes this app needs. Turn on the Data Management API for this application.' };
+      if (code === 'NO_SUCH_BUCKET') return { bucket: 'There is no bucket with this key. Check the spelling, or create it with the command line’s --aps-create-bucket.' };
+      if (code === 'NOT_OWNER' || status === 403) return { bucket: 'Only the APS application that owns this bucket can use it. Use that app’s ID and secret, or another bucket.' };
+      if (code === 'BUCKET_TAKEN') return { bucket: 'That bucket key is already taken somewhere in APS. Choose a more specific one.' };
+      if (code === 'BAD_BUCKET' || code === 'NO_BUCKET') return { bucket: said };
+    }
+    if (id === 'huggingface') {
+      if (code === 'BAD_REPO') return { repo: 'Name the repo as owner/name, such as ann/3d-models.' };
+      if (code === 'NO_REPO') return { repo: 'Hugging Face knows no repo of that name this token can see. Check the owner, the name and the repo type.' };
+      if (code === 'NO_BRANCH') return { branch: 'The repo has no branch of that name. Use main, or make the branch first.' };
+      if (code === 'GATED') return { repo: 'The repo is gated: open it on huggingface.co and accept its conditions.' };
+      if (code === 'INVALID_TOKEN' || status === 401) return { token: 'Hugging Face didn’t accept this token. Copy it again from Settings → Access Tokens, or make a new one.' };
+      if (status === 403 || code === 'READ_ONLY_TOKEN') return { token: 'This token can only read. Make a Write token, or a fine-grained one that may write to this repo.' };
+    }
+    if (id === 'cgtrader') {
+      if (status === 401 || code === 'UNAUTHORIZED') return { token: 'CGTrader didn’t accept this access token. It may be mistyped or expired; get a new one from your OAuth application.' };
+      if (code === 'NO_CATEGORY' || code === 'UNKNOWN_CATEGORY') return { category: said };
+      if (code === 'NO_SUBCATEGORY' || code === 'UNKNOWN_SUBCATEGORY') return { subcategory: said };
+      if (code === 'BAD_LICENSE' || code === 'NO_CUSTOM_LICENSE') return { license: said };
+      if (code === 'BAD_PRICE') return { price: said };
+      if (code === 'ACCOUNT_SUSPENDED' || status === 403) return { token: said };
+    }
+    if (FOLDER_SOURCES.has(id)) {
       if (code === 'EACCES' || code === 'EPERM') return { path: 'This app may not use that folder. Choose another, or change its permissions.' };
       if (code === 'NOT_FOUND' || code === 'ENOENT') return { path: 'There’s nothing at that path.' };
       if (code === 'BAD_ZIP' || /zip/i.test(said)) return { path: `That .zip can’t be read: ${said}` };
@@ -296,7 +402,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       if (isZip) return { path: 'A .zip can only be read. Give a folder to copy into; it is made if it doesn’t exist.' };
       if (info?.isFile()) return { path: 'That’s a file. Give a folder to copy into.' };
       const other = sides.source;
-      if (other?.id === 'local') {
+      if (FOLDER_SOURCES.has(other?.id)) {
         const from = other.provider.path;
         if (path === from || path.startsWith(from + sep)) return { path: 'Copy into a folder outside the source folder, or the copies would be read as new models.' };
       }
@@ -320,8 +426,8 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     if (Object.keys(errors).length) return { ok: false, errors, help: entry.guide.help };
     const options = cleanOptions(id, side, body.options);
     const config = { ...(providerConfig[id] ?? {}), ...credentials, ...options };
-    if ((id === 'sketchfab' || id === 'lepoly') && bases[id]) config.base = bases[id];
-    if (id === 'local') {
+    if (['sketchfab', 'lepoly', 'scenario', 'polycam', 'echo3d', 'cgtrader', 'aps', 'huggingface', 'cesium', 'meshy', 'tripo', 'rodin', 'unity', 'thingiverse', 'myminifactory'].includes(id) && bases[id]) config.base = bases[id];
+    if (FOLDER_SOURCES.has(id)) {
       config.path = expandPath(credentials.path);
       const problem = await checkLocal(side, config.path);
       if (problem) return { ok: false, errors: problem, help: entry.guide.help };
@@ -336,10 +442,19 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     if (id === 'lepoly' && side === 'destination' && provider.account?.canUpload === false) {
       return { ok: false, errors: { key: 'This key can only read. To copy models into Lepoly, make a key with the edit or manage preset.' }, help: entry.guide.help };
     }
+    if (['aps', 'huggingface', 'gdrive', 'dropbox'].includes(id) && side === 'destination' && sides.source?.id === id && sides.source.provider.scope === provider.scope) {
+      return { ok: false, errors: { [{ gdrive: 'folder', dropbox: 'path' }[id] ?? 'prefix']: 'This is where the models come from. Choose another folder or prefix.' }, help: entry.guide.help };
+    }
     if (id === 's3' && side === 'destination' && sides.source?.id === 's3' && sides.source.provider.scope === provider.scope) {
       return { ok: false, errors: { prefix: 'This is where the models come from. Choose another bucket or prefix.' }, help: entry.guide.help };
     }
     const other = sides[side === 'source' ? 'destination' : 'source'];
+    if (id === 'scenario' && other?.id === 'scenario' && other.provider.scope === provider.scope) {
+      return { ok: false, errors: { projectId: 'This project is already the other side. Choose another project, or copying would only make duplicates.' }, help: entry.guide.help };
+    }
+    if (id === 'echo3d' && other?.id === 'echo3d' && other.provider.scope === provider.scope) {
+      return { ok: false, errors: { apiKey: 'This collection is already the other side. Choose another collection, or copying would only make duplicates.' }, help: entry.guide.help };
+    }
     if (id === 'sketchfab' && other?.id === 'sketchfab') {
       return { ok: false, errors: { token: 'Sketchfab is already the other side. Copying a Sketchfab account into itself would only make duplicates: pick another source or destination.' }, help: entry.guide.help };
     }
@@ -423,7 +538,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
 
   function thumbnailOf(model) {
     if (httpUrl(model.thumbnail)) return model.thumbnail;
-    if (model.thumbnail && sides.source?.id === 'local') return `/api/source/thumbnail?id=${encodeURIComponent(model.sourceId)}`;
+    if (model.thumbnail && FOLDER_SOURCES.has(sides.source?.id)) return `/api/source/thumbnail?id=${encodeURIComponent(model.sourceId)}`;
     return null;
   }
 
@@ -862,7 +977,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
   /** A local source model's thumbnail (Sketchfab and Lepoly thumbnails are links the page loads itself). */
   async function sourceThumbnail(res, url) {
     const s = sides.source;
-    const entry = s?.id === 'local' ? s.provider.index.get(url.searchParams.get('id')) : null;
+    const entry = FOLDER_SOURCES.has(s?.id) ? s.provider.index.get(url.searchParams.get('id')) : null;
     const type = IMAGE_TYPES[extname(entry?.thumbnail ?? '').toLowerCase()];
     const file = type ? await confined(s.provider.root, entry.thumbnail) : null;
     if (!file) return json(res, 404, { error: { code: 'NOT_FOUND', message: 'No thumbnail.' } });
@@ -875,7 +990,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     const side = url.searchParams.get('side') === 'source' ? 'source' : 'destination';
     const s = sides[side];
     let file = null;
-    if (s?.id === 'local' && side === 'source') {
+    if (FOLDER_SOURCES.has(s?.id) && side === 'source') {
       const entry = s.provider.index.get(id);
       const main = entry?.files.find((f) => f.name === entry.main);
       file = main ? await confined(s.provider.root, main.path) : null;
@@ -1009,8 +1124,15 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       throw new Error(`No free port between ${port} and ${port + 19}.`);
     },
     async connectFromEnv() {
-      // S3 keys from the environment are held for the onboarding, which then only asks for the bucket.
-      if (env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY) vault.set('s3', { accessKeyId: env.S3_ACCESS_KEY_ID.trim(), secretAccessKey: env.S3_SECRET_ACCESS_KEY.trim() });
+      // Keys from the environment (a .env file, a password manager's `run`) are held for the
+      // onboarding, which then doesn't ask for them again. A provider is held only when all its keys are set.
+      for (const [id, fields] of Object.entries(ENV_CREDENTIALS)) {
+        const values = Object.fromEntries(Object.entries(fields).map(([field, names]) => [field, names.map((n) => env[n]).find((v) => v?.trim())?.trim()]));
+        if (Object.values(values).every(Boolean)) vault.set(id, values);
+      }
+      // Dropbox takes a refresh token with its app key, or an access token alone.
+      const dropbox = Object.fromEntries(Object.entries({ refreshToken: env.DROPBOX_REFRESH_TOKEN, appKey: env.DROPBOX_APP_KEY, appSecret: env.DROPBOX_APP_SECRET, accessToken: env.DROPBOX_ACCESS_TOKEN }).filter(([, v]) => v?.trim()).map(([k, v]) => [k, v.trim()]));
+      if ((dropbox.refreshToken && dropbox.appKey) || dropbox.accessToken) vault.set('dropbox', dropbox);
       const sketchfabToken = env.SKETCHFAB_API_TOKEN || env.SKETCHFAB_TOKEN;
       const lepolyKey = env.LEPOLY_API_KEY;
       if (!sketchfabToken || !lepolyKey) return null;

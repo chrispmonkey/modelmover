@@ -17,11 +17,11 @@ export const SIDECAR_SCHEMA = 'sketchfab-to-lepoly/model@1';
 /** Extensions that are a 3D model on their own (a .zip is a packed model). */
 export const MODEL_EXTENSIONS = ['.glb', '.gltf', '.obj', '.fbx', '.stl', '.ply', '.usdz', '.usda', '.usdc', '.blend', '.3mf', '.step', '.stp', '.iges', '.igs', '.dae', '.3ds', '.abc', '.x3d', '.wrl', '.zip'];
 
-export const PLATFORM_NAMES = { sketchfab: 'Sketchfab', lepoly: 'Lepoly', local: 'a local folder', s3: 'S3 storage' };
+export const PLATFORM_NAMES = { sketchfab: 'Sketchfab', lepoly: 'Lepoly', local: 'a local folder', s3: 'S3 storage', scenario: 'Scenario', polycam: 'Polycam', echo3d: 'echo3D', fab: 'Fab', cgtrader: 'CGTrader', aps: 'Autodesk Platform Services', huggingface: 'Hugging Face', cesium: 'Cesium ion', meshy: 'Meshy', tripo: 'Tripo', rodin: 'Hyper3D Rodin', gdrive: 'Google Drive', dropbox: 'Dropbox', unity: 'Unity Asset Manager', thingiverse: 'Thingiverse', myminifactory: 'MyMiniFactory' };
 
 /**
  * @typedef {object} CanonicalModel
- * @property {string} sourceProvider  provider id ('sketchfab', 'lepoly', 'local', 's3')
+ * @property {string} sourceProvider  provider id ('sketchfab', 'lepoly', 'local', 's3', 'scenario', 'polycam', 'echo3d')
  * @property {string} sourceId        the model's id on its platform (Sketchfab uid, Lepoly asset id, relative path, key)
  * @property {string} name
  * @property {string} description     the model's own text (a footer this app wrote is parsed out)
