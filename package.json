@@ -1,0 +1,37 @@
+{
+  "name": "sketchfab-to-lepoly",
+  "version": "1.0.0",
+  "description": "Move your 3D models from Sketchfab to Lepoly: files, names, descriptions, tags and collections. Runs on your computer, zero dependencies.",
+  "type": "module",
+  "bin": {
+    "sketchfab-to-lepoly": "bin/sketchfab-to-lepoly.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "web"
+  ],
+  "scripts": {
+    "start": "node bin/sketchfab-to-lepoly.js",
+    "migrate": "node bin/sketchfab-to-lepoly.js migrate",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=20.6"
+  },
+  "keywords": [
+    "sketchfab",
+    "lepoly",
+    "3d",
+    "migration",
+    "glb",
+    "gltf",
+    "export",
+    "asset-management"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chrispmonkey/sketchfab-to-lepoly.git"
+  }
+}

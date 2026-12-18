@@ -1,0 +1,63 @@
+import { createHash } from 'node:crypto';
+import { rename, writeFile, mkdir } from 'node:fs/promises';
+import { dirname, extname } from 'node:path';
+
+export function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1000)));
+  const value = bytes / 1000 ** i;
+  return `${value >= 100 || i === 0 ? Math.round(value) : value.toFixed(1)} ${units[i]}`;
+}
+
+export const shortHash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
+
+/** A file or folder name safe on every OS. */
+export function safeName(name, fallback = 'model') {
+  const cleaned = String(name)
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9._ -]+/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 80);
+  return cleaned || fallback;
+}
+
+/** The file name in a signed URL's path ("…/archives/<uid>/glb/nike_air.glb?X-Amz…" → "nike_air.glb"). */
+export function fileNameFromUrl(url, fallback) {
+  try {
+    const last = decodeURIComponent(new URL(url).pathname.split('/').pop() || '');
+    return last ? safeName(last.replace(/\.[^.]+$/, ''), 'model') + extname(last).toLowerCase() : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Writes JSON atomically, so a crash never leaves a half-written manifest. */
+export async function writeJsonAtomic(path, value) {
+  await mkdir(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  await writeFile(tmp, JSON.stringify(value, null, 2));
+  await rename(tmp, path);
+}
+
+const DESCRIPTION_LIMIT = 5000;
+
+/**
+ * The Lepoly description of a Sketchfab model: its own description, then a footer that keeps
+ * what Lepoly has no field for (tags, license, where it came from). Stays within Lepoly's 5000 characters.
+ */
+export function buildDescription(model, { includeTags = true } = {}) {
+  const facts = [`Imported from [Sketchfab](${model.viewerUrl})`];
+  if (includeTags && model.tags?.length) facts.push(`Tags: ${model.tags.join(', ')}`);
+  if (model.categories?.length) facts.push(`Categories: ${model.categories.join(', ')}`);
+  if (model.license) facts.push(`License: ${model.license}`);
+  const footer = `*${facts.join(' · ')}*`;
+  const own = (model.description ?? '').replace(/\r\n/g, '\n').trim();
+  const room = DESCRIPTION_LIMIT - footer.length - 2;
+  if (room < 0) return footer.slice(0, DESCRIPTION_LIMIT);
+  const body = own.length > room ? `${own.slice(0, Math.max(0, room - 1)).trimEnd()}…` : own;
+  return body ? `${body}\n\n${footer}` : footer;
+}
