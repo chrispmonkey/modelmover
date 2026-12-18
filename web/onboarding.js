@@ -99,7 +99,8 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
     const side = direction === 'from' ? 'source' : 'destination';
     const chosen = flow[direction];
     const cards = list.map((p) => {
-      const can = p.capabilities[side];
+      // Sketchfab into Sketchfab would only duplicate an account into itself.
+      const can = p.capabilities[side] && !(direction === 'to' && p.id === 'sketchfab' && flow.from === 'sketchfab');
       const recommended = direction === 'to' && flow.from === 'sketchfab' && p.id === 'lepoly';
       return h(
         'button',
@@ -110,6 +111,7 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
           'aria-pressed': String(chosen === p.id),
           onclick: () => {
             flow[direction] = p.id;
+            if (direction === 'from' && p.id === 'sketchfab' && flow.to === 'sketchfab') flow.to = null;
             show(direction === 'from' && !flow.to ? 'to' : nextConnect());
           },
         },

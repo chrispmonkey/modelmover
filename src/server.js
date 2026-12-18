@@ -337,6 +337,10 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     if (id === 's3' && side === 'destination' && sides.source?.id === 's3' && sides.source.provider.scope === provider.scope) {
       return { ok: false, errors: { prefix: 'This is where the models come from. Choose another bucket or prefix.' }, help: entry.guide.help };
     }
+    const other = sides[side === 'source' ? 'destination' : 'source'];
+    if (id === 'sketchfab' && other?.id === 'sketchfab') {
+      return { ok: false, errors: { token: 'Sketchfab is already the other side. Copying a Sketchfab account into itself would only make duplicates: pick another source or destination.' }, help: entry.guide.help };
+    }
     let libraries = null;
     if (id === 'lepoly') {
       libraries = (await provider.client.libraries().catch(() => [])).map((l) => ({ id: l.id, name: l.name, slug: l.slug ?? null, assetCount: l.assetCount ?? null }));
