@@ -11,10 +11,28 @@ import { Migrator, FORMATS } from './migrator.js';
 import { ApiError } from './http.js';
 import { explainLimit, preflight, PRICING_URL } from './plans.js';
 import { optimizerAvailable } from './optimize.js';
+import { createViewerRoutes, findThree, serveVendor } from './viewer.js';
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 const WRITE_SCOPES = ['asset.create'];
+
+// The page's Content Security Policy. Everything comes from this server; the 3D viewer adds only what
+// three.js needs to read models:
+//   script-src 'wasm-unsafe-eval'  compiles the Draco, Basis (KTX2) and Meshopt decoders, which are
+//                                  WebAssembly. It allows WebAssembly only, not eval() of JavaScript.
+//   worker-src blob:               the Draco and KTX2 loaders start their decoder workers from a blob.
+//   img-src blob:                  textures inside a GLB are handed to the image decoder as blob: URLs.
+//   connect-src blob: data:        …and fetched back as blob: URLs (ImageBitmapLoader); a .gltf may
+//                                  embed its buffers as data: URIs.
+const CSP = [
+  "default-src 'self'",
+  "img-src 'self' https: data: blob:",
+  "style-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "worker-src 'self' blob:",
+  "connect-src 'self' blob: data:",
+].join('; ');
 
 // Every route of the Lepoly API (v1), so the app can do anything the API can. The browser reaches them
 // through /api/lepoly/… on this machine; the key never leaves this process. Anything else is refused.
@@ -50,8 +68,8 @@ export const allowedLepolyRoute = (method, path) => LEPOLY_ROUTES.some((route) =
  * The local app: serves the interface and a small JSON API on 127.0.0.1.
  * Keys live in this process's memory only; they are sent to Sketchfab and Lepoly and nowhere else.
  */
-// `bases` points the clients at other API roots; only the tests use it.
-export function createApp({ outDir, concurrency, env = process.env, bases = {} } = {}) {
+// `bases` points the clients at other API roots and `threeDir` at another copy of three; only the tests use them.
+export function createApp({ outDir, concurrency, env = process.env, bases = {}, threeDir = findThree() } = {}) {
   const session = { sketchfab: null, lepoly: null, me: null, key: null, models: null, collectionsCount: null, plan: null };
   let migrator = null;
   const listeners = new Set();
@@ -109,6 +127,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {} }
       outDir: migrator?.outDir ?? null,
       formats: FORMATS,
       optimizer: optimizerAvailable(),
+      viewer: Boolean(threeDir),
       pricingUrl: PRICING_URL,
     };
   }
@@ -276,6 +295,8 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {} }
     },
   };
 
+  const viewer = createViewerRoutes({ get: () => ({ session, migrator }) });
+
   function requireSession() {
     if (!session.sketchfab || !session.lepoly) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect Sketchfab and Lepoly first.');
   }
@@ -330,6 +351,8 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {} }
       }
     }
 
+    if (await viewer(req, res, url)) return;
+
     if (url.pathname.startsWith('/api/')) {
       const route = routes[`${req.method} ${url.pathname}`];
       if (!route) return json(res, 404, { error: { code: 'NOT_FOUND', message: 'No such route.' } });
@@ -347,6 +370,8 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {} }
       }
     }
 
+    if (url.pathname.startsWith('/vendor/three/')) return serveVendor(req, res, url.pathname, threeDir).catch((error) => res.destroy(error));
+
     // Static files.
     const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     if (file.includes('..') || !TYPES[extname(file)]) return json(res, 404, { error: { code: 'NOT_FOUND', message: 'Not found.' } });
@@ -355,7 +380,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {} }
       res.writeHead(200, {
         'content-type': TYPES[extname(file)],
         'cache-control': 'no-store',
-        'content-security-policy': "default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'; connect-src 'self'",
+        'content-security-policy': CSP,
         'referrer-policy': 'no-referrer',
       });
       res.end(content);

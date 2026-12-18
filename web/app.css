@@ -628,3 +628,56 @@ button, .btn, .tab, .chip, .dd { white-space: nowrap; }
   .accounts { gap: 4px; }
 }
 @media (max-width: 380px) { .brand > span:last-child { display: none; } }
+
+/* ---- ways into the 3D viewer (web/view3d.js; the viewer's own styles are in viewer.css) ----------- */
+
+.v3d-thumb-actions { position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; }
+.v3d-thumb-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: oklch(0.99 0 0 / 0.88);
+  color: oklch(0.25 0 0);
+  box-shadow: 0 1px 3px oklch(0 0 0 / 0.18);
+  cursor: pointer;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  transition: scale var(--d-press) var(--ease-out), background-color var(--d-press) ease;
+}
+.v3d-thumb-btn::before { content: ''; position: absolute; inset: -6px; } /* a 44 px target */
+.v3d-thumb-btn:active { scale: 0.94; }
+.v3d-thumb-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.v3d-thumb-btn[hidden] { display: none; }
+.v3d-thumb-btn[aria-busy='true'] { cursor: progress; opacity: 0.7; }
+@media (hover: hover) and (pointer: fine) {
+  .v3d-thumb-btn:hover { background: oklch(1 0 0); }
+  /* On a mouse the buttons wait for the pointer, so the thumbnails stay clean. */
+  .v3d-thumb-actions { opacity: 0; transition: opacity var(--d-pop) ease; }
+  .card:hover .v3d-thumb-actions, .v3d-thumb-actions:focus-within { opacity: 1; }
+}
+@media (prefers-color-scheme: dark) {
+  .v3d-thumb-btn { background: oklch(0.22 0 0 / 0.86); color: oklch(0.95 0 0); }
+  @media (hover: hover) and (pointer: fine) { .v3d-thumb-btn:hover { background: oklch(0.28 0 0); } }
+}
+.v3d-text-btn { display: inline-flex; align-items: center; gap: 6px; }
+.v3d-text-btn[aria-busy='true'] { cursor: progress; }
+.v3d-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 1100;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 12px 16px;
+  border-radius: var(--r-card);
+  background: var(--ink);
+  color: var(--bg);
+  font-size: var(--t-body);
+  translate: -50% 0;
+  box-shadow: 0 8px 24px oklch(0 0 0 / 0.2);
+}
+@media (prefers-reduced-motion: reduce) { .v3d-thumb-btn, .v3d-thumb-actions { transition: none; } }

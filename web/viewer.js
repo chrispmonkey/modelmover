@@ -1,0 +1,2573 @@
+// The 3D viewer: look at a model before, during and after its move, or two of them side by side.
+//
+//   openViewer({ title, sources, initial, compare, returnFocus, instant }) → Promise<{ close() }>
+//     sources: [{ id, label, url, detail? }]   url answers with a GLB or glTF (see src/viewer.js)
+//     initial: the source id to show first; compare: [idA, idB] to open comparing them
+//
+// Loaded on demand (import('/viewer.js')), so three.js costs nothing until a model is opened.
+// Everything comes from this computer: three from /vendor/three, models from /api/view/….
+
+import * as THREE from '/vendor/three/build/three.module.js';
+import { OrbitControls } from '/vendor/three/examples/jsm/controls/OrbitControls.js';
+import { GLTFLoader } from '/vendor/three/examples/jsm/loaders/GLTFLoader.js';
+import { DRACOLoader } from '/vendor/three/examples/jsm/loaders/DRACOLoader.js';
+import { KTX2Loader } from '/vendor/three/examples/jsm/loaders/KTX2Loader.js';
+import { MeshoptDecoder } from '/vendor/three/examples/jsm/libs/meshopt_decoder.module.js';
+import { RoomEnvironment } from '/vendor/three/examples/jsm/environments/RoomEnvironment.js';
+import { HorizontalBlurShader } from '/vendor/three/examples/jsm/shaders/HorizontalBlurShader.js';
+import { VerticalBlurShader } from '/vendor/three/examples/jsm/shaders/VerticalBlurShader.js';
+import { dropdown } from '/menu.js';
+
+const LIBS = '/vendor/three/examples/jsm/libs';
+const PENDING_AFTER = 300;
+const PENDING_HOLD = 500;
+const STORE = 'sf2lp.viewer';
+
+// ---- small helpers --------------------------------------------------------------------------------
+
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props ?? {})) {
+    if (value == null || value === false) continue;
+    if (key === 'class') el.className = value;
+    else if (key === 'text') el.textContent = value;
+    else if (key === 'dataset') Object.assign(el.dataset, value);
+    else if (key.startsWith('on') && typeof value === 'function') el.addEventListener(key.slice(2).toLowerCase(), value);
+    else if (key in el && typeof value !== 'string') el[key] = value;
+    else el.setAttribute(key, value === true ? '' : value);
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child == null || child === false) continue;
+    el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return el;
+}
+
+const ICONS = {
+  close: '<path d="m5 5 10 10M15 5 5 15"/>',
+  expand: '<path d="M3.5 7.5v-4h4M16.5 7.5v-4h-4M3.5 12.5v4h4M16.5 12.5v4h-4"/>',
+  shrink: '<path d="M7.5 3.5v4h-4M12.5 3.5v4h4M7.5 16.5v-4h-4M12.5 16.5v-4h4"/>',
+  camera: '<path d="M3 6.5h3l1.5-2h5l1.5 2h3v9H3z"/><circle cx="10" cy="11" r="2.75"/>',
+  help: '<circle cx="10" cy="10" r="7"/><path d="M8 8a2 2 0 1 1 2.6 1.9c-.4.1-.6.5-.6.9v.7"/><path d="M10 13.6v.1"/>',
+  sliders: '<path d="M4 6h8M15 6h1M4 14h1M8 14h8"/><circle cx="13.5" cy="6" r="1.5"/><circle cx="6.5" cy="14" r="1.5"/>',
+  reset: '<path d="M4.5 8.5a6 6 0 1 1 .8 4.2"/><path d="M4 4.5v4h4"/>',
+  frame: '<path d="M3.5 7V3.5H7M13 3.5h3.5V7M16.5 13v3.5H13M7 16.5H3.5V13"/><path d="m10 6.5 3 1.75v3.5L10 13.5 7 11.75v-3.5z"/>',
+  ortho: '<path d="M4 6.5h9v9H4z"/><path d="m4 6.5 3-3h9v9l-3 3M13 6.5l3-3"/>',
+  perspective: '<path d="m4 15.5 2.5-10h7l2.5 10z"/><path d="M6.5 5.5 10 15.5l3.5-10"/>',
+  rotate: '<path d="M16 10a6 3 0 1 1-3.5-2.7"/><path d="m11 5.5 2 1.8-1.8 2"/>',
+  ruler: '<path d="m3 13 10-10 4 4-10 10z"/><path d="m6.5 9.5 1.5 1.5M9 7l2 2M11.5 4.5 13 6"/>',
+  wire: '<path d="M3.5 16.5 10 3.5l6.5 13z"/><path d="M6.75 10h6.5M10 16.5 6.75 10M10 16.5l3.25-6.5"/>',
+  play: '<path d="M6.5 4.5v11l9-5.5z" fill="currentColor"/>',
+  pause: '<path d="M6.5 4.5v11M13.5 4.5v11" stroke-width="2.4"/>',
+  eye: '<path d="M2.5 10s2.8-5 7.5-5 7.5 5 7.5 5-2.8 5-7.5 5-7.5-5-7.5-5z"/><circle cx="10" cy="10" r="2.25"/>',
+  eyeOff: '<path d="M2.5 10s2.8-5 7.5-5 7.5 5 7.5 5-2.8 5-7.5 5-7.5-5-7.5-5z" opacity=".4"/><path d="m4 4 12 12"/>',
+  chevron: '<path d="m8 6 4 4-4 4"/>',
+  compare: '<path d="M3.5 4.5h13v11h-13z"/><path d="M10 2.5v15"/>',
+  swap: '<path d="M4 7h11l-3-3M16 13H5l3 3"/>',
+};
+function icon(name, size = 20) {
+  const span = h('span', { class: 'vw-ico', 'aria-hidden': 'true' });
+  span.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
+  return span;
+}
+function iconButton(name, label, onclick, extra = {}) {
+  return h('button', { type: 'button', class: `vw-ibtn ${extra.class ?? ''}`.trim(), 'aria-label': label, title: extra.title ?? label, onclick, ...extra.attrs }, icon(name));
+}
+
+function bytes(n) {
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  const v = n / 1024 ** i;
+  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+const count = (n) => (n == null ? '—' : n.toLocaleString());
+const compact = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n.toLocaleString());
+function length(m) {
+  const a = Math.abs(m);
+  if (a < 0.01) return `${(m * 1000).toFixed(a < 0.001 ? 2 : 1)} mm`;
+  if (a < 1) return `${(m * 100).toFixed(1)} cm`;
+  if (a < 1000) return `${m.toFixed(2)} m`;
+  return `${(m / 1000).toFixed(2)} km`;
+}
+const seconds = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}.${String(Math.floor((s % 1) * 10))}`;
+const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const easeOut = (t) => 1 - (1 - t) ** 3;
+function niceStep(x) {
+  const p = 10 ** Math.floor(Math.log10(x));
+  const f = x / p;
+  return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;
+}
+/** A CSS colour (oklch, a token…) as a THREE.Color, through the browser's own parser. */
+function cssColor(value, fallback = '#808080') {
+  const c = document.createElement('canvas');
+  c.width = c.height = 1;
+  const x = c.getContext('2d');
+  x.fillStyle = fallback;
+  x.fillStyle = value || fallback;
+  x.fillRect(0, 0, 1, 1);
+  const [r, g, b] = x.getImageData(0, 0, 1, 1).data;
+  return new THREE.Color().setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+}
+
+/**
+ * Rebuilding a part of the panel would drop the focus on <body>. This puts it back on the control
+ * with the same name (or on the container). With `fn` it runs the rebuild; without, it returns the
+ * function to call after it.
+ */
+function keepFocus(container, fn) {
+  const active = document.activeElement;
+  const inside = active && active !== container && container.contains(active);
+  const name = inside ? active.getAttribute('aria-label') || active.textContent : null;
+  const role = inside ? active.getAttribute('role') || active.tagName : null;
+  const restore = () => {
+    if (!inside || active.isConnected) return;
+    const twin = [...container.querySelectorAll('button, input, [tabindex]')].find((el) => (el.getAttribute('role') || el.tagName) === role && (el.getAttribute('aria-label') || el.textContent) === name);
+    (twin ?? container).focus({ preventScroll: true });
+  };
+  if (!fn) return restore;
+  fn();
+  restore();
+}
+
+class ViewError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+// ---- settings: the look is remembered between models ---------------------------------------------
+
+const DEFAULTS = {
+  env: 'room',
+  envRotation: 0,
+  exposure: 0, // EV
+  toneMapping: 'neutral',
+  background: 'neutral',
+  bgColor: '#7a7570',
+  shadow: true,
+  shadowOpacity: 0.55,
+  grid: false,
+  axes: false,
+  bounds: false,
+  dimensions: false,
+  mode: 'lit',
+  wire: false,
+  fov: 35,
+  autoRotate: false,
+  layout: 'split',
+};
+const REMEMBERED = ['env', 'envRotation', 'exposure', 'toneMapping', 'background', 'bgColor', 'shadow', 'shadowOpacity', 'grid', 'axes', 'fov', 'layout'];
+function loadSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE) ?? '{}');
+    return { ...DEFAULTS, ...Object.fromEntries(REMEMBERED.filter((k) => k in saved).map((k) => [k, saved[k]])) };
+  } catch {
+    return { ...DEFAULTS };
+  }
+}
+function saveSettings(settings) {
+  try {
+    localStorage.setItem(STORE, JSON.stringify(Object.fromEntries(REMEMBERED.map((k) => [k, settings[k]]))));
+  } catch {}
+}
+
+const TONE_MAPPINGS = {
+  neutral: { label: 'Neutral', hint: 'Khronos PBR Neutral: true to the colours', value: THREE.NeutralToneMapping },
+  agx: { label: 'AgX', hint: 'Soft highlights, film-like', value: THREE.AgXToneMapping },
+  aces: { label: 'ACES Filmic', hint: 'Punchy contrast', value: THREE.ACESFilmicToneMapping },
+  none: { label: 'None', hint: 'Linear, clipped', value: THREE.NoToneMapping },
+};
+const BACKGROUNDS = {
+  neutral: 'Neutral',
+  gradient: 'Gradient',
+  environment: 'Environment',
+  color: 'Solid colour',
+  transparent: 'Transparent',
+};
+const MODES = [
+  { value: 'lit', label: 'Lit', hint: 'Materials as authored (PBR)' },
+  { value: 'clay', label: 'Clay', hint: 'Shape only, lit by the environment' },
+  { value: 'matcap', label: 'Matcap', hint: 'Shape only, studio sphere' },
+  { value: 'normals', label: 'Normals', hint: 'Surface direction as colour' },
+  { value: 'uv', label: 'UV checker', hint: 'Stretching and seams' },
+  { value: 'wireframe', label: 'Wireframe only', hint: 'Every edge' },
+  { value: 'base', label: 'Base colour', hint: 'Channel', separator: true },
+  { value: 'metalness', label: 'Metalness', hint: 'Channel' },
+  { value: 'roughness', label: 'Roughness', hint: 'Channel' },
+  { value: 'normalmap', label: 'Normal map', hint: 'Channel' },
+  { value: 'ao', label: 'Ambient occlusion', hint: 'Channel' },
+  { value: 'emissive', label: 'Emissive', hint: 'Channel' },
+];
+const VIEWS = [
+  { value: 'front', label: 'Front', key: '1', dir: [0, 0, 1] },
+  { value: 'back', label: 'Back', key: '2', dir: [0, 0, -1] },
+  { value: 'left', label: 'Left', key: '3', dir: [-1, 0, 0] },
+  { value: 'right', label: 'Right', key: '4', dir: [1, 0, 0] },
+  { value: 'top', label: 'Top', key: '5', dir: [0, 1, 0.0001] },
+  { value: 'bottom', label: 'Bottom', key: '6', dir: [0, -1, 0.0001] },
+  { value: 'three-quarter', label: 'Three-quarter', key: '0', dir: [1, 0.55, 1.35] },
+];
+const TEXTURE_SLOTS = [
+  ['map', 'Base colour'],
+  ['normalMap', 'Normal'],
+  ['roughnessMap', 'Roughness'],
+  ['metalnessMap', 'Metalness'],
+  ['aoMap', 'Occlusion'],
+  ['emissiveMap', 'Emissive'],
+  ['alphaMap', 'Alpha'],
+  ['clearcoatMap', 'Clearcoat'],
+  ['clearcoatNormalMap', 'Clearcoat normal'],
+  ['clearcoatRoughnessMap', 'Clearcoat roughness'],
+  ['sheenColorMap', 'Sheen colour'],
+  ['sheenRoughnessMap', 'Sheen roughness'],
+  ['transmissionMap', 'Transmission'],
+  ['thicknessMap', 'Thickness'],
+  ['specularIntensityMap', 'Specular'],
+  ['specularColorMap', 'Specular colour'],
+  ['iridescenceMap', 'Iridescence'],
+  ['anisotropyMap', 'Anisotropy'],
+];
+
+// ---- environments: built here, no files ---------------------------------------------------------
+
+function panel(scene, { size, at, look = [0, 0, 0], color = 0xffffff, power = 1, round = false }) {
+  const geometry = round ? new THREE.CircleGeometry(size[0] / 2, 32) : new THREE.PlaneGeometry(...size);
+  const material = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(power), side: THREE.DoubleSide });
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.set(...at);
+  mesh.lookAt(...look);
+  scene.add(mesh);
+  return mesh;
+}
+/** A sky dome: colours by height, from below the horizon to the zenith. */
+function dome(scene, stops) {
+  const geometry = new THREE.SphereGeometry(40, 48, 24);
+  const colors = [];
+  const position = geometry.attributes.position;
+  const c = new THREE.Color();
+  for (let i = 0; i < position.count; i++) {
+    const y = position.getY(i) / 40;
+    let k = 0;
+    while (k < stops.length - 2 && y > stops[k + 1][0]) k++;
+    const [y0, c0, p0] = stops[k];
+    const [y1, c1, p1] = stops[k + 1];
+    const t = THREE.MathUtils.clamp((y - y0) / (y1 - y0), 0, 1);
+    c.set(c0).multiplyScalar(p0).lerp(new THREE.Color(c1).multiplyScalar(p1), t);
+    colors.push(c.r, c.g, c.b);
+  }
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  scene.add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+}
+function shell(scene, color, power) {
+  scene.add(new THREE.Mesh(new THREE.BoxGeometry(30, 18, 30), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(power), side: THREE.BackSide })));
+}
+const ENVIRONMENTS = {
+  room: { label: 'Neutral room', hint: 'Even, soft light', build: () => new RoomEnvironment() },
+  studio: {
+    label: 'Studio softboxes',
+    hint: 'Key, fill and rim',
+    build() {
+      const s = new THREE.Scene();
+      shell(s, 0x8a8580, 0.22);
+      panel(s, { size: [9, 6], at: [-7, 6, 6], power: 7 }); // key
+      panel(s, { size: [6, 8], at: [9, 3, 2], power: 2.2 }); // fill
+      panel(s, { size: [4, 10], at: [0, 4, -10], power: 5 }); // rim
+      panel(s, { size: [10, 10], at: [0, 8.9, 0], look: [0, 0, 0], power: 1.6 }); // top
+      return s;
+    },
+  },
+  contrast: {
+    label: 'Studio, high contrast',
+    hint: 'Dark room, strip lights',
+    build() {
+      const s = new THREE.Scene();
+      shell(s, 0x302e2c, 0.08);
+      panel(s, { size: [2, 12], at: [-8, 4, 4], power: 14 });
+      panel(s, { size: [2, 12], at: [8, 4, -4], power: 9 });
+      panel(s, { size: [8, 1.5], at: [0, 8.5, 2], look: [0, 0, 0], power: 4 });
+      return s;
+    },
+  },
+  outdoor: {
+    label: 'Outdoor, sunny',
+    hint: 'Blue sky and a hard sun',
+    build() {
+      const s = new THREE.Scene();
+      dome(s, [[-1, 0x4a4239, 0.5], [-0.02, 0x8c8172, 0.8], [0.02, 0xd8e2ec, 1.4], [0.35, 0x8fb4e0, 1.1], [1, 0x3f6fb8, 0.9]]);
+      panel(s, { size: [3, 3], at: [18, 26, 12], power: 90, color: 0xfff2dc, round: true });
+      return s;
+    },
+  },
+  overcast: {
+    label: 'Overcast',
+    hint: 'Soft light from everywhere',
+    build() {
+      const s = new THREE.Scene();
+      dome(s, [[-1, 0x3b3936, 0.45], [0, 0xbfc3c6, 1.1], [1, 0xf2f3f4, 1.7]]);
+      return s;
+    },
+  },
+  sunset: {
+    label: 'Sunset',
+    hint: 'Warm, low sun',
+    build() {
+      const s = new THREE.Scene();
+      dome(s, [[-1, 0x241c18, 0.35], [-0.02, 0x5a3a2a, 0.6], [0.03, 0xffa060, 1.8], [0.25, 0xd07a70, 0.9], [1, 0x2c3466, 0.6]]);
+      panel(s, { size: [3.5, 3.5], at: [-34, 3, 14], power: 50, color: 0xffb070, round: true });
+      return s;
+    },
+  },
+};
+
+// ---- generated textures -----------------------------------------------------------------------------
+
+function canvasTexture(size, draw) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  draw(canvas.getContext('2d'), size);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+const makeMatcap = () =>
+  canvasTexture(256, (x, s) => {
+    const g = x.createRadialGradient(s * 0.38, s * 0.32, s * 0.02, s * 0.5, s * 0.5, s * 0.52);
+    g.addColorStop(0, '#fbf8f4');
+    g.addColorStop(0.35, '#c9c2b9');
+    g.addColorStop(0.8, '#6d6760');
+    g.addColorStop(1, '#2c2926');
+    x.fillStyle = g;
+    x.fillRect(0, 0, s, s);
+  });
+const makeChecker = () => {
+  const texture = canvasTexture(1024, (x, s) => {
+    const n = 8;
+    const cell = s / n;
+    x.font = `600 ${cell * 0.28}px ui-sans-serif, system-ui, sans-serif`;
+    x.textAlign = 'center';
+    x.textBaseline = 'middle';
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) {
+        const hue = (i * 360) / n;
+        const light = (i + j) % 2 ? 78 : 58;
+        x.fillStyle = `hsl(${hue} 55% ${light}%)`;
+        x.fillRect(i * cell, j * cell, cell, cell);
+        x.fillStyle = (i + j) % 2 ? 'rgb(0 0 0 / 0.55)' : 'rgb(255 255 255 / 0.85)';
+        x.fillText(`${String.fromCharCode(65 + i)}${n - j}`, i * cell + cell / 2, j * cell + cell / 2);
+      }
+    }
+  });
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.anisotropy = 4;
+  return texture;
+};
+
+// Channel views show a texture's raw values, as Sketchfab's inspector does: what is stored, not lit.
+const TO_LINEAR = `
+vec3 vwToLinear( vec3 c ) {
+  return mix( c * 0.0773993808, pow( c * 0.9478672986 + 0.0521327014, vec3( 2.4 ) ), vec3( greaterThan( c, vec3( 0.04045 ) ) ) );
+}
+`;
+function channelMaterial(texture, swizzle, factor, source, { srgb = false } = {}) {
+  const material = new THREE.MeshBasicMaterial({ map: texture ?? null, side: source.side, toneMapped: false });
+  const value = new THREE.Vector3(...factor);
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.vwFactor = { value };
+    shader.fragmentShader = `uniform vec3 vwFactor;\n${TO_LINEAR}\n${shader.fragmentShader}`.replace(
+      '#include <map_fragment>',
+      `#ifdef USE_MAP
+        vec4 vwTexel = texture2D( map, vMapUv );
+        diffuseColor.rgb = vec3( vwTexel.${swizzle} );
+      #else
+        diffuseColor.rgb = vec3( 1.0 );
+      #endif
+      diffuseColor.rgb = clamp( diffuseColor.rgb * vwFactor, 0.0, 1.0 );
+      ${srgb ? '' : 'diffuseColor.rgb = vwToLinear( diffuseColor.rgb );'}`,
+    );
+  };
+  material.customProgramCacheKey = () => `vw-${swizzle}-${srgb}`;
+  return material;
+}
+
+// ---- contact shadow (after three.js's webgl_shadow_contact) ---------------------------------------
+
+class ContactShadow {
+  constructor() {
+    this.target = new THREE.WebGLRenderTarget(512, 512);
+    this.target.texture.generateMipmaps = false;
+    this.blurTarget = new THREE.WebGLRenderTarget(512, 512);
+    this.blurTarget.texture.generateMipmaps = false;
+    this.group = new THREE.Group();
+    this.geometry = new THREE.PlaneGeometry(1, 1).rotateX(Math.PI / 2);
+    this.material = new THREE.MeshBasicMaterial({ map: this.target.texture, transparent: true, depthWrite: false, opacity: 0.55 });
+    this.plane = new THREE.Mesh(this.geometry, this.material);
+    this.plane.renderOrder = 1;
+    this.plane.scale.y = -1;
+    this.blurPlane = new THREE.Mesh(this.geometry);
+    this.blurPlane.visible = false;
+    this.group.add(this.plane, this.blurPlane);
+    this.camera = new THREE.OrthographicCamera(-0.5, 0.5, 0.5, -0.5, 0, 1);
+    this.camera.rotation.x = Math.PI / 2;
+    this.group.add(this.camera);
+    this.depth = new THREE.MeshDepthMaterial({ depthTest: false, depthWrite: false });
+    this.depth.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace('gl_FragColor = vec4( vec3( 1.0 - fragCoordZ ), opacity );', 'gl_FragColor = vec4( vec3( 0.0 ), ( 1.0 - fragCoordZ ) * 1.15 );');
+    };
+    this.hBlur = new THREE.ShaderMaterial({ ...HorizontalBlurShader, uniforms: THREE.UniformsUtils.clone(HorizontalBlurShader.uniforms), depthTest: false });
+    this.vBlur = new THREE.ShaderMaterial({ ...VerticalBlurShader, uniforms: THREE.UniformsUtils.clone(VerticalBlurShader.uniforms), depthTest: false });
+  }
+
+  fit(box) {
+    const size = box.getSize(new THREE.Vector3());
+    const span = Math.max(size.x, size.z, size.y * 0.5) * 1.9 + 1e-6;
+    this.group.position.set((box.min.x + box.max.x) / 2, box.min.y + size.y * 0.0005, (box.min.z + box.max.z) / 2);
+    this.plane.scale.set(span, -1, span);
+    this.blurPlane.scale.set(span, 1, span);
+    Object.assign(this.camera, { left: -span / 2, right: span / 2, top: span / 2, bottom: -span / 2, near: 0, far: Math.max(size.y, 1e-4) * 1.05 });
+    this.camera.updateProjectionMatrix();
+    this.blur = 2.2;
+  }
+
+  render(renderer, scene) {
+    const background = scene.background;
+    scene.background = null;
+    this.plane.visible = false;
+    scene.overrideMaterial = this.depth;
+    const clearColor = renderer.getClearColor(new THREE.Color());
+    const clearAlpha = renderer.getClearAlpha();
+    const scissor = renderer.getScissorTest();
+    renderer.setScissorTest(false);
+    renderer.setClearColor(0x000000, 0);
+    renderer.setRenderTarget(this.target);
+    renderer.clear();
+    renderer.render(scene, this.camera);
+    scene.overrideMaterial = null;
+    this.blurPass(renderer, this.blur);
+    this.blurPass(renderer, this.blur * 0.4);
+    renderer.setRenderTarget(null);
+    renderer.setClearColor(clearColor, clearAlpha);
+    renderer.setScissorTest(scissor);
+    scene.background = background;
+    this.plane.visible = true;
+  }
+
+  blurPass(renderer, amount) {
+    this.blurPlane.visible = true;
+    this.blurPlane.material = this.hBlur;
+    this.hBlur.uniforms.tDiffuse.value = this.target.texture;
+    this.hBlur.uniforms.h.value = amount / 256;
+    renderer.setRenderTarget(this.blurTarget);
+    renderer.render(this.blurPlane, this.camera);
+    this.blurPlane.material = this.vBlur;
+    this.vBlur.uniforms.tDiffuse.value = this.blurTarget.texture;
+    this.vBlur.uniforms.v.value = amount / 256;
+    renderer.setRenderTarget(this.target);
+    renderer.render(this.blurPlane, this.camera);
+    this.blurPlane.visible = false;
+  }
+
+  dispose() {
+    this.target.dispose();
+    this.blurTarget.dispose();
+    this.geometry.dispose();
+    this.material.dispose();
+    this.depth.dispose();
+    this.hBlur.dispose();
+    this.vBlur.dispose();
+  }
+}
+
+// ---- reading a model ------------------------------------------------------------------------------
+
+async function fetchModel(url, { signal, onProgress }) {
+  let res;
+  try {
+    res = await fetch(url, { signal });
+  } catch (error) {
+    if (signal.aborted) throw error;
+    throw new ViewError('OFFLINE', 'The app in your terminal is not answering. Is it still running?');
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw new ViewError(data?.error?.code ?? `HTTP_${res.status}`, data?.error?.message ?? `The app answered ${res.status}.`);
+  }
+  const total = Number(res.headers.get('content-length')) || 0;
+  const reader = res.body.getReader();
+  let received = 0;
+  let buffer = total ? new Uint8Array(total) : null;
+  const chunks = [];
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (buffer && received + value.length <= total) buffer.set(value, received);
+    else chunks.push(value);
+    received += value.length;
+    onProgress(received, total);
+  }
+  if (!buffer || received !== total) {
+    const all = new Uint8Array(received);
+    let at = 0;
+    if (buffer) {
+      all.set(buffer.subarray(0, Math.min(received, total)));
+      at = Math.min(received, total);
+    }
+    for (const chunk of chunks) {
+      all.set(chunk, at);
+      at += chunk.length;
+    }
+    buffer = all;
+  }
+  return {
+    buffer: buffer.buffer,
+    bytes: received,
+    origin: res.headers.get('x-view-origin'),
+    file: res.headers.get('x-view-file'),
+    packedBytes: Number(res.headers.get('x-view-packed-bytes')) || null,
+  };
+}
+
+/** Counts, sizes and names: everything the Info panel shows. */
+function analyze(gltf, fetched) {
+  const json = gltf.parser.json ?? {};
+  const scene = gltf.scene;
+  const stats = { triangles: 0, vertices: 0, meshes: 0, lines: 0, points: 0, instanced: 0, skinned: 0, morphs: 0, nodes: 0 };
+  const materials = new Map();
+  const textures = new Map();
+  scene.traverse((o) => {
+    stats.nodes++;
+    if (!o.isMesh && !o.isLine && !o.isPoints) return;
+    const g = o.geometry;
+    const position = g.attributes.position;
+    if (!position) return;
+    const instances = o.isInstancedMesh ? o.count : 1;
+    if (o.isMesh) {
+      stats.meshes++;
+      const indices = g.index ? g.index.count : position.count;
+      const drawn = Math.min(indices, g.drawRange.count);
+      stats.triangles += Math.floor(drawn / 3) * instances;
+      if (o.isInstancedMesh) stats.instanced++;
+      if (o.isSkinnedMesh) stats.skinned++;
+      if (g.morphAttributes.position?.length) stats.morphs++;
+    } else if (o.isLine) stats.lines++;
+    else stats.points++;
+    stats.vertices += position.count * instances;
+    for (const material of [].concat(o.material)) {
+      const entry = materials.get(material) ?? { material, meshes: [] };
+      entry.meshes.push(o);
+      materials.set(material, entry);
+      for (const [slot, label] of TEXTURE_SLOTS) {
+        const texture = material[slot];
+        if (!texture?.isTexture) continue;
+        const known = textures.get(texture) ?? { texture, slots: new Set() };
+        known.slots.add(label);
+        textures.set(texture, known);
+      }
+    }
+  });
+  let gpuBytes = 0;
+  const list = [...textures.values()].map(({ texture, slots }) => {
+    const image = texture.image ?? texture.source?.data ?? {};
+    const width = image.width ?? image.naturalWidth ?? 0;
+    const height = image.height ?? image.naturalHeight ?? 0;
+    const index = gltf.parser.associations.get(texture)?.textures;
+    const def = index != null ? json.textures?.[index] : null;
+    const sourceIndex = def?.extensions?.KHR_texture_basisu?.source ?? def?.extensions?.EXT_texture_webp?.source ?? def?.extensions?.EXT_texture_avif?.source ?? def?.source;
+    const img = sourceIndex != null ? json.images?.[sourceIndex] : null;
+    const fromUri = img?.uri?.match(/^data:([^;,]+)/)?.[1] ?? img?.uri?.match(/\.(\w+)(?:\?|$)/)?.[1];
+    const mime = img?.mimeType ?? fromUri ?? (texture.isCompressedTexture ? 'image/ktx2' : '');
+    const format = { 'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WebP', 'image/avif': 'AVIF', 'image/ktx2': 'KTX2', png: 'PNG', jpg: 'JPEG', jpeg: 'JPEG', webp: 'WebP', ktx2: 'KTX2' }[mime] ?? (mime || '—');
+    const byteLength = img?.bufferView != null ? json.bufferViews?.[img.bufferView]?.byteLength : img?.uri?.startsWith('data:') ? Math.round((img.uri.length - img.uri.indexOf(',') - 1) * 0.75) : null;
+    const gpu = width * height * (texture.isCompressedTexture ? 1 : 4) * (4 / 3);
+    gpuBytes += gpu;
+    return { name: texture.name || img?.name || (index != null ? `Texture ${index}` : 'Texture'), slots: [...slots], width, height, format, byteLength, gpu };
+  });
+  list.sort((a, b) => b.width * b.height - a.width * a.height);
+  const box = new THREE.Box3().setFromObject(scene, true);
+  return {
+    stats,
+    materials: [...materials.values()],
+    textures: list,
+    gpuBytes,
+    animations: gltf.animations.map((clip) => ({ name: clip.name || 'Untitled', duration: clip.duration })),
+    box,
+    size: box.isEmpty() ? new THREE.Vector3() : box.getSize(new THREE.Vector3()),
+    generator: json.asset?.generator ?? null,
+    version: json.asset?.version ?? null,
+    extensionsUsed: json.extensionsUsed ?? [],
+    extensionsRequired: json.extensionsRequired ?? [],
+    fileBytes: fetched.bytes,
+    packedBytes: fetched.packedBytes,
+    container: fetched.isGlb ? 'GLB' : 'glTF',
+  };
+}
+
+function disposeMaterial(material, seen) {
+  if (!material || seen.has(material)) return;
+  seen.add(material);
+  for (const value of Object.values(material)) if (value?.isTexture && !seen.has(value)) (seen.add(value), value.dispose());
+  material.dispose();
+}
+function disposeTree(root, seen = new Set()) {
+  root?.traverse((o) => {
+    if (o.geometry && !seen.has(o.geometry)) (seen.add(o.geometry), o.geometry.dispose());
+    for (const material of [].concat(o.material ?? [])) disposeMaterial(material, seen);
+    if (o.isSkinnedMesh) o.skeleton?.boneTexture?.dispose();
+  });
+}
+
+// ---- one model in its own scene -------------------------------------------------------------------
+
+class Slot {
+  constructor(viewer, side) {
+    this.viewer = viewer;
+    this.side = side; // 'a' · 'b'
+    this.scene = new THREE.Scene();
+    this.helpers = new THREE.Scene();
+    this.shadow = new ContactShadow();
+    this.scene.add(this.shadow.group);
+    this.source = null;
+    this.model = null;
+    this.gltf = null;
+    this.info = null;
+    this.mixer = null;
+    this.action = null;
+    this.originals = new Map(); // mesh → its own material(s)
+    this.modeMaterials = new Map(); // material → { mode → material }
+    this.highlighted = new Set();
+    this.measures = [];
+    this.labels = [];
+    this.shadowDirty = true;
+    this.controller = null;
+    this.state = 'empty'; // empty · loading · ready · error · stopped
+    this.status = h('div', { class: 'vw-status', hidden: true, role: 'status' });
+    this.caption = h('div', { class: `vw-caption vw-caption-${side}`, hidden: true });
+  }
+
+  async load(source) {
+    this.unload();
+    this.source = source;
+    this.state = 'loading';
+    const controller = (this.controller = new AbortController());
+    const shownAt = { t: 0 };
+    const progress = { received: 0, total: 0, phase: 'download' };
+    const paint = () => this.paintLoading(progress);
+    const reveal = setTimeout(() => {
+      shownAt.t = performance.now();
+      this.status.hidden = false;
+      paint();
+    }, PENDING_AFTER);
+    this.paintCaption();
+    try {
+      const fetched = await fetchModel(source.url, {
+        signal: controller.signal,
+        onProgress: (received, total) => {
+          Object.assign(progress, { received, total });
+          if (shownAt.t) paint();
+        },
+      });
+      progress.phase = 'parse';
+      if (shownAt.t) paint();
+      const head = new Uint8Array(fetched.buffer, 0, Math.min(4, fetched.buffer.byteLength));
+      fetched.isGlb = String.fromCharCode(...head) === 'glTF';
+      let gltf;
+      try {
+        gltf = await this.viewer.loader.parseAsync(fetched.isGlb ? fetched.buffer : new TextDecoder().decode(fetched.buffer), '');
+      } catch (error) {
+        const message = String(error?.message ?? error);
+        if (/Failed to (load|fetch)|404/.test(message)) throw new ViewError('EXTERNAL_FILES', 'This glTF points to files beside it, which the viewer can’t reach. Export it as a GLB to view it here.');
+        throw new ViewError('UNREADABLE', `The file isn’t a model the viewer can read: ${message}`);
+      }
+      if (controller.signal.aborted) return disposeTree(gltf.scene);
+      this.gltf = gltf;
+      this.model = gltf.scene;
+      this.info = analyze(gltf, fetched);
+      this.origin = fetched;
+      this.model.traverse((o) => {
+        if (o.isMesh) this.originals.set(o, o.material);
+      });
+      this.scene.add(this.model);
+      if (gltf.animations.length) {
+        this.mixer = new THREE.AnimationMixer(this.model);
+      }
+      this.shadow.fit(this.info.box);
+      if (shownAt.t) await new Promise((r) => setTimeout(r, Math.max(0, PENDING_HOLD - (performance.now() - shownAt.t))));
+      if (controller.signal.aborted) return;
+      this.state = 'ready';
+      this.status.hidden = true;
+      this.paintCaption();
+      this.viewer.onSlotReady(this);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      this.state = 'error';
+      if (shownAt.t) await new Promise((r) => setTimeout(r, Math.max(0, PENDING_HOLD - (performance.now() - shownAt.t))));
+      this.paintError(error);
+      this.viewer.onSlotChanged(this);
+    } finally {
+      clearTimeout(reveal);
+    }
+  }
+
+  cancel() {
+    if (this.state !== 'loading') return;
+    this.controller?.abort();
+    this.state = 'stopped';
+    this.status.hidden = false;
+    this.status.replaceChildren(
+      h('p', { class: 'vw-status-title', text: `Stopped loading ${this.source.label}.` }),
+      h('div', { class: 'vw-status-actions' }, h('button', { type: 'button', class: 'btn', text: 'Load again', onclick: () => this.load(this.source) })),
+    );
+    this.viewer.onSlotChanged(this);
+  }
+
+  paintLoading({ received, total, phase }) {
+    const name = this.source.label;
+    if (phase === 'parse') {
+      this.status.replaceChildren(h('p', { class: 'vw-status-title', text: `Reading ${name}…` }), h('p', { class: 'vw-status-meta num', text: `${bytes(received)} · decoding meshes and textures` }), h('div', { class: 'vw-bar is-working' }, h('i')));
+      return;
+    }
+    const bar = h('div', { class: `vw-bar${total ? '' : ' is-working'}` }, h('i'));
+    if (total) bar.firstChild.style.transform = `scaleX(${Math.min(1, received / total)})`;
+    this.status.replaceChildren(
+      h('p', { class: 'vw-status-title', text: `Loading ${name}` }),
+      h('p', { class: 'vw-status-meta num', text: total ? `${bytes(received)} of ${bytes(total)}` : received ? `${bytes(received)} received` : 'Waiting for the file…' }),
+      bar,
+      h('div', { class: 'vw-status-actions' }, h('button', { type: 'button', class: 'btn btn-text', text: 'Cancel', onclick: () => this.cancel() })),
+    );
+  }
+
+  paintError(error) {
+    this.status.hidden = false;
+    this.status.classList.add('is-error');
+    this.status.setAttribute('role', 'alert');
+    this.status.replaceChildren(
+      ...[
+        h('p', { class: 'vw-status-title', text: `Couldn’t open ${this.source.label}` }),
+        h('p', { class: 'vw-status-meta', text: error.message || String(error) }),
+        error.code && h('p', { class: 'vw-status-code mono', text: error.code }),
+        h('div', { class: 'vw-status-actions' }, h('button', { type: 'button', class: 'btn', text: 'Try again', onclick: () => this.load(this.source) })),
+      ].filter(Boolean),
+    );
+  }
+
+  paintCaption() {
+    if (!this.source) return (this.caption.hidden = true);
+    const size = this.info ? bytes(this.info.fileBytes) : '';
+    const tris = this.info ? `${compact(this.info.stats.triangles)} triangles` : '';
+    this.caption.replaceChildren(h('b', { text: this.source.label }), h('span', { class: 'num', text: [size, tris].filter(Boolean).join(' · ') }));
+  }
+
+  /** Where the file came from, in words. */
+  originText() {
+    const o = this.origin;
+    if (!o) return this.source?.detail ?? '';
+    if (o.origin === 'local') return 'From the copy on this computer';
+    if (o.origin === 'sketchfab') return 'Downloaded from Sketchfab; a copy is kept in the export folder for next time';
+    if (o.origin === 'lepoly') return o.file === 'original' ? `The version’s original file, from Lepoly${o.packedBytes ? ` (${bytes(o.packedBytes)} packed)` : ''}` : 'Lepoly’s GLB of this version';
+    return this.source?.detail ?? '';
+  }
+
+  // Render modes ------------------------------------------------------------------------------
+
+  modeMaterial(source, mode) {
+    let byMode = this.modeMaterials.get(source);
+    if (!byMode) this.modeMaterials.set(source, (byMode = new Map()));
+    if (byMode.has(mode)) return byMode.get(mode);
+    const shared = this.viewer.shared;
+    const side = source.side ?? THREE.FrontSide;
+    const normal = source.normalMap ? { normalMap: source.normalMap, normalScale: source.normalScale, normalMapType: source.normalMapType } : {};
+    let made;
+    switch (mode) {
+      case 'clay':
+        made = new THREE.MeshStandardMaterial({ color: 0xc9c1b6, roughness: 0.72, metalness: 0, side, ...normal });
+        break;
+      case 'matcap':
+        made = new THREE.MeshMatcapMaterial({ matcap: shared.matcap, side, ...normal });
+        break;
+      case 'normals':
+        made = new THREE.MeshNormalMaterial({ side, ...normal });
+        break;
+      case 'uv':
+        made = new THREE.MeshBasicMaterial({ map: shared.checker, side });
+        break;
+      case 'wireframe':
+        made = shared.wireOnly;
+        break;
+      case 'base':
+        made = new THREE.MeshBasicMaterial({ map: source.map ?? null, color: source.color ?? 0xffffff, vertexColors: source.vertexColors, side, alphaTest: source.alphaTest, transparent: source.transparent, opacity: source.opacity, toneMapped: false });
+        break;
+      case 'metalness':
+        made = channelMaterial(source.metalnessMap, 'bbb', [source.metalness ?? 0, source.metalness ?? 0, source.metalness ?? 0], source);
+        break;
+      case 'roughness':
+        made = channelMaterial(source.roughnessMap, 'ggg', [source.roughness ?? 1, source.roughness ?? 1, source.roughness ?? 1], source);
+        break;
+      case 'ao':
+        made = channelMaterial(source.aoMap, 'rrr', [1, 1, 1], source);
+        break;
+      case 'normalmap':
+        made = channelMaterial(source.normalMap, 'rgb', source.normalMap ? [1, 1, 1] : [0.5, 0.5, 1], source);
+        break;
+      case 'emissive': {
+        const e = (source.emissive ?? new THREE.Color(0)).clone().multiplyScalar(source.emissiveIntensity ?? 1);
+        made = channelMaterial(source.emissiveMap, 'rgb', [e.r, e.g, e.b], source, { srgb: true });
+        break;
+      }
+      default:
+        made = source;
+    }
+    byMode.set(mode, made);
+    return made;
+  }
+
+  applyMode(mode) {
+    for (const [mesh, original] of this.originals) {
+      mesh.material = mode === 'lit' ? original : Array.isArray(original) ? original.map((m) => this.modeMaterial(m, mode)) : this.modeMaterial(original, mode);
+    }
+  }
+
+  // Helpers -----------------------------------------------------------------------------------------
+
+  buildHelpers(settings, theme) {
+    for (const child of [...this.helpers.children]) {
+      if (child.userData.measure) continue;
+      this.helpers.remove(child);
+      child.traverse((o) => (o.geometry?.dispose(), o.material?.dispose?.()));
+    }
+    this.labels = this.labels.filter((label) => label.measure);
+    if (!this.info || this.info.box.isEmpty()) return;
+    const { box, size } = this.info;
+    const span = Math.max(size.x, size.z) * 3 || 1;
+    if (settings.grid) {
+      const cell = niceStep(span / 24);
+      const divisions = Math.max(2, Math.ceil(span / cell / 2) * 2);
+      const grid = new THREE.GridHelper(cell * divisions, divisions, theme.gridStrong, theme.grid);
+      grid.material.transparent = true;
+      grid.material.opacity = 0.7;
+      grid.material.depthWrite = false;
+      grid.position.set((box.min.x + box.max.x) / 2, box.min.y, (box.min.z + box.max.z) / 2);
+      grid.userData.cell = cell;
+      this.helpers.add(grid);
+      this.gridCell = cell;
+    } else this.gridCell = null;
+    if (settings.axes) {
+      const axes = new THREE.AxesHelper(Math.max(size.x, size.y, size.z) * 0.75 || 1);
+      axes.material.depthTest = false;
+      axes.renderOrder = 2;
+      this.helpers.add(axes);
+    }
+    if (settings.bounds || settings.dimensions) {
+      const helper = new THREE.Box3Helper(box, theme.lines);
+      helper.material.transparent = true;
+      helper.material.opacity = 0.8;
+      this.helpers.add(helper);
+    }
+    if (settings.dimensions) {
+      const { min, max } = box;
+      const cx = (min.x + max.x) / 2;
+      const cy = (min.y + max.y) / 2;
+      const cz = (min.z + max.z) / 2;
+      this.labels.push(
+        { at: new THREE.Vector3(cx, min.y, max.z), text: `W ${length(size.x)}`, kind: 'dim' },
+        { at: new THREE.Vector3(max.x, cy, max.z), text: `H ${length(size.y)}`, kind: 'dim' },
+        { at: new THREE.Vector3(max.x, min.y, cz), text: `D ${length(size.z)}`, kind: 'dim' },
+      );
+    }
+  }
+
+  // Measuring ---------------------------------------------------------------------------------------
+
+  addMeasurePoint(point, theme) {
+    const last = this.measures.at(-1);
+    const marker = new THREE.Sprite(this.viewer.shared.dot);
+    marker.scale.setScalar(0.014);
+    marker.position.copy(point);
+    marker.renderOrder = 5;
+    marker.userData.measure = true;
+    this.helpers.add(marker);
+    if (last && !last.b) {
+      last.b = point.clone();
+      last.markers.push(marker);
+      const geometry = new THREE.BufferGeometry().setFromPoints([last.a, last.b]);
+      const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: theme.measure, depthTest: false, transparent: true }));
+      line.renderOrder = 4;
+      line.userData.measure = true;
+      this.helpers.add(line);
+      last.line = line;
+      const distance = last.a.distanceTo(last.b);
+      last.distance = distance;
+      this.labels.push({ at: last.a.clone().lerp(last.b, 0.5), text: length(distance), kind: 'measure', measure: true });
+      return distance;
+    }
+    this.measures.push({ a: point.clone(), b: null, markers: [marker], line: null });
+    return null;
+  }
+
+  clearMeasures() {
+    for (const m of this.measures) {
+      for (const marker of m.markers) this.helpers.remove(marker);
+      if (m.line) {
+        this.helpers.remove(m.line);
+        m.line.geometry.dispose();
+        m.line.material.dispose();
+      }
+    }
+    this.measures = [];
+    this.labels = this.labels.filter((label) => !label.measure);
+  }
+
+  // Highlight -------------------------------------------------------------------------------------
+
+  highlight(meshes) {
+    for (const mesh of this.highlighted) mesh.layers.disable(1);
+    this.highlighted = new Set(meshes);
+    for (const mesh of this.highlighted) mesh.layers.enable(1);
+  }
+
+  // Animation ---------------------------------------------------------------------------------------
+
+  playClip(name, { play = true } = {}) {
+    if (!this.mixer) return null;
+    const clip = this.gltf.animations.find((c) => (c.name || 'Untitled') === name) ?? this.gltf.animations[0];
+    this.mixer.stopAllAction();
+    this.action = this.mixer.clipAction(clip);
+    this.action.reset();
+    this.action.play();
+    this.action.paused = !play;
+    this.mixer.update(0);
+    this.shadowDirty = true;
+    return this.action;
+  }
+
+  unload() {
+    this.controller?.abort();
+    this.controller = null;
+    this.clearMeasures();
+    this.highlight([]);
+    if (this.model) {
+      this.scene.remove(this.model);
+      this.mixer?.stopAllAction();
+      if (this.mixer) this.mixer.uncacheRoot(this.model);
+      const seen = new Set([this.viewer.shared.wireOnly]);
+      for (const byMode of this.modeMaterials.values()) for (const m of byMode.values()) disposeMaterial(m, seen);
+      // Generated textures are shared: keep them.
+      seen.add(this.viewer.shared.matcap).add(this.viewer.shared.checker);
+      for (const original of this.originals.values()) for (const m of [].concat(original)) disposeMaterial(m, seen);
+      disposeTree(this.model, seen);
+    }
+    this.modeMaterials.clear();
+    this.originals.clear();
+    this.model = this.gltf = this.info = this.mixer = this.action = this.origin = null;
+    this.state = 'empty';
+    this.source = null;
+    this.status.hidden = true;
+    this.status.classList.remove('is-error');
+    this.status.setAttribute('role', 'status');
+    this.caption.hidden = true;
+    this.buildHelpers({}, {});
+  }
+
+  dispose() {
+    this.unload();
+    this.shadow.dispose();
+  }
+}
+
+// ---- the viewer ---------------------------------------------------------------------------------------
+
+let current = null;
+
+/** Whether this browser can show 3D at all (WebGL 2). */
+export function viewerSupported() {
+  try {
+    return Boolean(document.createElement('canvas').getContext('webgl2'));
+  } catch {
+    return false;
+  }
+}
+
+// The stylesheet starts loading with this module; the viewer waits for it, because it reads its stage
+// colours (light or dark) from the CSS.
+const cssReady = new Promise((resolve) => {
+  const existing = document.querySelector('link[href="/viewer.css"]');
+  if (existing?.sheet) return resolve();
+  const link = existing ?? h('link', { rel: 'stylesheet', href: '/viewer.css' });
+  link.addEventListener('load', resolve, { once: true });
+  link.addEventListener('error', resolve, { once: true }); // unstyled beats not opening
+  if (!existing) document.head.append(link);
+});
+
+export async function openViewer(options) {
+  await cssReady;
+  current?.close({ instant: true });
+  current = new Viewer(options);
+  return current;
+}
+
+class Viewer {
+  constructor({ title = 'Model', sources = [], initial, compare, returnFocus, instant = false }) {
+    this.title = title;
+    this.sources = sources.filter((s) => s?.url);
+    this.returnFocus = returnFocus ?? document.activeElement;
+    this.settings = loadSettings();
+    if (matchMedia('(max-width: 760px)').matches) this.settings.layout = 'split'; // two models side by side are too small on a phone
+    this.split = 0.5;
+    this.speed = 1;
+    this.playing = false;
+    this.measuring = false;
+    this.dirty = true;
+    this.closed = false;
+    this.cleanups = [];
+    this.envCache = new Map();
+    this.sceneSide = 'a';
+    this.buildDom();
+    this.inertPage();
+    // The page behind keeps its scroll position but can't scroll, and its scrollbar doesn't show through.
+    this.pageOverflow = document.documentElement.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.append(this.root);
+    if (!instant && !reduceMotion()) {
+      this.root.classList.add('vw-entering');
+      requestAnimationFrame(() => requestAnimationFrame(() => this.root.classList.remove('vw-entering')));
+    }
+    this.stage.focus({ preventScroll: true });
+
+    if (!viewerSupported()) {
+      this.stageMessage('This browser can’t show 3D here: WebGL 2 is turned off or not supported. Try a current Chrome, Edge, Firefox or Safari.');
+      return;
+    }
+    try {
+      this.setupThree();
+    } catch (error) {
+      this.stageMessage(`3D couldn’t start: ${error.message}`);
+      return;
+    }
+    const first = this.sources.find((s) => s.id === (compare?.[0] ?? initial)) ?? this.sources[0];
+    const second = compare && this.sources.find((s) => s.id === compare[1] && s !== first);
+    if (!first) return this.stageMessage('There is nothing to show for this model.');
+    this.a.load(first);
+    if (second) this.setCompare(second);
+    this.syncTop();
+  }
+
+  // ---- three ------------------------------------------------------------------------------------
+
+  setupThree() {
+    const renderer = (this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, alpha: true, powerPreference: 'high-performance' }));
+    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.autoClear = false;
+    this.pmrem = new THREE.PMREMGenerator(renderer);
+    this.persp = new THREE.PerspectiveCamera(this.settings.fov, 1, 0.01, 1000);
+    this.ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.001, 1000);
+    this.camera = this.persp;
+    this.persp.position.set(1, 0.6, 1.4);
+    const controls = (this.controls = new OrbitControls(this.camera, this.canvas));
+    controls.enableDamping = !reduceMotion();
+    controls.dampingFactor = 0.08;
+    controls.screenSpacePanning = true;
+    controls.zoomToCursor = true;
+    controls.autoRotateSpeed = 1.2;
+    controls.addEventListener('change', () => (this.dirty = true));
+    controls.addEventListener('start', () => {
+      this.tween = null;
+      this.root.classList.add('vw-dragging');
+    });
+    controls.addEventListener('end', () => this.root.classList.remove('vw-dragging'));
+
+    const draco = (this.draco = new DRACOLoader().setDecoderPath(`${LIBS}/draco/gltf/`));
+    const ktx2 = (this.ktx2 = new KTX2Loader().setTranscoderPath(`${LIBS}/basis/`).detectSupport(renderer));
+    this.loader = new GLTFLoader().setDRACOLoader(draco).setKTX2Loader(ktx2).setMeshoptDecoder(MeshoptDecoder);
+
+    this.shared = {
+      matcap: makeMatcap(),
+      checker: makeChecker(),
+      wireOnly: new THREE.MeshBasicMaterial({ wireframe: true, color: 0x000000 }),
+      wireOver: new THREE.MeshBasicMaterial({ wireframe: true, color: 0x000000, transparent: true, opacity: 0.32, depthWrite: false }),
+      highlight: new THREE.MeshBasicMaterial({ color: 0x3d7bff, transparent: true, opacity: 0.4, depthWrite: false, depthFunc: THREE.LessEqualDepth, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
+      dot: new THREE.SpriteMaterial({ map: canvasTexture(64, (x) => ((x.fillStyle = '#fff'), x.beginPath(), x.arc(32, 32, 24, 0, Math.PI * 2), x.fill(), (x.lineWidth = 8), (x.strokeStyle = '#1b1a19'), x.stroke())), sizeAttenuation: false, depthTest: false, transparent: true }),
+    };
+    this.a = new Slot(this, 'a');
+    this.b = new Slot(this, 'b');
+    this.stage.append(this.a.status, this.b.status, this.a.caption, this.b.caption);
+
+    this.readTheme();
+    this.applyLook();
+    this.raycaster = new THREE.Raycaster();
+
+    const resize = new ResizeObserver(() => this.resize());
+    resize.observe(this.stage);
+    this.cleanups.push(() => resize.disconnect());
+    const scheme = matchMedia('(prefers-color-scheme: dark)');
+    const onScheme = () => {
+      this.readTheme();
+      this.applyLook();
+      for (const slot of [this.a, this.b]) slot.buildHelpers(this.settings, this.theme);
+    };
+    scheme.addEventListener('change', onScheme);
+    this.cleanups.push(() => scheme.removeEventListener('change', onScheme));
+    const onFullscreen = () => this.syncTop();
+    document.addEventListener('fullscreenchange', onFullscreen);
+    this.cleanups.push(() => document.removeEventListener('fullscreenchange', onFullscreen));
+    this.canvas.addEventListener('webglcontextlost', (event) => {
+      event.preventDefault();
+      this.stageMessage('The graphics card dropped this view (it may be busy or out of memory). Close the viewer and open it again.');
+    });
+    this.resize();
+    this.last = performance.now();
+    this.loop = this.loop.bind(this);
+    this.raf = requestAnimationFrame(this.loop);
+  }
+
+  readTheme() {
+    const style = getComputedStyle(this.root);
+    const read = (name, fallback) => cssColor(style.getPropertyValue(name).trim(), fallback);
+    this.theme = {
+      stage: read('--vw-stage', '#e9e7e4'),
+      stageTop: read('--vw-stage-top', '#f4f2ef'),
+      stageBottom: read('--vw-stage-bottom', '#d9d5d0'),
+      grid: read('--vw-grid', '#bdb8b2'),
+      gridStrong: read('--vw-grid-strong', '#8f8a84'),
+      lines: read('--vw-lines', '#55524e'),
+      wire: read('--vw-wire', '#1b1a19'),
+      measure: read('--vw-measure', '#2f6bff'),
+    };
+    if (this.shared) {
+      this.shared.wireOnly.color.copy(this.theme.wire);
+      this.shared.wireOver.color.copy(this.theme.wire);
+      this.shared.highlight.color.copy(this.theme.measure);
+    }
+  }
+
+  environment(key) {
+    if (!this.envCache.has(key)) {
+      const scene = (ENVIRONMENTS[key] ?? ENVIRONMENTS.room).build();
+      const target = this.pmrem.fromScene(scene, 0.04);
+      scene.traverse((o) => (o.geometry?.dispose(), o.material?.dispose?.()));
+      this.envCache.set(key, target);
+    }
+    return this.envCache.get(key).texture;
+  }
+
+  applyLook() {
+    const s = this.settings;
+    const r = this.renderer;
+    r.toneMapping = TONE_MAPPINGS[s.toneMapping]?.value ?? THREE.NeutralToneMapping;
+    r.toneMappingExposure = 2 ** s.exposure;
+    const env = this.environment(s.env);
+    this.gradient?.dispose();
+    this.gradient = null;
+    let background = null;
+    if (s.background === 'environment') background = env;
+    else if (s.background === 'gradient') {
+      const top = `#${this.theme.stageTop.getHexString(THREE.SRGBColorSpace)}`;
+      const bottom = `#${this.theme.stageBottom.getHexString(THREE.SRGBColorSpace)}`;
+      this.gradient = canvasTexture(256, (x, n) => {
+        const g = x.createLinearGradient(0, 0, 0, n);
+        g.addColorStop(0, top);
+        g.addColorStop(1, bottom);
+        x.fillStyle = g;
+        x.fillRect(0, 0, n, n);
+      });
+      background = this.gradient;
+    }
+    this.clear = s.background === 'transparent' ? [0x000000, 0] : s.background === 'color' ? [cssColor(s.bgColor), 1] : [this.theme.stage, 1];
+    const rotation = THREE.MathUtils.degToRad(s.envRotation);
+    for (const slot of [this.a, this.b]) {
+      const scene = slot.scene;
+      scene.environment = env;
+      scene.background = background;
+      scene.backgroundBlurriness = s.background === 'environment' ? 0.35 : 0;
+      scene.environmentRotation.set(0, rotation, 0);
+      scene.backgroundRotation.set(0, rotation, 0);
+      slot.shadow.group.visible = s.shadow;
+      slot.shadow.material.opacity = s.shadowOpacity;
+    }
+    this.stage.classList.toggle('is-transparent', s.background === 'transparent');
+    this.dirty = true;
+  }
+
+  resize() {
+    if (!this.renderer) return;
+    const width = Math.max(1, this.stage.clientWidth);
+    const height = Math.max(1, this.stage.clientHeight);
+    // Very heavy models get a lighter pixel ratio so orbiting stays smooth.
+    const heavy = (this.a.info?.stats.triangles ?? 0) + (this.b.info?.stats.triangles ?? 0) > 3e6;
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, heavy ? 1.5 : 2));
+    this.renderer.setSize(width, height, false);
+    this.size = { width, height };
+    this.layoutStatus();
+    this.dirty = true;
+  }
+
+  comparing() {
+    return Boolean(this.b?.source);
+  }
+
+  /** The rectangles each slot draws into: { slot, viewport: [x, y, w, h], scissor: [x, y, w, h] }. */
+  views(width = this.size.width, height = this.size.height) {
+    if (!this.comparing()) return [{ slot: this.a, viewport: [0, 0, width, height], scissor: [0, 0, width, height] }];
+    if (this.settings.layout === 'side') {
+      const half = Math.floor(width / 2);
+      return [
+        { slot: this.a, viewport: [0, 0, half, height], scissor: [0, 0, half, height] },
+        { slot: this.b, viewport: [half, 0, width - half, height], scissor: [half, 0, width - half, height] },
+      ];
+    }
+    const at = Math.round(width * this.split);
+    return [
+      { slot: this.a, viewport: [0, 0, width, height], scissor: [0, 0, at, height] },
+      { slot: this.b, viewport: [0, 0, width, height], scissor: [at, 0, width - at, height] },
+    ];
+  }
+
+  setAspect(aspect) {
+    if (this.persp.aspect !== aspect) {
+      this.persp.aspect = aspect;
+      this.persp.updateProjectionMatrix();
+    }
+    const halfHeight = this.orthoHalf ?? 1;
+    if (this.ortho.right !== halfHeight * aspect || this.ortho.top !== halfHeight) {
+      Object.assign(this.ortho, { left: -halfHeight * aspect, right: halfHeight * aspect, top: halfHeight, bottom: -halfHeight });
+      this.ortho.updateProjectionMatrix();
+    }
+  }
+
+  render(width = this.size.width, height = this.size.height) {
+    const r = this.renderer;
+    for (const slot of [this.a, this.b]) {
+      if (slot.model && slot.shadowDirty && this.settings.shadow) {
+        slot.shadow.render(r, slot.scene);
+        slot.shadowDirty = false;
+      }
+    }
+    r.setScissorTest(true);
+    r.setClearColor(this.clear[0], this.clear[1]);
+    // The whole canvas first, so a gap between viewports is never stale.
+    r.setViewport(0, 0, width, height);
+    r.setScissor(0, 0, width, height);
+    r.clear();
+    const cam = this.camera;
+    for (const { slot, viewport, scissor } of this.views(width, height)) {
+      const [vx, vy, vw, vh] = viewport;
+      this.setAspect(vw / vh);
+      r.setViewport(vx, vy, vw, vh);
+      r.setScissor(...scissor);
+      r.clear();
+      if (!slot.model) continue;
+      r.render(slot.scene, cam);
+      const background = slot.scene.background;
+      if (this.settings.wire && this.settings.mode !== 'wireframe') {
+        slot.scene.background = null;
+        slot.shadow.group.visible = false;
+        slot.scene.overrideMaterial = this.shared.wireOver;
+        r.render(slot.scene, cam);
+        slot.scene.overrideMaterial = null;
+        slot.shadow.group.visible = this.settings.shadow;
+      }
+      if (slot.highlighted.size) {
+        slot.scene.background = null;
+        cam.layers.set(1);
+        slot.scene.overrideMaterial = this.shared.highlight;
+        r.render(slot.scene, cam);
+        slot.scene.overrideMaterial = null;
+        cam.layers.set(0);
+      }
+      slot.scene.background = background;
+      if (slot.helpers.children.length) r.render(slot.helpers, cam);
+    }
+    r.setScissorTest(false);
+  }
+
+  loop(now) {
+    if (this.closed) return;
+    this.raf = requestAnimationFrame(this.loop);
+    const dt = Math.min(0.1, (now - this.last) / 1000);
+    this.last = now;
+    let changed = this.dirty;
+    if (this.tween) {
+      const t = Math.min(1, (now - this.tween.start) / this.tween.duration);
+      const k = easeOut(t);
+      this.camera.position.lerpVectors(this.tween.from.position, this.tween.to.position, k);
+      this.controls.target.lerpVectors(this.tween.from.target, this.tween.to.target, k);
+      if (this.camera.isOrthographicCamera) {
+        this.camera.zoom = THREE.MathUtils.lerp(this.tween.from.zoom, this.tween.to.zoom, k);
+        this.camera.updateProjectionMatrix();
+      }
+      if (t >= 1) this.tween = null;
+      changed = true;
+    }
+    if (this.controls.update(dt)) changed = true;
+    if (this.playing) {
+      for (const slot of [this.a, this.b]) {
+        if (!slot.mixer) continue;
+        slot.mixer.update(dt * this.speed);
+        slot.shadowDirty = true;
+      }
+      changed = true;
+      this.paintScrubber();
+    }
+    if (changed) {
+      this.render();
+      this.paintLabels();
+      this.dirty = false;
+    }
+  }
+
+  // ---- camera -------------------------------------------------------------------------------------
+
+  union() {
+    const box = new THREE.Box3();
+    for (const slot of [this.a, this.b]) if (slot.info && !slot.info.box.isEmpty()) box.union(slot.info.box);
+    return box;
+  }
+
+  /** Where the camera goes to see the whole model from `direction`. */
+  framing(direction) {
+    const box = this.union();
+    if (box.isEmpty()) return null;
+    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    const radius = Math.max(sphere.radius, 1e-4);
+    const aspect = this.comparing() && this.settings.layout === 'side' ? this.size.width / 2 / this.size.height : this.size.width / this.size.height;
+    const vfov = THREE.MathUtils.degToRad(this.persp.fov);
+    const hfov = 2 * Math.atan(Math.tan(vfov / 2) * aspect);
+    const distance = (radius / Math.sin(Math.min(vfov, hfov) / 2)) * 1.08;
+    const target = sphere.center.clone();
+    const position = target.clone().add(direction.clone().normalize().multiplyScalar(distance));
+    return { position, target, radius, distance, zoom: 1, halfHeight: radius * 1.08 / Math.min(1, aspect) };
+  }
+
+  fitClipping(radius) {
+    this.persp.near = radius / 200;
+    this.persp.far = radius * 400;
+    this.persp.updateProjectionMatrix();
+    this.ortho.near = -radius * 50;
+    this.ortho.far = radius * 50;
+    this.ortho.updateProjectionMatrix();
+    this.controls.minDistance = radius * 0.02;
+    this.controls.maxDistance = radius * 40;
+    this.radius = radius;
+  }
+
+  moveTo(goal, { instant = false } = {}) {
+    if (!goal) return;
+    if (this.camera.isOrthographicCamera && goal.halfHeight) {
+      this.orthoHalf = goal.halfHeight;
+      this.setAspect(this.persp.aspect);
+    }
+    const from = { position: this.camera.position.clone(), target: this.controls.target.clone(), zoom: this.camera.zoom };
+    const to = { position: goal.position, target: goal.target, zoom: goal.zoom ?? this.camera.zoom };
+    if (instant || reduceMotion()) {
+      this.camera.position.copy(to.position);
+      this.controls.target.copy(to.target);
+      if (this.camera.isOrthographicCamera) {
+        this.camera.zoom = to.zoom;
+        this.camera.updateProjectionMatrix();
+      }
+      this.tween = null;
+      this.controls.update();
+    } else this.tween = { from, to, start: performance.now(), duration: 450 };
+    this.dirty = true;
+  }
+
+  frame({ instant = false } = {}) {
+    const direction = this.camera.position.clone().sub(this.controls.target);
+    if (direction.lengthSq() < 1e-12) direction.set(1, 0.55, 1.35);
+    const goal = this.framing(direction);
+    if (goal) this.moveTo(goal, { instant });
+  }
+
+  resetView({ instant = false } = {}) {
+    const goal = this.framing(new THREE.Vector3(...VIEWS.at(-1).dir));
+    if (!goal) return;
+    this.fitClipping(goal.radius);
+    this.home = goal;
+    this.moveTo(goal, { instant });
+  }
+
+  view(name) {
+    const preset = VIEWS.find((v) => v.value === name);
+    const goal = preset && this.framing(new THREE.Vector3(...preset.dir));
+    if (goal) this.moveTo(goal);
+  }
+
+  setProjection(ortho) {
+    if (ortho === this.camera.isOrthographicCamera) return;
+    const target = this.controls.target;
+    const offset = this.camera.position.clone().sub(target);
+    const vfov = THREE.MathUtils.degToRad(this.persp.fov);
+    if (ortho) {
+      const distance = offset.length();
+      this.orthoHalf = distance * Math.tan(vfov / 2);
+      this.ortho.zoom = 1;
+      this.ortho.position.copy(this.persp.position);
+      this.ortho.quaternion.copy(this.persp.quaternion);
+      this.camera = this.ortho;
+    } else {
+      const distance = (this.orthoHalf / this.ortho.zoom) / Math.tan(vfov / 2);
+      this.persp.position.copy(target).add(offset.normalize().multiplyScalar(distance));
+      this.persp.quaternion.copy(this.ortho.quaternion);
+      this.camera = this.persp;
+    }
+    this.setAspect(this.persp.aspect);
+    this.camera.updateProjectionMatrix();
+    this.controls.object = this.camera;
+    this.controls.update();
+    this.tween = null;
+    this.syncToolbar();
+    this.dirty = true;
+  }
+
+  orbit(dTheta, dPhi) {
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const spherical = new THREE.Spherical().setFromVector3(offset);
+    spherical.theta += dTheta;
+    spherical.phi = THREE.MathUtils.clamp(spherical.phi + dPhi, 0.01, Math.PI - 0.01);
+    offset.setFromSpherical(spherical);
+    this.moveTo({ position: this.controls.target.clone().add(offset), target: this.controls.target.clone() });
+  }
+
+  pan(dx, dy) {
+    const distance = this.camera.isOrthographicCamera ? this.orthoHalf / this.camera.zoom : this.camera.position.distanceTo(this.controls.target) * Math.tan(THREE.MathUtils.degToRad(this.persp.fov) / 2);
+    const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrix, 0).multiplyScalar(dx * distance * 0.2);
+    const up = new THREE.Vector3().setFromMatrixColumn(this.camera.matrix, 1).multiplyScalar(dy * distance * 0.2);
+    const move = right.add(up);
+    this.moveTo({ position: this.camera.position.clone().add(move), target: this.controls.target.clone().add(move) });
+  }
+
+  dolly(factor) {
+    if (this.camera.isOrthographicCamera) return this.moveTo({ position: this.camera.position.clone(), target: this.controls.target.clone(), zoom: this.camera.zoom / factor });
+    const offset = this.camera.position.clone().sub(this.controls.target).multiplyScalar(factor);
+    const len = THREE.MathUtils.clamp(offset.length(), this.controls.minDistance, this.controls.maxDistance);
+    offset.setLength(len);
+    this.moveTo({ position: this.controls.target.clone().add(offset), target: this.controls.target.clone() });
+  }
+
+  // ---- picking ------------------------------------------------------------------------------------
+
+  /** The slot under a point of the stage, and the point in that slot's normalized device coordinates. */
+  pick(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    for (const { slot, viewport, scissor } of this.views(rect.width, rect.height)) {
+      const [sx, , sw] = scissor;
+      if (x < sx || x > sx + sw) continue;
+      const [vx, , vw, vh] = viewport;
+      this.setAspect(vw / vh);
+      const ndc = new THREE.Vector2(((x - vx) / vw) * 2 - 1, -(y / vh) * 2 + 1);
+      return { slot, ndc };
+    }
+    return null;
+  }
+
+  hit(clientX, clientY) {
+    const at = this.pick(clientX, clientY);
+    if (!at?.slot.model) return null;
+    this.raycaster.setFromCamera(at.ndc, this.camera);
+    const visible = (o) => {
+      for (let p = o; p; p = p.parent) if (!p.visible) return false;
+      return true;
+    };
+    const hit = this.raycaster.intersectObject(at.slot.model, true).find((i) => visible(i.object));
+    return hit ? { slot: at.slot, point: hit.point, object: hit.object } : { slot: at.slot, point: null };
+  }
+
+  // ---- labels over the canvas ----------------------------------------------------------------------
+
+  paintLabels() {
+    const all = [];
+    const rect = { width: this.size.width, height: this.size.height };
+    for (const { slot, viewport, scissor } of this.views(rect.width, rect.height)) {
+      if (!slot.model) continue;
+      const [vx, , vw, vh] = viewport;
+      const [sx, , sw] = scissor;
+      this.setAspect(vw / vh);
+      this.camera.updateMatrixWorld();
+      for (const label of slot.labels) {
+        const p = label.at.clone().project(this.camera);
+        const x = vx + ((p.x + 1) / 2) * vw;
+        const y = ((1 - p.y) / 2) * vh;
+        const shown = p.z < 1 && x >= sx && x <= sx + sw && y >= 0 && y <= vh;
+        all.push({ label, x, y, shown });
+      }
+    }
+    while (this.labelLayer.children.length < all.length) this.labelLayer.append(h('span', { class: 'vw-label num' }));
+    [...this.labelLayer.children].forEach((el, i) => {
+      const item = all[i];
+      el.hidden = !item?.shown;
+      if (!item?.shown) return;
+      el.textContent = item.label.text;
+      el.className = `vw-label num vw-label-${item.label.kind}`;
+      el.style.transform = `translate(${Math.round(item.x)}px, ${Math.round(item.y)}px) translate(-50%, -50%)`;
+    });
+  }
+
+  layoutStatus() {
+    const width = this.size?.width ?? 1;
+    const views = this.views();
+    for (const { slot, scissor } of views) {
+      const [sx, , sw] = scissor;
+      slot.status.style.left = `${(sx / width) * 100}%`;
+      slot.status.style.width = `${(sw / width) * 100}%`;
+    }
+    const comparing = this.comparing();
+    this.b.status.hidden ||= !comparing;
+    this.a.caption.hidden = !comparing || !this.a.source;
+    this.b.caption.hidden = !comparing || !this.b.source;
+    this.splitter.hidden = !comparing || this.settings.layout !== 'split';
+    this.splitter.style.left = `${this.split * 100}%`;
+    this.splitter.setAttribute('aria-valuenow', String(Math.round(this.split * 100)));
+    this.stage.classList.toggle('is-side', comparing && this.settings.layout === 'side');
+  }
+
+  // ---- slots ------------------------------------------------------------------------------------------
+
+  onSlotReady(slot) {
+    if (this.closed) return;
+    slot.applyMode(this.settings.mode);
+    slot.buildHelpers(this.settings, this.theme);
+    const firstModel = !this.home;
+    if (firstModel || slot === this.a) this.resetView({ instant: firstModel });
+    else this.fitClipping(Math.max(this.radius ?? 0, this.framing(new THREE.Vector3(0, 0, 1))?.radius ?? 0));
+    if (slot.mixer) {
+      const name = this.clipName ?? slot.info.animations[0]?.name;
+      slot.playClip(name, { play: false });
+      if (slot === this.a && !this.clipName) {
+        this.clipName = name;
+        this.playing = !reduceMotion();
+      }
+      if (slot.action) slot.action.paused = false;
+    }
+    this.resize();
+    this.onSlotChanged(slot);
+  }
+
+  onSlotChanged() {
+    if (this.closed) return;
+    this.syncTop();
+    this.syncToolbar();
+    this.renderAnimationBar();
+    this.renderPanel();
+    this.layoutStatus();
+    this.dirty = true;
+  }
+
+  setCompare(source) {
+    if (!source) {
+      this.b.unload();
+      this.onSlotChanged(this.b);
+      return;
+    }
+    if (this.b.source?.id === source.id) return;
+    this.b.load(source);
+    this.onSlotChanged(this.b);
+  }
+
+  chooseSource(side, id) {
+    const source = this.sources.find((s) => s.id === id);
+    if (!source) return;
+    const slot = side === 'a' ? this.a : this.b;
+    const other = side === 'a' ? this.b : this.a;
+    if (other.source?.id === id) {
+      // Picking the other side's model: swap them.
+      const mine = slot.source;
+      this.swap();
+      if (!mine) return;
+      return;
+    }
+    slot.load(source);
+    this.onSlotChanged(slot);
+  }
+
+  swap() {
+    [this.a, this.b] = [this.b, this.a];
+    this.a.side = 'a';
+    this.b.side = 'b';
+    this.a.caption.className = 'vw-caption vw-caption-a';
+    this.b.caption.className = 'vw-caption vw-caption-b';
+    this.onSlotChanged(this.a);
+  }
+
+  // ---- settings ------------------------------------------------------------------------------------
+
+  set(patch) {
+    Object.assign(this.settings, patch);
+    saveSettings(this.settings);
+    if ('mode' in patch) for (const slot of [this.a, this.b]) slot.applyMode(this.settings.mode);
+    if (['grid', 'axes', 'bounds', 'dimensions'].some((k) => k in patch)) for (const slot of [this.a, this.b]) slot.buildHelpers(this.settings, this.theme);
+    if (['env', 'envRotation', 'exposure', 'toneMapping', 'background', 'bgColor', 'shadow', 'shadowOpacity'].some((k) => k in patch)) this.applyLook();
+    if ('fov' in patch) {
+      this.persp.fov = this.settings.fov;
+      this.persp.updateProjectionMatrix();
+    }
+    if ('autoRotate' in patch) this.controls.autoRotate = this.settings.autoRotate;
+    if ('layout' in patch) {
+      this.resize();
+      this.frame();
+    }
+    this.syncToolbar();
+    this.dirty = true;
+  }
+
+  // ---- DOM ------------------------------------------------------------------------------------------
+
+  buildDom() {
+    const titleId = `vw-title-${Math.random().toString(36).slice(2, 8)}`;
+    this.titleEl = h('h2', { class: 'vw-title', id: titleId, text: this.title });
+    this.originEl = h('p', { class: 'vw-origin' });
+    this.sourceBox = h('div', { class: 'vw-sources' });
+    this.fullscreenBtn = iconButton('expand', 'Full screen', () => this.toggleFullscreen(), { title: 'Full screen (Shift F)' });
+    this.shotBtn = iconButton('camera', 'Screenshot', (event) => this.toggleShot(event), { title: 'Screenshot (P)', attrs: { 'aria-haspopup': 'dialog', 'aria-expanded': 'false' } });
+    this.helpBtn = iconButton('help', 'Keyboard shortcuts', (event) => this.toggleHelp(event), { title: 'Keyboard shortcuts (?)', attrs: { 'aria-haspopup': 'dialog', 'aria-expanded': 'false' } });
+    this.sheetBtn = iconButton('sliders', 'Controls', () => this.toggleSheet(), { class: 'vw-sheet-btn', attrs: { 'aria-expanded': 'false' } });
+    this.closeBtn = iconButton('close', 'Close viewer', () => this.close(), { title: 'Close (Esc)' });
+    const top = h(
+      'header',
+      { class: 'vw-top' },
+      h('div', { class: 'vw-heading' }, this.titleEl, this.originEl),
+      this.sourceBox,
+      h('div', { class: 'vw-actions' }, this.shotBtn, this.fullscreenBtn, this.helpBtn, this.sheetBtn, this.closeBtn),
+    );
+
+    this.canvas = h('canvas', { class: 'vw-canvas' });
+    this.labelLayer = h('div', { class: 'vw-labels', 'aria-hidden': 'true' });
+    this.splitter = h('div', {
+      class: 'vw-splitter',
+      role: 'slider',
+      tabindex: '0',
+      'aria-label': 'Divide the comparison',
+      'aria-valuemin': '5',
+      'aria-valuemax': '95',
+      'aria-valuenow': '50',
+      hidden: true,
+    }, h('span', { class: 'vw-splitter-knob' }, icon('swap', 16)));
+    this.hint = h('div', { class: 'vw-hint', hidden: true, role: 'status' });
+    this.toolbar = h('div', { class: 'vw-toolbar', role: 'toolbar', 'aria-label': 'View' });
+    this.animBar = h('div', { class: 'vw-anim', hidden: true });
+    this.stage = h(
+      'div',
+      { class: 'vw-stage', tabindex: '0', 'aria-label': `${this.title}, 3D view. Drag to turn, scroll or pinch to zoom, right-drag to move. Press ? for shortcuts.` },
+      this.canvas,
+      this.labelLayer,
+      this.splitter,
+      this.hint,
+      h('div', { class: 'vw-dock' }, this.animBar, this.toolbar),
+    );
+    this.tabs = h('div', { class: 'vw-tabs', role: 'tablist', 'aria-label': 'Panels' });
+    this.panelBody = h('div', { class: 'vw-panel-body', role: 'tabpanel', tabindex: '-1' });
+    this.panelEl = h('aside', { class: 'vw-panel', 'aria-label': 'Controls' }, h('div', { class: 'vw-grab', 'aria-hidden': 'true' }), this.tabs, this.panelBody);
+    this.root = h(
+      'div',
+      { class: 'vw-root', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId },
+      top,
+      h('div', { class: 'vw-body' }, this.stage, this.panelEl),
+    );
+    this.tab = 'look';
+    this.buildToolbar();
+    this.bindStage();
+    // Keys are heard on the document while the viewer is open, so they work even when focus has
+    // dropped to <body>. The dropdown lists handle their own keys.
+    const onKey = (event) => !event.target.closest?.('.dd-list') && (this.root.contains(event.target) || event.target === document.body) && this.onKey(event);
+    document.addEventListener('keydown', onKey);
+    this.cleanups.push(() => document.removeEventListener('keydown', onKey));
+    this.renderTabs();
+    // On phones the file pickers live at the top of the sheet; the top bar keeps only the title.
+    const narrow = matchMedia('(max-width: 760px)');
+    const place = () => (narrow.matches ? this.panelEl.insertBefore(this.sourceBox, this.tabs) : top.insertBefore(this.sourceBox, top.querySelector('.vw-actions')));
+    place();
+    narrow.addEventListener('change', place);
+    this.cleanups.push(() => narrow.removeEventListener('change', place));
+  }
+
+  stageMessage(text) {
+    this.stage.append(h('div', { class: 'vw-status is-error vw-status-wide', role: 'alert' }, h('p', { class: 'vw-status-title', text: 'The viewer can’t show this' }), h('p', { class: 'vw-status-meta', text })));
+  }
+
+  inertPage() {
+    this.inerted = [];
+    for (const el of document.body.children) {
+      if (el === this.root || el.classList.contains('dd-list') || el.inert) continue;
+      el.inert = true;
+      this.inerted.push(el);
+    }
+  }
+
+  // Top bar: the model's name, where the file came from, and which file(s) are shown.
+  syncTop() {
+    if (this.closed) return;
+    const comparing = this.comparing();
+    this.originEl.textContent = comparing ? 'Comparing two files with the camera linked' : this.a?.originText() ?? '';
+    const restore = keepFocus(this.sourceBox);
+    this.sourceBox.replaceChildren();
+    const many = this.sources.length > 1;
+    const options = (side) =>
+      this.sources.map((s) => ({ value: s.id, label: s.label, hint: s.detail }));
+    if (many) {
+      const pickA = dropdown({ label: comparing ? 'Left' : 'Showing', value: this.a?.source?.id ?? null, options: options('a'), size: 'small', onChange: (id) => this.chooseSource('a', id) });
+      if (comparing) this.sourceBox.append(h('span', { class: 'vw-side-tag', text: 'Left' }));
+      this.sourceBox.append(pickA);
+      if (comparing) {
+        const pickB = dropdown({ label: 'Right', value: this.b.source?.id ?? null, options: options('b'), size: 'small', onChange: (id) => this.chooseSource('b', id) });
+        const layout = h(
+          'div',
+          { class: 'vw-seg', role: 'group', 'aria-label': 'Comparison layout' },
+          h('button', { type: 'button', 'aria-pressed': String(this.settings.layout === 'split'), text: 'Split', onclick: () => this.set({ layout: 'split' }) || this.syncTop() }),
+          h('button', { type: 'button', 'aria-pressed': String(this.settings.layout === 'side'), text: 'Side by side', onclick: () => this.set({ layout: 'side' }) || this.syncTop() }),
+        );
+        this.sourceBox.append(h('span', { class: 'vw-side-tag', text: 'Right' }), pickB, layout);
+      }
+      this.sourceBox.append(
+        h('button', {
+          type: 'button',
+          class: 'btn vw-compare-btn',
+          'aria-pressed': String(comparing),
+          title: 'Compare (C)',
+          onclick: () => this.toggleCompare(),
+        }, icon('compare', 16), comparing ? 'Stop comparing' : 'Compare'),
+      );
+    } else if (this.a?.source) {
+      this.sourceBox.append(h('span', { class: 'vw-source-name', text: this.a.source.label }));
+    }
+    restore();
+    const full = Boolean(document.fullscreenElement);
+    this.fullscreenBtn.replaceChildren(icon(full ? 'shrink' : 'expand'));
+    this.fullscreenBtn.setAttribute('aria-label', full ? 'Leave full screen' : 'Full screen');
+  }
+
+  toggleCompare() {
+    if (this.comparing()) return this.setCompare(null);
+    const other = this.sources.find((s) => s.id !== this.a.source?.id);
+    if (other) this.setCompare(other);
+  }
+
+  buildToolbar() {
+    this.viewMenu = dropdown({
+      label: 'Camera view',
+      text: 'View',
+      mode: 'menu',
+      size: 'small',
+      className: 'vw-dd',
+      options: [
+        ...VIEWS.map((v) => ({ value: v.value, label: v.label, hint: `Key ${v.key}` })),
+        { value: 'frame', label: 'Frame the model', hint: 'Key F', separator: true },
+        { value: 'reset', label: 'Reset view', hint: 'Key R' },
+      ],
+      onChange: (value) => (value === 'frame' ? this.frame() : value === 'reset' ? this.resetView() : this.view(value)),
+    });
+    this.modeMenu = dropdown({
+      label: 'Render mode',
+      value: this.settings.mode,
+      size: 'small',
+      className: 'vw-dd',
+      options: MODES,
+      onChange: (mode) => this.set({ mode }),
+    });
+    this.projBtn = h('button', { type: 'button', class: 'vw-tbtn', 'aria-pressed': 'false', title: 'Orthographic (O)', onclick: () => this.setProjection(!this.camera.isOrthographicCamera) });
+    this.rotateBtn = h('button', { type: 'button', class: 'vw-tbtn', 'aria-pressed': 'false', title: 'Turn by itself (A)', 'aria-label': 'Turn by itself', onclick: () => this.set({ autoRotate: !this.settings.autoRotate }) }, icon('rotate'));
+    this.wireBtn = h('button', { type: 'button', class: 'vw-tbtn', 'aria-pressed': 'false', title: 'Wireframe over the model (W)', 'aria-label': 'Wireframe overlay', onclick: () => this.set({ wire: !this.settings.wire }) }, icon('wire'));
+    this.measureBtn = h('button', { type: 'button', class: 'vw-tbtn', 'aria-pressed': 'false', title: 'Measure between two points (T)', 'aria-label': 'Measure', onclick: () => this.toggleMeasure() }, icon('ruler'));
+    this.resetBtn = h('button', { type: 'button', class: 'vw-tbtn vw-reset', title: 'Reset view (R)', 'aria-label': 'Reset view', onclick: () => this.resetView() }, icon('reset'));
+    this.toolbar.append(this.viewMenu, this.resetBtn, this.projBtn, this.rotateBtn, h('span', { class: 'vw-tsep', 'aria-hidden': 'true' }), this.modeMenu, this.wireBtn, this.measureBtn);
+  }
+
+  syncToolbar() {
+    if (!this.projBtn) return;
+    const ortho = Boolean(this.camera?.isOrthographicCamera);
+    this.projBtn.replaceChildren(icon(ortho ? 'ortho' : 'perspective'));
+    this.projBtn.setAttribute('aria-pressed', String(ortho));
+    this.projBtn.setAttribute('aria-label', ortho ? 'Orthographic: on' : 'Orthographic: off');
+    this.rotateBtn.setAttribute('aria-pressed', String(this.settings.autoRotate));
+    this.wireBtn.setAttribute('aria-pressed', String(this.settings.wire));
+    this.wireBtn.disabled = this.settings.mode === 'wireframe';
+    this.measureBtn.setAttribute('aria-pressed', String(this.measuring));
+    this.modeMenu.setValue(this.settings.mode);
+  }
+
+  bindStage() {
+    let down = null;
+    this.canvas.addEventListener('pointerdown', (event) => {
+      down = { x: event.clientX, y: event.clientY, t: performance.now() };
+    });
+    this.canvas.addEventListener('pointerup', (event) => {
+      if (!down || !this.measuring) return;
+      const still = Math.hypot(event.clientX - down.x, event.clientY - down.y) < 5 && performance.now() - down.t < 600;
+      down = null;
+      if (!still) return;
+      const found = this.hit(event.clientX, event.clientY);
+      if (!found?.point) return this.say('Click on the model itself to place a point.');
+      const distance = found.slot.addMeasurePoint(found.point, this.theme);
+      this.say(distance == null ? 'Now click a second point.' : `${length(distance)} between the two points. Click again to start another.`);
+      this.dirty = true;
+    });
+    this.canvas.addEventListener('dblclick', (event) => {
+      if (this.measuring) return;
+      const found = this.hit(event.clientX, event.clientY);
+      if (!found) return;
+      if (!found.point) return this.frame();
+      // Focus on that point: keep the camera's distance and angle, move what it looks at.
+      const offset = this.camera.position.clone().sub(this.controls.target).multiplyScalar(0.7);
+      this.moveTo({ position: found.point.clone().add(offset), target: found.point.clone() });
+    });
+
+    // The split divider: drag it, or use the arrow keys.
+    const moveSplit = (clientX) => {
+      const rect = this.stage.getBoundingClientRect();
+      this.split = THREE.MathUtils.clamp((clientX - rect.left) / rect.width, 0.05, 0.95);
+      this.layoutStatus();
+      this.dirty = true;
+    };
+    this.splitter.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      this.splitter.setPointerCapture(event.pointerId);
+      this.splitter.classList.add('is-dragging');
+      const move = (e) => moveSplit(e.clientX);
+      const up = () => {
+        this.splitter.classList.remove('is-dragging');
+        this.splitter.removeEventListener('pointermove', move);
+        this.splitter.removeEventListener('pointerup', up);
+        this.splitter.removeEventListener('pointercancel', up);
+      };
+      this.splitter.addEventListener('pointermove', move);
+      this.splitter.addEventListener('pointerup', up);
+      this.splitter.addEventListener('pointercancel', up);
+    });
+    this.splitter.addEventListener('keydown', (event) => {
+      const step = event.shiftKey ? 0.1 : 0.02;
+      const keys = { ArrowLeft: -step, ArrowRight: step, Home: -1, End: 1 };
+      if (!(event.key in keys)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.split = THREE.MathUtils.clamp(this.split + keys[event.key], 0.05, 0.95);
+      this.layoutStatus();
+      this.dirty = true;
+    });
+  }
+
+  say(text) {
+    this.hint.hidden = false;
+    this.hint.replaceChildren(
+      ...[
+        h('span', { text }),
+        this.measuring && h('button', { type: 'button', class: 'btn btn-text', text: 'Clear', onclick: () => this.clearMeasures() }),
+        this.measuring && h('button', { type: 'button', class: 'btn btn-text', text: 'Done', onclick: () => this.toggleMeasure(false) }),
+      ].filter(Boolean),
+    );
+  }
+
+  clearMeasures() {
+    this.a.clearMeasures();
+    this.b.clearMeasures();
+    this.say('Click two points on the model to measure between them.');
+    this.dirty = true;
+  }
+
+  toggleMeasure(on = !this.measuring) {
+    this.measuring = on;
+    this.stage.classList.toggle('is-measuring', on);
+    if (on) {
+      this.set({ autoRotate: false });
+      this.say('Click two points on the model to measure between them.');
+    } else {
+      // Measurements belong to measuring: leaving it clears them, so nothing lingers on the model.
+      this.a.clearMeasures();
+      this.b.clearMeasures();
+      this.hint.hidden = true;
+      this.dirty = true;
+    }
+    this.syncToolbar();
+  }
+
+  // ---- animation ----------------------------------------------------------------------------------
+
+  renderAnimationBar() {
+    const slot = this.a;
+    const clips = slot.info?.animations ?? [];
+    this.animBar.hidden = !clips.length;
+    if (!clips.length) return this.animBar.replaceChildren();
+    const play = h('button', { type: 'button', class: 'vw-tbtn', 'aria-label': this.playing ? 'Pause' : 'Play', title: 'Play or pause (Space)', onclick: () => this.togglePlay() }, icon(this.playing ? 'pause' : 'play'));
+    const clip = dropdown({
+      label: 'Animation',
+      value: this.clipName,
+      size: 'small',
+      className: 'vw-dd',
+      options: clips.map((c) => ({ value: c.name, label: c.name, hint: `${c.duration.toFixed(1)} s` })),
+      onChange: (name) => {
+        this.clipName = name;
+        for (const s of [this.a, this.b]) s.playClip(name, { play: this.playing });
+        this.paintScrubber();
+        this.dirty = true;
+      },
+    });
+    this.scrubber = h('input', {
+      type: 'range',
+      class: 'vw-range vw-scrub',
+      min: '0',
+      max: '1000',
+      value: '0',
+      'aria-label': 'Animation time',
+      oninput: () => {
+        const action = this.a.action;
+        if (!action) return;
+        const t = (Number(this.scrubber.value) / 1000) * action.getClip().duration;
+        for (const s of [this.a, this.b]) {
+          if (!s.action) continue;
+          s.action.time = Math.min(t, s.action.getClip().duration);
+          s.mixer.update(0);
+          s.shadowDirty = true;
+        }
+        this.paintScrubber(true);
+        this.dirty = true;
+      },
+    });
+    this.timeEl = h('span', { class: 'vw-time num' });
+    const speed = dropdown({
+      label: 'Speed',
+      value: this.speed,
+      size: 'small',
+      className: 'vw-dd vw-dd-speed',
+      options: [0.25, 0.5, 1, 1.5, 2].map((v) => ({ value: v, label: `${v}×` })),
+      onChange: (v) => (this.speed = v),
+    });
+    this.playBtn = play;
+    this.animBar.replaceChildren(play, clips.length > 1 ? clip : h('span', { class: 'vw-clip-name', text: clips[0].name }), this.scrubber, this.timeEl, speed);
+    this.paintScrubber();
+  }
+
+  togglePlay() {
+    if (!this.a.action) return;
+    this.playing = !this.playing;
+    for (const s of [this.a, this.b]) if (s.action) s.action.paused = !this.playing;
+    this.playBtn?.replaceChildren(icon(this.playing ? 'pause' : 'play'));
+    this.playBtn?.setAttribute('aria-label', this.playing ? 'Pause' : 'Play');
+  }
+
+  paintScrubber(fromInput = false) {
+    const action = this.a.action;
+    if (!action || !this.scrubber) return;
+    const duration = action.getClip().duration || 1;
+    const t = action.time % duration;
+    if (!fromInput) this.scrubber.value = String(Math.round((t / duration) * 1000));
+    this.timeEl.textContent = `${seconds(t)} / ${seconds(duration)}`;
+  }
+
+  // ---- the panel: Look · Info · Scene -------------------------------------------------------------
+
+  renderTabs() {
+    const tabs = [
+      ['look', 'Look'],
+      ['info', 'Info'],
+      ['scene', 'Scene'],
+    ];
+    if (this.tabs.children.length) {
+      // Update in place, so the tab that has focus keeps it.
+      for (const el of this.tabs.children) {
+        const selected = el.id === `vw-tab-${this.tab}`;
+        el.setAttribute('aria-selected', String(selected));
+        el.tabIndex = selected ? 0 : -1;
+      }
+      this.panelBody.setAttribute('aria-labelledby', `vw-tab-${this.tab}`);
+      return;
+    }
+    this.tabs.replaceChildren(
+      ...tabs.map(([id, label]) =>
+        h('button', {
+          type: 'button',
+          role: 'tab',
+          class: 'vw-tab',
+          id: `vw-tab-${id}`,
+          'aria-selected': String(this.tab === id),
+          tabindex: this.tab === id ? '0' : '-1',
+          text: label,
+          onclick: () => this.showTab(id),
+          onkeydown: (event) => {
+            const i = tabs.findIndex(([t]) => t === id);
+            const next = event.key === 'ArrowRight' ? i + 1 : event.key === 'ArrowLeft' ? i - 1 : null;
+            if (next === null) return;
+            event.preventDefault();
+            const [target] = tabs[(next + tabs.length) % tabs.length];
+            this.showTab(target);
+            this.tabs.querySelector(`#vw-tab-${target}`)?.focus();
+          },
+        }),
+      ),
+    );
+    this.panelBody.setAttribute('aria-labelledby', `vw-tab-${this.tab}`);
+  }
+
+  showTab(id) {
+    this.tab = id;
+    this.renderTabs();
+    this.renderPanel();
+    this.panelBody.scrollTop = 0;
+  }
+
+  renderPanel() {
+    if (this.closed) return;
+    const body = this.tab === 'look' ? this.lookPanel() : this.tab === 'info' ? this.infoPanel() : this.scenePanel();
+    keepFocus(this.panelBody, () => this.panelBody.replaceChildren(...[].concat(body).filter(Boolean)));
+  }
+
+  lookPanel() {
+    const s = this.settings;
+    const range = ({ label, min, max, step, value, format, onInput }) => {
+      const out = h('output', { class: 'vw-out num', text: format(value) });
+      const input = h('input', {
+        type: 'range',
+        class: 'vw-range',
+        min: String(min),
+        max: String(max),
+        step: String(step),
+        value: String(value),
+        'aria-label': label,
+        oninput: () => {
+          out.textContent = format(Number(input.value));
+          onInput(Number(input.value));
+        },
+      });
+      return h('div', { class: 'vw-field' }, h('div', { class: 'vw-field-head' }, h('span', { text: label }), out), input);
+    };
+    const toggle = (label, key, hint) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          role: 'switch',
+          class: 'vw-switch',
+          'aria-checked': String(Boolean(s[key])),
+          onclick: (event) => {
+            this.set({ [key]: !s[key] });
+            event.currentTarget.setAttribute('aria-checked', String(Boolean(s[key])));
+            if (key === 'shadow') this.renderPanel();
+          },
+        },
+        h('span', { class: 'vw-switch-words' }, h('span', { text: label }), hint && h('span', { class: 'vw-muted', text: hint })),
+        h('span', { class: 'vw-switch-track', 'aria-hidden': 'true' }, h('i')),
+      );
+    const pick = (label, value, options, onChange) => h('div', { class: 'vw-field' }, h('span', { class: 'vw-field-label', text: label }), dropdown({ label, value, options, onChange, size: 'small', className: 'vw-dd vw-dd-wide' }));
+    const colour = h('input', { type: 'color', class: 'vw-color', value: s.bgColor, 'aria-label': 'Background colour', oninput: (event) => this.set({ bgColor: event.target.value }) });
+    const gridNote = this.a.gridCell ? `Squares of ${length(this.a.gridCell)}` : null;
+    return [
+      h(
+        'section',
+        { class: 'vw-section' },
+        h('h3', { text: 'Lighting' }),
+        pick('Environment', s.env, Object.entries(ENVIRONMENTS).map(([value, e]) => ({ value, label: e.label, hint: e.hint })), (env) => this.set({ env })),
+        range({ label: 'Rotate the light', min: 0, max: 360, step: 1, value: s.envRotation, format: (v) => `${v}°`, onInput: (v) => this.set({ envRotation: v }) }),
+        range({ label: 'Exposure', min: -3, max: 3, step: 0.1, value: s.exposure, format: (v) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(1)} EV`, onInput: (v) => this.set({ exposure: v }) }),
+        pick('Tone mapping', s.toneMapping, Object.entries(TONE_MAPPINGS).map(([value, t]) => ({ value, label: t.label, hint: t.hint })), (toneMapping) => this.set({ toneMapping })),
+      ),
+      h(
+        'section',
+        { class: 'vw-section' },
+        h('h3', { text: 'Background and ground' }),
+        pick('Background', s.background, Object.entries(BACKGROUNDS).map(([value, label]) => ({ value, label, hint: value === 'transparent' ? 'For screenshots' : null })), (background) => {
+          this.set({ background });
+          this.renderPanel();
+        }),
+        s.background === 'color' && h('label', { class: 'vw-field vw-field-row' }, h('span', { text: 'Colour' }), colour),
+        toggle('Ground shadow', 'shadow'),
+        s.shadow && range({ label: 'Shadow strength', min: 0, max: 1, step: 0.05, value: s.shadowOpacity, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => this.set({ shadowOpacity: v }) }),
+      ),
+      h(
+        'section',
+        { class: 'vw-section' },
+        h('h3', { text: 'Camera' }),
+        range({
+          label: 'Field of view',
+          min: 10,
+          max: 90,
+          step: 1,
+          value: s.fov,
+          format: (v) => `${v}°`,
+          onInput: (v) => this.set({ fov: v }),
+        }),
+        h('p', { class: 'vw-muted', text: 'Narrow looks like a long lens, wide exaggerates depth. Orthographic (O) removes perspective altogether.' }),
+      ),
+      h(
+        'section',
+        { class: 'vw-section' },
+        h('h3', { text: 'Helpers' }),
+        toggle('Grid', 'grid', gridNote),
+        toggle('Axes', 'axes', 'X red, Y green, Z blue, at the origin'),
+        toggle('Bounding box', 'bounds'),
+        toggle('Dimensions', 'dimensions', 'Width, height and depth of the box'),
+      ),
+      h('button', { type: 'button', class: 'btn btn-text vw-reset-look', text: 'Reset the look', onclick: () => (this.set({ ...Object.fromEntries(REMEMBERED.filter((k) => k !== 'layout').map((k) => [k, DEFAULTS[k]])) }), this.renderPanel()) }),
+    ];
+  }
+
+  infoPanel() {
+    const slots = [this.a, this.b].filter((s) => s.source);
+    const ready = slots.filter((s) => s.info);
+    if (!ready.length) return h('p', { class: 'vw-muted vw-pad', text: slots.some((s) => s.state === 'loading') ? 'The numbers appear once the model is loaded.' : 'Nothing loaded.' });
+    const both = ready.length === 2;
+    const row = (label, get, { better, fmt = (v) => v } = {}) => {
+      const values = ready.map((s) => get(s.info, s));
+      let delta = null;
+      if (both && typeof values[0] === 'number' && typeof values[1] === 'number' && values[0] > 0 && values[0] !== values[1]) {
+        const pct = Math.round(((values[1] - values[0]) / values[0]) * 100);
+        delta = h('span', { class: `vw-delta${better === 'less' && pct < 0 ? ' is-less' : ''}`, text: `${pct > 0 ? '+' : '−'}${Math.abs(pct)}%` });
+      }
+      return h('tr', {}, h('th', { scope: 'row', text: label }), ...values.map((v, i) => h('td', { class: 'num' }, v == null || v === '' ? '—' : fmt(v), i === 1 ? delta : null)));
+    };
+    const size = (info) => `${length(info.size.x)} × ${length(info.size.y)} × ${length(info.size.z)}`;
+    const summary = h(
+      'table',
+      { class: `vw-table${both ? ' is-two' : ''}` },
+      both && h('thead', {}, h('tr', {}, h('td'), ...ready.map((s) => h('th', { scope: 'col', text: s.source.label })))),
+      h(
+        'tbody',
+        {},
+        row('File size', (i) => i.fileBytes, { better: 'less', fmt: bytes }),
+        row('Format', (i) => (i.version ? `${i.container} · glTF ${i.version}` : i.container)),
+        row('Triangles', (i) => i.stats.triangles, { better: 'less', fmt: count }),
+        row('Vertices', (i) => i.stats.vertices, { better: 'less', fmt: count }),
+        row('Meshes', (i) => i.stats.meshes, { fmt: count }),
+        row('Nodes', (i) => i.stats.nodes, { fmt: count }),
+        row('Materials', (i) => i.materials.length, { fmt: count }),
+        row('Textures', (i) => i.textures.length, { fmt: count }),
+        row('Texture memory', (i) => Math.round(i.gpuBytes), { better: 'less', fmt: (v) => `≈ ${bytes(v)}` }),
+        row('Animations', (i) => i.animations.length, { fmt: count }),
+        (ready.some((s) => s.info.stats.skinned) || ready.some((s) => s.info.stats.morphs)) && row('Rigged', (i) => [i.stats.skinned && `${i.stats.skinned} skinned`, i.stats.morphs && `${i.stats.morphs} with morphs`].filter(Boolean).join(', ') || 'No'),
+        row('Size (W × H × D)', (i) => size(i)),
+        row('Made with', (i) => i.generator ?? '—'),
+      ),
+    );
+    const sections = [h('section', { class: 'vw-section' }, h('h3', { text: 'Model' }), summary, h('p', { class: 'vw-muted', text: 'Sizes assume glTF’s unit, the metre. Texture memory is what the graphics card holds, mipmaps included.' }))];
+    for (const slot of ready) {
+      const { info } = slot;
+      const prefix = both ? `${slot.source.label}: ` : '';
+      sections.push(
+        h(
+          'section',
+          { class: 'vw-section' },
+          h('h3', { text: `${prefix}Textures` }),
+          info.textures.length
+            ? h(
+                'ul',
+                { class: 'vw-list' },
+                info.textures.map((t) =>
+                  h(
+                    'li',
+                    { class: 'vw-tex' },
+                    h('span', { class: 'vw-tex-name', title: t.name, text: t.name }),
+                    h('span', { class: 'vw-muted', text: t.slots.join(', ') }),
+                    h('span', { class: 'num vw-tex-facts', text: [t.width && `${t.width} × ${t.height}`, t.format, t.byteLength ? bytes(t.byteLength) : null].filter(Boolean).join(' · ') }),
+                  ),
+                ),
+              )
+            : h('p', { class: 'vw-muted', text: 'No textures.' }),
+        ),
+      );
+      if (info.animations.length) {
+        sections.push(h('section', { class: 'vw-section' }, h('h3', { text: `${prefix}Animations` }), h('ul', { class: 'vw-list' }, info.animations.map((a) => h('li', { class: 'vw-row' }, h('span', { text: a.name }), h('span', { class: 'num vw-muted', text: `${a.duration.toFixed(2)} s` }))))));
+      }
+      const ext = [...new Set([...info.extensionsUsed, ...info.extensionsRequired])];
+      sections.push(
+        h(
+          'section',
+          { class: 'vw-section' },
+          h('h3', { text: `${prefix}glTF extensions` }),
+          ext.length ? h('ul', { class: 'vw-chips' }, ext.map((e) => h('li', { class: info.extensionsRequired.includes(e) ? 'is-required' : '', title: info.extensionsRequired.includes(e) ? 'Required to read the file' : 'Used', text: e }))) : h('p', { class: 'vw-muted', text: 'None: plain glTF 2.0.' }),
+          h('p', { class: 'vw-muted', text: slot.originText() }),
+        ),
+      );
+    }
+    return sections;
+  }
+
+  scenePanel() {
+    const comparing = this.comparing();
+    const slot = comparing && this.sceneSide === 'b' ? this.b : this.a;
+    const out = [];
+    if (comparing) {
+      out.push(
+        h(
+          'div',
+          { class: 'vw-seg vw-seg-wide', role: 'group', 'aria-label': 'Which file' },
+          [this.a, this.b].map((s, i) =>
+            h('button', { type: 'button', 'aria-pressed': String(s === slot), text: s.source?.label ?? (i ? 'Right' : 'Left'), onclick: () => ((this.sceneSide = i ? 'b' : 'a'), this.renderPanel()) }),
+          ),
+        ),
+      );
+    }
+    if (!slot.model) return [...out, h('p', { class: 'vw-muted vw-pad', text: 'The scene appears once the model is loaded.' })];
+    const highlight = (meshes, button) => {
+      const same = slot.highlighted.size && meshes.length === slot.highlighted.size && meshes.every((m) => slot.highlighted.has(m));
+      for (const other of [this.a, this.b]) other.highlight([]);
+      this.panelBody.querySelectorAll('[aria-current="true"]').forEach((el) => el.removeAttribute('aria-current'));
+      if (!same) {
+        slot.highlight(meshes);
+        button?.setAttribute('aria-current', 'true');
+      }
+      this.dirty = true;
+    };
+    const meshesOf = (object) => {
+      const list = [];
+      object.traverse((o) => o.isMesh && list.push(o));
+      return list;
+    };
+
+    // Nodes.
+    const tree = h('ul', { class: 'vw-tree', role: 'tree', 'aria-label': 'Nodes' });
+    const nodeEl = (object, depth) => {
+      const children = object.children.filter((c) => !c.isBone || depth < 1);
+      const kind = object.isSkinnedMesh ? 'Skinned mesh' : object.isMesh ? 'Mesh' : object.isBone ? 'Bone' : object.isCamera ? 'Camera' : object.isLight ? 'Light' : object.children.length ? 'Group' : 'Node';
+      const list = h('ul', { role: 'group', hidden: depth >= 1 });
+      let built = false;
+      const build = () => {
+        if (built) return;
+        built = true;
+        const shown = children.slice(0, 300);
+        list.append(...shown.map((c) => nodeEl(c, depth + 1)));
+        if (children.length > shown.length) list.append(h('li', { class: 'vw-muted vw-tree-more', text: `…and ${children.length - shown.length} more` }));
+      };
+      if (depth < 1) build();
+      const expand = children.length
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: 'vw-twist',
+              'aria-label': `Show what ${object.name || kind} holds`,
+              'aria-expanded': String(depth < 1),
+              onclick: (event) => {
+                const open = event.currentTarget.getAttribute('aria-expanded') !== 'true';
+                event.currentTarget.setAttribute('aria-expanded', String(open));
+                build();
+                list.hidden = !open;
+              },
+            },
+            icon('chevron', 14),
+          )
+        : h('span', { class: 'vw-twist-gap' });
+      const eye = h(
+        'button',
+        {
+          type: 'button',
+          class: 'vw-eye',
+          'aria-pressed': String(object.visible),
+          'aria-label': `${object.visible ? 'Hide' : 'Show'} ${object.name || kind}`,
+          onclick: (event) => {
+            object.visible = !object.visible;
+            event.currentTarget.setAttribute('aria-pressed', String(object.visible));
+            event.currentTarget.setAttribute('aria-label', `${object.visible ? 'Hide' : 'Show'} ${object.name || kind}`);
+            event.currentTarget.replaceChildren(icon(object.visible ? 'eye' : 'eyeOff', 16));
+            slot.shadowDirty = true;
+            this.dirty = true;
+          },
+        },
+        icon(object.visible ? 'eye' : 'eyeOff', 16),
+      );
+      const name = h(
+        'button',
+        { type: 'button', class: 'vw-node-name', title: `${kind}${object.name ? `: ${object.name}` : ''}`, onclick: (event) => highlight(meshesOf(object), event.currentTarget) },
+        h('span', { text: object.name || kind }),
+        h('span', { class: 'vw-muted', text: object.isMesh ? `${compact(Math.floor((object.geometry.index?.count ?? object.geometry.attributes.position?.count ?? 0) / 3))} tris` : kind }),
+      );
+      return h('li', { role: 'treeitem', 'aria-expanded': children.length ? String(depth < 1) : null }, h('div', { class: 'vw-node' }, expand, eye, name), children.length ? list : null);
+    };
+    tree.append(nodeEl(slot.model, 0));
+
+    // Materials.
+    const materials = h(
+      'ul',
+      { class: 'vw-list vw-materials' },
+      slot.info.materials.map(({ material, meshes }, i) => {
+        const maps = TEXTURE_SLOTS.filter(([key]) => material[key]?.isTexture).map(([, label]) => label);
+        const swatch = h('span', { class: 'vw-swatch', 'aria-hidden': 'true' });
+        if (material.color) swatch.style.background = `#${material.color.getHexString(THREE.SRGBColorSpace)}`;
+        const facts = [
+          material.type.replace(/^Mesh|Material$/g, ''),
+          material.metalness != null && `metal ${material.metalness.toFixed(2)}`,
+          material.roughness != null && `rough ${material.roughness.toFixed(2)}`,
+          material.transparent ? 'blended' : material.alphaTest > 0 ? 'cut-out' : null,
+          material.side === THREE.DoubleSide && 'double-sided',
+        ].filter(Boolean);
+        return h(
+          'li',
+          {},
+          h(
+            'button',
+            { type: 'button', class: 'vw-material', onclick: (event) => highlight(meshes, event.currentTarget) },
+            swatch,
+            h('span', { class: 'vw-material-words' }, h('span', { class: 'vw-material-name', text: material.name || `Material ${i + 1}` }), h('span', { class: 'vw-muted', text: facts.join(' · ') }), maps.length ? h('span', { class: 'vw-muted', text: maps.join(', ') }) : null),
+            h('span', { class: 'vw-muted num', text: `${meshes.length} ${meshes.length === 1 ? 'mesh' : 'meshes'}` }),
+          ),
+        );
+      }),
+    );
+    return [
+      ...out,
+      h('section', { class: 'vw-section' }, h('h3', { text: 'Nodes' }), h('p', { class: 'vw-muted', text: 'Hide parts with the eye; pick a name to highlight it.' }), tree),
+      h('section', { class: 'vw-section' }, h('h3', { text: `Materials (${slot.info.materials.length})` }), h('p', { class: 'vw-muted', text: 'Pick one to highlight the meshes that use it.' }), materials),
+    ];
+  }
+
+  // ---- popovers: shortcuts, screenshot; the sheet on small screens ---------------------------------------
+
+  popover(kind, anchor, build, { instant }) {
+    this.closePopover({ returnFocus: false, instant: true });
+    const el = h('div', { class: `vw-pop vw-pop-${kind}`, role: 'dialog', 'aria-label': kind === 'help' ? 'Keyboard shortcuts' : 'Screenshot' });
+    el.append(...build());
+    if (instant || reduceMotion()) el.classList.add('is-instant');
+    this.root.append(el);
+    this.pop = { kind, el, anchor };
+    anchor.setAttribute('aria-expanded', 'true');
+    (el.querySelector('button, input, [tabindex="0"]') ?? el).focus({ preventScroll: true });
+    const outside = (event) => !el.contains(event.target) && !anchor.contains(event.target) && !event.target.closest?.('.dd-list') && this.closePopover({ returnFocus: false });
+    setTimeout(() => this.root.addEventListener('pointerdown', outside), 0);
+    this.pop.off = () => this.root.removeEventListener('pointerdown', outside);
+  }
+
+  closePopover({ returnFocus = true, instant = false } = {}) {
+    if (!this.pop) return false;
+    const { el, anchor, off } = this.pop;
+    this.pop = null;
+    off?.();
+    anchor.setAttribute('aria-expanded', 'false');
+    if (returnFocus) anchor.focus({ preventScroll: true });
+    if (instant || reduceMotion()) el.remove();
+    else {
+      el.classList.add('is-leaving');
+      setTimeout(() => el.remove(), 140);
+    }
+    return true;
+  }
+
+  toggleHelp(event) {
+    if (this.pop?.kind === 'help') return this.closePopover();
+    const rows = [
+      ['Drag', 'Turn around the model'],
+      ['Right-drag, Shift-drag, two fingers', 'Move'],
+      ['Scroll, pinch', 'Zoom (toward the pointer)'],
+      ['Double-click', 'Focus on that point; on empty space, frame the model'],
+      ['← → ↑ ↓', 'Turn; with Shift, move'],
+      ['+  −', 'Zoom'],
+      ['1 2 3 4 5 6', 'Front, back, left, right, top, bottom'],
+      ['0', 'Three-quarter view'],
+      ['F', 'Frame the model'],
+      ['R', 'Reset the view'],
+      ['O', 'Orthographic on or off'],
+      ['A', 'Turn by itself'],
+      ['M, Shift M', 'Next or previous render mode'],
+      ['W', 'Wireframe over the model'],
+      ['G  X  B  D', 'Grid, axes, bounding box, dimensions'],
+      ['T', 'Measure'],
+      ['C', 'Compare'],
+      ['Space', 'Play or pause the animation'],
+      ['P', 'Screenshot'],
+      ['Shift F', 'Full screen'],
+      ['?', 'These shortcuts'],
+      ['Esc', 'Close what’s on top'],
+    ];
+    this.popover(
+      'help',
+      this.helpBtn,
+      () => [
+        h('h3', { class: 'vw-pop-title', text: 'Keyboard and mouse' }),
+        h('dl', { class: 'vw-keys' }, rows.flatMap(([keys, what]) => [h('dt', {}, h('kbd', { text: keys })), h('dd', { text: what })])),
+      ],
+      { instant: event?.detail === 0 },
+    );
+  }
+
+  toggleShot(event) {
+    if (this.pop?.kind === 'shot') return this.closePopover();
+    if (!this.renderer) return;
+    const max = Math.min(this.renderer.capabilities.maxTextureSize, 8192);
+    const sizes = [
+      { value: 'x1', label: `This view · ${this.size.width} × ${this.size.height}`, w: this.size.width, h: this.size.height },
+      { value: 'x2', label: `This view, sharper · ${this.size.width * 2} × ${this.size.height * 2}`, w: this.size.width * 2, h: this.size.height * 2 },
+      { value: 'hd', label: 'Wide · 1920 × 1080', w: 1920, h: 1080 },
+      { value: '4k', label: 'Wide, 4K · 3840 × 2160', w: 3840, h: 2160 },
+      { value: 'square', label: 'Square · 2048 × 2048', w: 2048, h: 2048 },
+    ].filter((s) => s.w <= max && s.h <= max);
+    let chosen = sizes[1] ?? sizes[0];
+    let transparent = this.settings.background === 'transparent';
+    const size = dropdown({ label: 'Size', value: chosen.value, options: sizes, size: 'small', className: 'vw-dd vw-dd-wide', onChange: (v) => (chosen = sizes.find((s) => s.value === v)) });
+    const box = h('input', { type: 'checkbox', id: 'vw-shot-alpha', checked: transparent, onchange: (e) => (transparent = e.target.checked) });
+    const save = h('button', {
+      type: 'button',
+      class: 'btn btn-primary',
+      text: 'Save PNG',
+      onclick: async () => {
+        await this.screenshot({ width: chosen.w, height: chosen.h, transparent });
+        this.closePopover();
+      },
+    });
+    this.popover(
+      'shot',
+      this.shotBtn,
+      () => [
+        h('h3', { class: 'vw-pop-title', text: 'Screenshot' }),
+        h('div', { class: 'vw-field' }, h('span', { class: 'vw-field-label', text: 'Size' }), size),
+        h('label', { class: 'vw-check', for: 'vw-shot-alpha' }, box, h('span', { text: 'Transparent background' })),
+        h('p', { class: 'vw-muted', text: 'What the view shows now, with its lighting and helpers; the labels over it are left out.' }),
+        save,
+      ],
+      { instant: event?.detail === 0 },
+    );
+  }
+
+  async screenshot({ width, height, transparent }) {
+    const r = this.renderer;
+    const pixelRatio = r.getPixelRatio();
+    const keep = { clear: this.clear, backgrounds: [this.a.scene.background, this.b.scene.background] };
+    if (transparent) {
+      this.clear = [0x000000, 0];
+      this.a.scene.background = this.b.scene.background = null;
+    }
+    r.setPixelRatio(1);
+    r.setSize(width, height, false);
+    this.render(width, height);
+    const blob = await new Promise((resolve) => r.domElement.toBlob(resolve, 'image/png'));
+    this.clear = keep.clear;
+    [this.a.scene.background, this.b.scene.background] = keep.backgrounds;
+    r.setPixelRatio(pixelRatio);
+    r.setSize(this.size.width, this.size.height, false);
+    this.render();
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const name = `${(this.title || 'model').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'model'}-${new Date().toISOString().slice(0, 10)}.png`;
+    const a = h('a', { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  toggleFullscreen() {
+    // The whole page goes full screen, not just the viewer, so the dropdown menus (which live on the
+    // page) still show.
+    if (document.fullscreenElement) document.exitFullscreen?.();
+    else document.documentElement.requestFullscreen?.().catch(() => {});
+  }
+
+  toggleSheet(open = !this.root.classList.contains('sheet-open')) {
+    this.root.classList.toggle('sheet-open', open);
+    this.sheetBtn.setAttribute('aria-expanded', String(open));
+    if (open) this.tabs.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
+  }
+
+  // ---- keys ---------------------------------------------------------------------------------------
+
+  onKey(event) {
+    event.stopPropagation(); // the viewer is modal: the page's own shortcuts stay quiet
+    if (event.key === 'Escape') {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      if (this.closePopover()) return;
+      if (this.root.classList.contains('sheet-open') && matchMedia('(max-width: 760px)').matches) return (this.toggleSheet(false), this.sheetBtn.focus());
+      if (this.measuring) return this.toggleMeasure(false);
+      return this.close();
+    }
+    if (event.key === 'Tab') return this.trapFocus(event);
+    const target = event.target;
+    if (target.closest?.('input, textarea, [contenteditable="true"], .dd-list, .dd') || event.metaKey || event.ctrlKey || event.altKey) return;
+    const onControl = target.closest?.('button, [role="slider"], [role="tab"]');
+    if (onControl && [' ', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+    if (!this.renderer) return;
+    const k = event.key;
+    const step = THREE.MathUtils.degToRad(10);
+    const actions = {
+      ArrowLeft: () => (event.shiftKey ? this.pan(-1, 0) : this.orbit(-step, 0)),
+      ArrowRight: () => (event.shiftKey ? this.pan(1, 0) : this.orbit(step, 0)),
+      ArrowUp: () => (event.shiftKey ? this.pan(0, 1) : this.orbit(0, -step)),
+      ArrowDown: () => (event.shiftKey ? this.pan(0, -1) : this.orbit(0, step)),
+      '+': () => this.dolly(0.8),
+      '=': () => this.dolly(0.8),
+      '-': () => this.dolly(1.25),
+      f: () => this.frame(),
+      F: () => this.toggleFullscreen(),
+      r: () => this.resetView(),
+      o: () => this.setProjection(!this.camera.isOrthographicCamera),
+      a: () => this.set({ autoRotate: !this.settings.autoRotate }),
+      w: () => this.set({ wire: !this.settings.wire }),
+      m: () => this.cycleMode(1),
+      M: () => this.cycleMode(-1),
+      g: () => this.set({ grid: !this.settings.grid }) || this.refreshLook(),
+      x: () => this.set({ axes: !this.settings.axes }) || this.refreshLook(),
+      b: () => this.set({ bounds: !this.settings.bounds }) || this.refreshLook(),
+      d: () => this.set({ dimensions: !this.settings.dimensions }) || this.refreshLook(),
+      t: () => this.toggleMeasure(),
+      c: () => this.sources.length > 1 && (this.toggleCompare(), this.syncTop()),
+      ' ': () => this.togglePlay(),
+      p: () => this.toggleShot({ detail: 0 }),
+      '?': () => this.toggleHelp({ detail: 0 }),
+    };
+    for (const view of VIEWS) actions[view.key] = () => this.view(view.value);
+    const action = actions[k];
+    if (!action) return;
+    event.preventDefault();
+    action();
+  }
+
+  refreshLook() {
+    if (this.tab === 'look') this.renderPanel();
+  }
+
+  cycleMode(direction) {
+    const i = MODES.findIndex((m) => m.value === this.settings.mode);
+    const next = MODES[(i + direction + MODES.length) % MODES.length];
+    this.set({ mode: next.value });
+    this.say(`${next.label}${next.hint === 'Channel' ? ' channel' : ''}`);
+    clearTimeout(this.sayTimer);
+    this.sayTimer = setTimeout(() => !this.measuring && (this.hint.hidden = true), 1600);
+  }
+
+  trapFocus(event) {
+    const focusable = [...this.root.querySelectorAll('button, [href], input, [tabindex]:not([tabindex="-1"])')].filter((el) => !el.disabled && !el.closest('[hidden]') && el.getClientRects().length);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  // ---- closing --------------------------------------------------------------------------------------
+
+  close({ instant = false } = {}) {
+    if (this.closed) return;
+    this.closed = true;
+    if (current === this) current = null;
+    this.closePopover({ returnFocus: false, instant: true });
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+    cancelAnimationFrame(this.raf);
+    for (const fn of this.cleanups) fn();
+    this.a?.dispose();
+    this.b?.dispose();
+    if (this.renderer) {
+      for (const target of this.envCache.values()) target.dispose();
+      this.envCache.clear();
+      this.gradient?.dispose();
+      for (const key of ['matcap', 'checker']) this.shared[key].dispose();
+      for (const key of ['wireOnly', 'wireOver', 'highlight']) this.shared[key].dispose();
+      this.shared.dot.map.dispose();
+      this.shared.dot.dispose();
+      this.pmrem.dispose();
+      this.controls.dispose();
+      this.draco.dispose();
+      this.ktx2.dispose();
+      this.renderer.dispose();
+      this.renderer.forceContextLoss();
+      this.renderer = null;
+    }
+    for (const el of this.inerted) el.inert = false;
+    document.documentElement.style.overflow = this.pageOverflow ?? '';
+    const done = () => {
+      this.root.remove();
+      if (this.returnFocus?.isConnected) this.returnFocus.focus({ preventScroll: true });
+    };
+    if (instant || reduceMotion()) return done();
+    this.root.classList.add('vw-leaving');
+    setTimeout(done, 150);
+  }
+}

@@ -5,6 +5,7 @@
 // mountLibrary(root, { session, pricingUrl, plan }) renders into `root` and returns { refresh() }.
 
 import { dropdown } from '/menu.js';
+import { open3d, textButton, thumbButton, versionSources } from '/view3d.js';
 
 const ACCEPT = ['.glb', '.gltf', '.obj', '.fbx', '.stl', '.ply', '.usdz', '.usda', '.usdc', '.zip', '.step', '.stp', '.iges', '.igs', '.blend'];
 const PAGE = 48;
@@ -742,6 +743,7 @@ export function mountLibrary(root, ctx = {}) {
       { class: 'thumb lib-thumb', onclick: (event) => openDrawer(asset.id, event.currentTarget.closest('.lib-card')?.querySelector('.lib-card-open')) },
       asset.thumb ? h('img', { src: asset.thumb, alt: '', loading: 'lazy', decoding: 'async' }) : h('div', { class: 'lib-thumb-empty' }, icon('cube')),
       pick,
+      ctx.session?.viewer && asset.version && h('span', { class: 'v3d-thumb-actions' }, thumbButton('view', `View ${asset.name} in 3D`, (event) => open3d({ title: asset.name, sources: [{ id: 'current', label: 'Current version', url: `/api/view/lepoly/${asset.id}/current` }] }, event))),
     );
     const failed = asset.version?.processing === 'failed';
     return h(
@@ -1145,9 +1147,14 @@ export function mountLibrary(root, ctx = {}) {
         { class: 'lib-row lib-row-between' },
         h('h3', {}, `Versions`),
         h(
-          'button',
-          { class: 'btn', type: 'button', disabled: Boolean(versionBlocked), title: versionBlocked, onclick: () => els.versionInput.click() },
-          'Upload a new version',
+          'div',
+          { class: 'lib-row' },
+          ctx.session?.viewer && versions.length > 1 && textButton('Compare versions', (event) => open3d({ title: asset.name, sources: versionSources(asset, versions), compare: versionSources(asset, versions).slice(0, 2).map((s) => s.id).reverse() }, event), { compare: true }),
+          h(
+            'button',
+            { class: 'btn', type: 'button', disabled: Boolean(versionBlocked), title: versionBlocked, onclick: () => els.versionInput.click() },
+            'Upload a new version',
+          ),
         ),
       ),
       versionBlocked && readOnly() && h('p', { class: 'lib-muted' }, versionBlocked),
@@ -1216,6 +1223,7 @@ export function mountLibrary(root, ctx = {}) {
         ),
       );
     }
+    if (ctx.session?.viewer) actions.push(textButton('View in 3D', (event) => open3d({ title: asset.name, sources: versionSources(asset, state.drawer?.versions ?? [v]), initial: v.id }, event)));
     actions.push(downloadEl(asset, v, 'glb', slot), downloadEl(asset, v, 'original', slot));
     if (!v.current) {
       actions.push(

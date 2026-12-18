@@ -9,6 +9,7 @@ import { Migrator, FORMATS } from '../src/migrator.js';
 import { formatBytes } from '../src/util.js';
 import { explainLimit, preflight } from '../src/plans.js';
 import { optimizerAvailable } from '../src/optimize.js';
+import { findThree } from '../src/viewer.js';
 
 const HELP = `
 sketchfab-to-lepoly — move your 3D models from Sketchfab to Lepoly
@@ -99,6 +100,7 @@ async function runApp() {
   console.log(`\n  ${bold('Sketchfab → Lepoly')} is running at ${bold(url)}`);
   if (env?.ok) console.log(dim(`  Connected with the keys from your environment (${env.session.sketchfab.username} → ${env.session.lepoly.space?.name}).`));
   else if (env && !env.ok) console.log(dim(`  The keys in your environment were refused: ${Object.values(env.errors).join(' ')}`));
+  if (!findThree()) console.log(dim('  The 3D viewer is off: it needs the optional package three. Run npm install in the app folder, then start again.'));
   console.log(dim('  Keep this window open while models move. Press Ctrl+C to stop.\n'));
   if (!args['no-open']) openBrowser(url);
 }

@@ -91,6 +91,19 @@ On 1M-triangle shoe scans from Sketchfab it takes a 35 MB file to about 17 MB (4
 
 The **Lepoly library** tab works on everything the key can reach, through every route of the [Lepoly API](https://api.lepoly.com/v1/quickstart): browse and search libraries; create libraries and delete empty ones; upload new models from your computer; rename assets and edit their descriptions; list versions, upload a new one, publish a draft, make a version current, delete one, and download any version's GLB or original; create, rename and delete collections and add or take out assets; delete assets. Anything that deletes asks first, names what goes, and says it can't be undone. A `manage` key unlocks all of it; an `edit` key can't delete.
 
+## 3D viewer
+
+Open any model in 3D without leaving the app. On the **Move** tab, the cube on a card's picture shows the Sketchfab original; once the model is in Lepoly, the button beside it puts the original and the Lepoly copy side by side with their cameras linked. On the **Lepoly library** tab, the cube on a card shows the current version, each version in a model's panel has **View in 3D**, and **Compare versions** puts two of them side by side.
+
+- **Look around.** Drag to turn, right-drag or two fingers to move, scroll or pinch to zoom; double-click to focus on a point. Front, back, side, top and three-quarter views, orthographic, field of view, turn by itself.
+- **Light and background.** Six built-in environments (no downloads), turn the light, exposure, tone mapping (Neutral, AgX, ACES), a soft ground shadow, and a neutral, gradient, environment, solid or transparent background.
+- **Inspect.** Lit, clay, matcap, normals, UV checker and wireframe, a wireframe over the model, and each texture channel on its own (base colour, metalness, roughness, normal, occlusion, emissive). The **Info** tab lists file size, triangles, vertices, meshes, materials, every texture with its size and format, animations, real-world size and the glTF extensions; the **Scene** tab hides parts and highlights a material's meshes.
+- **Measure and capture.** Grid, axes, bounding box and dimensions; click two points to measure between them; play animations; save a PNG at up to 4K, with a transparent background if you like. Press <kbd>?</kbd> for every shortcut.
+
+The viewer reads the copy in the export folder when there is one, so looking costs nothing. A model not downloaded yet is fetched from Sketchfab once and kept there, and the move later reuses it. A Lepoly version is read from its GLB or, before Lepoly has prepared one, from its original file. Nothing is uploaded or changed.
+
+The viewer runs on [three.js](https://threejs.org), an optional dependency that `npm install` adds and the app serves itself, so the page still loads nothing from other sites. Without it the app works as before, minus the 3D buttons, and the terminal says how to turn it on.
+
 ## Keep your keys in 1Password
 
 Save the keys as 1Password items, then point a `.env` file at them with [secret references](https://developer.1password.com/docs/cli/secret-references/):

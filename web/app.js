@@ -2,6 +2,7 @@
 // updated in place so progress glides instead of flickering.
 
 import { dropdown } from '/menu.js';
+import { inLepoly, moveSources, open3d, thumbButton } from '/view3d.js';
 
 const app = document.getElementById('app');
 const accountsEl = document.getElementById('accounts');
@@ -794,9 +795,14 @@ function buildCards() {
     const meta = h('span', { class: 'meta' });
     const relay = relayEl();
     const status = h('span', { class: 'status' });
-    const el = h('label', { class: 'card', 'data-uid': model.uid }, input, h('span', { class: 'thumb' }, img, pick), h('span', { class: 'body' }, name, meta, relay, status));
+    // 3D: look at the model, or at Sketchfab and Lepoly side by side once it has moved (web/view3d.js).
+    const view3d = state.session.viewer && [
+      thumbButton('view', `View ${model.name} in 3D`, (event) => open3d({ title: model.name, sources: moveSources(model, state.items.get(model.uid)) }, event)),
+      thumbButton('compare', `Compare ${model.name} on Sketchfab and in Lepoly`, (event) => open3d({ title: model.name, sources: moveSources(model, state.items.get(model.uid)), compare: ['sketchfab', 'lepoly'] }, event)),
+    ];
+    const el = h('label', { class: 'card', 'data-uid': model.uid }, input, h('span', { class: 'thumb' }, img, pick, view3d && h('span', { class: 'v3d-thumb-actions' }, view3d)), h('span', { class: 'body' }, name, meta, relay, status));
     el.addEventListener('click', (event) => (state.shiftPick = event.shiftKey), true); // seen before the checkbox changes
-    cards.set(model.uid, { el, input, meta, relay, status, model });
+    cards.set(model.uid, { el, input, meta, relay, status, model, view3d });
     els.grid.append(el);
     updateCard(model.uid);
   }
@@ -809,10 +815,14 @@ const FORMAT_LABEL = { glb: 'GLB', source: 'Original', gltf: 'glTF', usdz: 'USDZ
 function updateCard(uid) {
   const card = cards.get(uid);
   if (!card) return;
-  const { el, input, meta, relay, status, model } = card;
+  const { el, input, meta, relay, status, model, view3d } = card;
   const m = mode();
   const item = state.items.get(uid);
   const selecting = m === 'select';
+  if (view3d) {
+    view3d[0].hidden = !moveSources(model, item).length;
+    view3d[1].hidden = !inLepoly(model, item);
+  }
 
   el.classList.toggle('selectable', selecting && model.available);
   el.classList.toggle('is-unavailable', selecting && !model.available);
