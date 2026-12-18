@@ -89,7 +89,8 @@ export function runTool(spawn, command, args, { input, timeoutMs, env } = {}) {
       } catch {}
       finish({ timedOut: true });
     }, timeoutMs);
-    timer.unref?.();
+    // Not unref'd: it is cleared the moment the tool answers, and it must still fire when nothing else
+    // (a stuck tool whose handle has gone, a fake in tests) keeps the process alive.
     const collect = (into) => (chunk) => {
       size += chunk.length;
       if (size <= MAX_OUTPUT) into.push(Buffer.from(chunk));
