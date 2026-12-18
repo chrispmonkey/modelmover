@@ -1,0 +1,43 @@
+# Limits and plans
+
+Each platform limits what it takes. The app checks the limits of both sides before anything moves, so a model that can't fit is named up front instead of failing halfway. The platform's own answer always wins: these numbers are only used to warn early.
+
+## Before a move
+
+The **Check** step and the **practice run** show, for the pair you chose:
+
+- the largest file the destination takes, and which models are over it;
+- how many models would move, be skipped (already there) or fail, and why;
+- what each field becomes on the destination, and what has no place there.
+
+For Lepoly as the destination, the app also knows your plan's storage, size per file and models per day. The Lepoly API has no route that reports a plan, so the app announces a file larger than any plan takes, reads Lepoly's refusal, and cancels. That announcement moves no bytes and doesn't count as a model.
+
+| Before a move to Lepoly | What the app does |
+| --- | --- |
+| Space over its plan (read-only) | Says so at the top, disables Move, and offers Compare plans and Check again |
+| A file over the size per file | Marks the model "Over plan limit" and skips its download; optimizing may bring it under |
+| Selection bigger than the storage | Warns, and suggests optimizing or moving fewer |
+| More models than the daily allowance | Says how many days it takes |
+
+## During a move
+
+| Lepoly answers | What happens |
+| --- | --- |
+| `PLAN_DAILY_MODEL_UPLOADS_REACHED`, `API_QUOTA_EXCEEDED` | The move waits and carries on by itself when Lepoly accepts models again. Nothing is marked failed. |
+| `PLAN_STORAGE_QUOTA_EXCEEDED`, `PLAN_SPACE_OVER_PLAN` | The move stops before the next model. Upgrade, optimize or remove models, then Resume. |
+| `PLAN_UPLOAD_TOO_LARGE` | That model fails with the limit named; the rest carry on. |
+
+A short "slow down" from any platform puts the model back in the queue and rests for a moment; you don't need to do anything.
+
+## The numbers
+
+| | Sketchfab | Lepoly |
+| --- | --- | --- |
+| Size per file | Basic 100 MB, Pro 200 MB, Premium 500 MB | Free 100 MB, Starter 200 MB, Pro 500 MB, Team 1 GB, Enterprise 2 GB |
+| Storage | | Free 500 MB, Starter 10 GB, Pro 50 GB, Team 100 GB per seat |
+| Models per day | | Free 10, Starter 50, Pro 100, Team 300 per seat |
+| Name | 48 characters | 200 characters |
+| Description | 1024 characters | 5000 characters |
+| Tags | 42, each up to 48 characters | none (kept in the description) |
+
+S3-compatible storage takes objects up to 5 TiB; a local folder is limited only by the disk. Sizes are in binary units, as Lepoly counts them (500 MB = 500 × 1024² bytes). The full tables are in [what moves](/help/what-moves#limits); Lepoly's are on [lepoly.com/pricing](https://lepoly.com/pricing), Sketchfab's on [sketchfab.com/plans](https://sketchfab.com/plans).

@@ -9,7 +9,9 @@
   "files": [
     "bin",
     "src",
-    "web"
+    "web",
+    "docs/help",
+    "docs/platforms.md"
   ],
   "scripts": {
     "start": "node bin/sketchfab-to-lepoly.js",
