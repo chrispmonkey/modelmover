@@ -72,28 +72,56 @@
 .lib-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .lib-why { flex-basis: 100%; text-align: right; }
 
-/* ---- toolbar ------------------------------------------------------------------------------------ */
+/* ---- toolbar ------------------------------------------------------------------------------------
+   The Copy tab's sticky, blurred toolbar (app.css .toolbar); here it adds a row for what to do with
+   the selection, shown only while something is selected. */
 
-.lib-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  margin: 24px 0 16px;
-  padding: 12px 0;
-  background: var(--bg);
-}
-.lib-toolbar .spacer { flex: 1; }
-.lib-toolbar .count { color: var(--ink-2); }
-.lib-search { flex: 0 1 320px; }
+.lib-toolbar { margin-top: 24px; }
+.lib-search { flex: 0 1 300px; }
 .lib-search .lib-icon { position: absolute; left: 12px; top: 50%; translate: 0 -50%; color: var(--ink-3); pointer-events: none; }
 .lib-search .lib-icon svg { position: static; translate: none; }
-.lib-select { display: flex; gap: 16px; }
-.lib-bulk { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.lib-bulk { gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.lib-bulk[hidden] { display: none; }
+.lib-bulk-label { font-size: var(--t-body); color: var(--ink-2); }
 .lib-add-select { width: auto; min-height: 40px; font-size: var(--t-body); }
+.lib-read { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: -4px 0 12px; }
+.lib-read[hidden] { display: none; }
+.lib-read .btn-text { min-height: 32px; padding: 0; font-size: var(--t-meta); font-weight: 500; }
+.lib-empty { display: grid; gap: 12px; justify-items: start; padding: 48px 0; }
+.lib-empty p { margin: 0; }
+.lib-empty-title { color: var(--ink); font-weight: 500; overflow-wrap: anywhere; }
+
+/* ---- the list ------------------------------------------------------------------------------------
+   The Copy tab's table (app.css .mtable) with the library's columns. They drop out as the space for
+   the models narrows, least useful first; version, format and size then show under the name. */
+
+.lib-table .c-thumb { width: 60px; }
+.lib-table .c-version { width: 88px; }
+.lib-table .c-format { width: 72px; }
+.lib-table .c-colls { width: 168px; }
+.lib-table .c-date { width: 112px; }
+.lib-table.no-faces .c-faces, .lib-table.no-colls .c-colls { display: none; }
+.lib-table td.c-version, .lib-table td.c-format, .lib-table td.c-colls { overflow: hidden; color: var(--ink-2); white-space: nowrap; text-overflow: ellipsis; }
+.lib-mrow { cursor: pointer; }
+@media (hover: hover) and (pointer: fine) { .lib-mrow:hover { background: var(--fill-2); } .lib-row-open:hover .name { text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; } }
+.lib-mrow .mthumb { display: grid; place-items: center; width: 40px; height: 40px; color: var(--ink-3); }
+.lib-mrow .mthumb .lib-icon svg { width: 20px; height: 20px; }
+.lib-row-open { position: relative; display: block; max-width: 100%; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.lib-row-open:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
+.lib-match { display: block; color: var(--ink-3); font-size: var(--t-meta); }
+.lib-mrow.is-failed td.c-version { color: var(--bad); }
+.lib-card .meta > span { overflow: hidden; text-overflow: ellipsis; }
+@container results (max-width: 1000px) { .lib-table .c-colls { display: none; } }
+@container results (max-width: 880px) { .lib-table:not(.no-faces) .c-faces { display: table-cell; } } /* app.css drops faces here; the library has fewer columns before it */
+@container results (max-width: 800px) { .lib-table .c-faces, .lib-table:not(.no-faces) .c-faces { display: none; } }
+@container results (max-width: 760px) { .lib-table .c-format { display: none; } }
+/* On a phone the library's filters fill the screen: the toolbar scrolls away with the page instead of
+   covering the models (the compact pager and the pager below still page). */
+@media (max-width: 640px) {
+  .lib-toolbar { position: static; margin-top: 16px; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .lib-toolbar::after { display: none; }
+}
+@container results (max-width: 700px) { .lib-table .c-version, .lib-match { display: none; } }
 
 .lib-btn-danger { background: var(--bad); color: oklch(0.99 0 0); font-weight: 600; }
 .lib-btn-danger-quiet { color: var(--bad); }
@@ -143,8 +171,6 @@
   .lib-card.is-picked .lib-pick .lib-icon { color: var(--on-accent); }
 }
 .lib-skeleton { aspect-ratio: 184 / 236; }
-.lib-more { display: flex; justify-content: center; margin-top: 24px; }
-.lib-more:has(> [hidden]) { display: none; }
 
 /* ---- uploads ------------------------------------------------------------------------------------ */
 
@@ -276,7 +302,6 @@
   .lib-side-action { margin-left: 0; }
   .lib-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
   .lib-search { flex: 1 1 100%; }
-  .lib-bulk { justify-content: flex-start; flex-basis: 100%; }
   .lib-why { text-align: left; }
   .lib-drawer { width: 100vw; border-left: 0; }
   .lib-dialog-actions { flex-direction: column-reverse; }

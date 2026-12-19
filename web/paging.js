@@ -2,7 +2,8 @@
 // Copyright 2026 Christopher Price
 // Paging and sorting for the catalog, with no DOM: which models a page holds, the page numbers to
 // offer (with gaps), the range a shift-click covers, and how the list's column headers map onto the
-// sort menu. web/app.js draws them; test/catalog-paging.test.js checks them.
+// sort menu. web/catalog-ui.js draws them for the Copy tab and the Lepoly library; test/catalog-paging.test.js
+// checks them.
 
 export const PAGE_SIZES = [24, 48, 96, 200];
 export const DEFAULT_PAGE_SIZE = 48;
@@ -58,17 +59,17 @@ export function rangeBetween(order, a, b) {
 }
 
 /** How many selected ids are not among the models shown (the filters hide them). */
-export function hiddenSelected(selected, shown) {
+export function hiddenSelected(selected, shown, key = 'uid') {
   if (!selected.size) return 0;
   let inView = 0;
-  for (const model of shown) if (selected.has(model.uid)) inView++;
+  for (const model of shown) if (selected.has(model[key])) inView++;
   return selected.size - inView;
 }
 
 /** "Showing 49–96 of 1,240", or "Showing all 12" when everything fits on one page. */
-export function showingText({ start, end, total }) {
-  if (!total) return 'No models';
-  if (start === 1 && end === total) return total === 1 ? 'Showing 1 model' : `Showing all ${total.toLocaleString('en-US')}`;
+export function showingText({ start, end, total }, noun = 'model') {
+  if (!total) return `No ${noun}s`;
+  if (start === 1 && end === total) return total === 1 ? `Showing 1 ${noun}` : `Showing all ${total.toLocaleString('en-US')}`;
   return `Showing ${start.toLocaleString('en-US')}–${end.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`;
 }
 
@@ -82,16 +83,16 @@ export const SORT_COLUMNS = {
 };
 
 /** Which way `sort` orders `column`: 'ascending', 'descending', or null when it sorts by another one. */
-export function columnSort(sort, column) {
-  const c = SORT_COLUMNS[column];
+export function columnSort(sort, column, columns = SORT_COLUMNS) {
+  const c = columns[column];
   if (!c) return null;
   return sort === c.asc ? 'ascending' : sort === c.desc ? 'descending' : null;
 }
 
 /** The sort a click on `column`'s header picks: the other way if it already sorts by it, else its first way. */
-export function nextColumnSort(sort, column) {
-  const c = SORT_COLUMNS[column];
-  const now = columnSort(sort, column);
+export function nextColumnSort(sort, column, columns = SORT_COLUMNS) {
+  const c = columns[column];
+  const now = columnSort(sort, column, columns);
   if (now === 'ascending') return c.desc;
   if (now === 'descending') return c.asc;
   return c[c.first];

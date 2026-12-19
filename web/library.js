@@ -8,10 +8,12 @@
 
 import { dropdown } from '/menu.js';
 import { open3d, textButton, thumbButton, versionSources } from '/view3d.js';
-import { showNoSession } from '/ui.js';
+import { showNoSession, typing } from '/ui.js';
+import { validPageSize, pageCount, pageSlice, showingText, hiddenSelected } from '/paging.js';
+import { readPref, writePref, layoutToggle, miniPager, pager, listTable, selectionControls, picker, landOnPage } from '/catalog-ui.js';
+import { asCard, stateOf, STATES, SIZE_BUCKETS, DATE_BUCKETS, VERSION_BUCKETS, DEFAULT_FILTERS, filtered, matches, stateCounts, formatCounts, SORTS, SORT_COLUMNS, validSort, sortCards, READ_AT_ONCE } from '/library-catalog.js';
 
 const ACCEPT = ['.glb', '.gltf', '.obj', '.fbx', '.stl', '.ply', '.usdz', '.usda', '.usdc', '.zip', '.step', '.stp', '.iges', '.igs', '.blend'];
-const PAGE = 48;
 const PENDING_AFTER = 300;
 const PENDING_HOLD = 500;
 
@@ -161,11 +163,22 @@ export function mountLibrary(root, ctx = {}) {
     libraryId: null,
     collections: [],
     collectionId: null,
-    assets: [],
-    cursor: null,
+    assets: [], // every model read so far, as cards (library-catalog.js asCard), in Lepoly's order
+    cursor: null, // where reading stopped, when a library holds more than READ_AT_ONCE
+    complete: false,
     loadingAssets: false,
-    query: '',
-    searching: false,
+    noStats: false, // Lepoly refused include=stats: list without face counts
+    extras: [], // search results not among the models read (only while reading is incomplete)
+    hits: null, // ids Lepoly's own search found for the query, or null
+    matchedBy: new Map(),
+    membership: null, // asset id → names of the collections it is in, when that was cheap to read
+    rev: 0, // bumped when the cards change, so the page in view is drawn again
+    filters: { ...DEFAULT_FILTERS },
+    sort: validSort(readPref('mm.library.sort')),
+    layout: readPref('mm.library.layout') === 'list' ? 'list' : 'grid',
+    pageSize: validPageSize(readPref('mm.library.pageSize')),
+    page: 1,
+    pageOrder: [],
     selected: new Set(),
     uploads: [],
     uploadQueue: Promise.resolve(),
@@ -203,31 +216,69 @@ export function mountLibrary(root, ctx = {}) {
   els.fileInput = h('input', { type: 'file', multiple: true, accept: ACCEPT.join(','), hidden: true, onchange: () => onFilesChosen([...els.fileInput.files]) });
   els.uploads = h('section', { class: 'lib-uploads', 'aria-label': 'Uploads', hidden: true });
 
+  // The toolbar, as on the Copy tab: search and filters, the sort, Grid | List; then the selection
+  // and the compact pager; then what to do with the selection. It stays at the top as you scroll.
   els.search = h('input', { class: 'input', type: 'search', placeholder: 'Search this library', 'aria-label': 'Search models', enterkeyhint: 'search' });
-  els.searchForm = h(
-    'form',
-    {
-      class: 'search lib-search',
-      role: 'search',
-      onsubmit: (event) => {
-        event.preventDefault();
-        runSearch(els.search.value.trim());
-      },
-    },
-    icon('search'),
-    els.search,
-  );
-  els.search.addEventListener('input', () => {
-    if (!els.search.value.trim() && state.query) runSearch('');
+  els.search.addEventListener('input', () => setQuery(els.search.value));
+  els.search.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      runSearch();
+    } else if (event.key === 'Escape' && els.search.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      els.search.value = '';
+      setQuery('');
+    }
   });
-  els.selectAll = h('button', { class: 'btn btn-text', type: 'button', onclick: () => selectVisible(true) }, 'Select all');
-  els.selectNone = h('button', { class: 'btn btn-text', type: 'button', onclick: () => selectVisible(false) }, 'Select none');
-  els.bulk = h('div', { class: 'lib-bulk' });
-  els.toolbar = h('div', { class: 'lib-toolbar' }, els.searchForm, h('div', { class: 'lib-select' }, els.selectAll, els.selectNone), h('span', { class: 'spacer' }), els.bulk);
+  els.searchWrap = h('div', { class: 'search lib-search', role: 'search' }, icon('search'), els.search, h('kbd', {}, '/'));
+  els.stateChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Show' });
+  els.formatSelect = dropdown({ label: 'Format', size: 'small', value: 'any', options: [{ value: 'any', label: 'Any format' }], onChange: (value) => setFilter('format', value) });
+  els.formatKey = '';
+  const bucketOptions = (buckets) => Object.entries(buckets).map(([value, b]) => ({ value, label: b.label }));
+  els.sizeSelect = dropdown({ label: 'File size', size: 'small', value: 'any', options: bucketOptions(SIZE_BUCKETS), onChange: (value) => setFilter('size', value) });
+  els.dateSelect = dropdown({ label: 'Updated', size: 'small', value: 'any', options: bucketOptions(DATE_BUCKETS), onChange: (value) => setFilter('date', value) });
+  els.versionSelect = dropdown({ label: 'Versions', size: 'small', value: 'any', options: bucketOptions(VERSION_BUCKETS), onChange: (value) => setFilter('versions', value) });
+  els.sortSelect = dropdown({ label: 'Sort', size: 'small', value: state.sort, options: Object.entries(SORTS).map(([value, [label]]) => ({ value, label })), onChange: (value) => setSort(value) });
+  els.layoutToggle = layoutToggle({ value: state.layout, onChange: (layout) => setLayout(layout) });
+  els.miniPager = miniPager({ onPage: (page) => goToPage(page) });
+  els.sel = selectionControls({ onSelectAll: () => selectShown(), onSelectPage: () => selectPage(true), onSelectNone: () => selectNone(), onShowHidden: () => clearFilters() });
+  els.bulk = h('div', { class: 'toolbar-row lib-bulk' });
+  els.toolbar = h(
+    'div',
+    { class: 'toolbar lib-toolbar' },
+    h('div', { class: 'toolbar-row' }, els.searchWrap, els.stateChips, els.formatSelect, els.sizeSelect, els.dateSelect, els.versionSelect, els.sortSelect, h('span', { class: 'spacer' }), els.layoutToggle),
+    h('div', { class: 'toolbar-row' }, els.sel.selectShown, els.sel.selectPage, els.sel.selectNone, els.sel.hint, h('span', { class: 'spacer' }), els.miniPager, els.sel.summary),
+    els.bulk,
+  );
 
   els.grid = h('div', { class: 'grid lib-grid' });
-  els.empty = h('div', { class: 'empty', hidden: true });
-  els.more = h('button', { class: 'btn', type: 'button', hidden: true, onclick: () => withPending(els.more, 'Loading…', () => loadAssets(false)) }, 'Load more');
+  els.list = listTable({
+    getSort: () => state.sort,
+    onSort: (sort) => setSort(sort),
+    onPageCheck: (on) => selectPage(on),
+    sortColumns: SORT_COLUMNS,
+    columns: [
+      { key: 'pick', cls: 'c-pick' },
+      { key: 'thumb', cls: 'c-thumb', hiddenLabel: 'Preview' },
+      { key: 'name', label: 'Name', cls: 'c-name', sortable: true },
+      { key: 'version', label: 'Version', cls: 'c-version' },
+      { key: 'format', label: 'Format', cls: 'c-format' },
+      { key: 'size', label: 'Size', cls: 'c-size', sortable: true },
+      { key: 'faces', label: 'Faces', cls: 'c-faces', sortable: true },
+      { key: 'colls', label: 'Collections', cls: 'c-colls' },
+      { key: 'date', label: 'Updated', cls: 'c-date', sortable: true },
+      { key: 'actions', cls: 'c-actions', hiddenLabel: '3D' },
+    ],
+  });
+  els.list.table.classList.add('lib-table');
+  // Paging moves focus here, so a screen reader starts the new page at its top.
+  els.resultsHeading = h('h2', { class: 'visually-hidden', id: 'lib-results-heading', tabindex: '-1' }, 'Models');
+  els.pageLive = h('p', { class: 'visually-hidden', role: 'status', 'aria-live': 'polite' });
+  els.results = h('section', { class: 'results', 'aria-labelledby': 'lib-results-heading' }, els.resultsHeading, els.pageLive, els.grid, els.list.table);
+  els.empty = h('div', { class: 'empty lib-empty', hidden: true });
+  els.pages = pager({ pageSize: state.pageSize, onPage: (page) => goToPage(page), onPageSize: (size) => setPageSize(size) });
+  els.readNote = h('div', { class: 'lib-read', role: 'status', hidden: true });
 
   els.main = h(
     'div',
@@ -236,9 +287,10 @@ export function mountLibrary(root, ctx = {}) {
     els.notice,
     els.uploads,
     els.toolbar,
-    els.grid,
+    els.readNote,
+    els.results,
     els.empty,
-    h('div', { class: 'lib-more' }, els.more),
+    els.pages.el,
     els.fileInput,
   );
 
@@ -268,9 +320,19 @@ export function mountLibrary(root, ctx = {}) {
       closeDrawer();
     }
   };
+  // "/" goes to the search, as on the Copy tab (which leaves the key to this view while it shows).
+  const onSlash = (event) => {
+    if (!els.drawer.isConnected) return offKeys?.();
+    if (event.key === '/' && !typing(event) && !state.drawer && !document.querySelector('dialog[open]') && !els.toolbar.hidden) {
+      event.preventDefault();
+      els.search.focus();
+    }
+  };
   root.addEventListener('keydown', onKey);
+  document.addEventListener('keydown', onSlash);
   offKeys = () => {
     root.removeEventListener('keydown', onKey);
+    document.removeEventListener('keydown', onSlash);
     offKeys = null;
   };
 
@@ -486,6 +548,7 @@ export function mountLibrary(root, ctx = {}) {
     state.collections = state.libraryId ? await all(`/libraries/${state.libraryId}/collections`, { include: 'assetCount' }) : [];
     if (!state.collections.some((c) => c.id === state.collectionId)) state.collectionId = null;
     renderCollections();
+    loadMembership(); // in the background: the list's Collections column
   }
 
   async function openLibrary(id) {
@@ -505,12 +568,19 @@ export function mountLibrary(root, ctx = {}) {
     await loadAssets(true);
   }
 
+  /** Another library or collection: its models, from the first page, with no filters or selection. */
   function resetView() {
-    state.assets = [];
-    state.cursor = null;
-    state.query = '';
+    assetsTicket++;
+    searchTicket++;
+    clearTimeout(searchTimer);
+    Object.assign(state, { assets: [], extras: [], cursor: null, complete: false, hits: null, page: 1, pageOrder: [] });
+    state.matchedBy.clear();
+    state.filters = { ...DEFAULT_FILTERS };
     els.search.value = '';
+    for (const select of [els.formatSelect, els.sizeSelect, els.dateSelect, els.versionSelect]) select.setValue('any');
     state.selected.clear();
+    picks.reset();
+    touched();
     clearError();
     renderGrid();
   }
@@ -641,98 +711,282 @@ export function mountLibrary(root, ctx = {}) {
     if (uploadBlocked && readOnly()) els.headActions.append(h('p', { class: 'lib-muted lib-why' }, uploadBlocked));
   }
 
-  // ---- models: list, search, select --------------------------------------------------------------
+  // ---- models: read, filter, sort, page, select ----------------------------------------------------
+  // Lepoly lists a library 100 models at a time behind a cursor, with no total and no offset, so a
+  // page can't be asked for by number. The page reads the whole library (or collection) instead, up
+  // to READ_AT_ONCE models, showing the first page as soon as it arrives; then search, filters, sorts,
+  // pages and Select all work on all of it here, at once, as on the Copy tab. A bigger library says
+  // how much was read and offers the rest (library-catalog.js READ_AT_ONCE).
 
-  const toCard = (asset) => ({
-    id: asset.id,
-    name: asset.name,
-    thumb: asset.thumbnails?.['1:1']?.url ?? null,
-    version: asset.currentVersion ?? null,
-    viewerUrl: asset.viewerUrl,
-    type: asset.type,
-    updatedAt: asset.updatedAt,
-  });
+  const touched = () => state.rev++;
+  const allCards = () => (state.extras.length ? [...state.assets, ...state.extras] : state.assets);
+  const findCard = (id) => state.assets.find((a) => a.id === id) ?? state.extras.find((a) => a.id === id) ?? null;
+  const nowMs = () => Date.now();
 
-  // Each list or search request takes a ticket; an answer for an older one (another library,
-  // collection or query picked meanwhile) is dropped instead of landing in the new view.
+  let sorted = { rev: -1, sort: '', list: [] };
+  function orderedCards() {
+    if (sorted.rev !== state.rev || sorted.sort !== state.sort) sorted = { rev: state.rev, sort: state.sort, list: sortCards(allCards(), state.sort) };
+    return sorted.list;
+  }
+  /** Every model the search and filters let through, in order, across all pages. */
+  const shownCards = () => {
+    const opts = { now: nowMs(), hits: state.hits };
+    return orderedCards().filter((card) => matches(card, state.filters, opts));
+  };
+
+  // Each read takes a ticket; an answer for an older one (another library, collection or query
+  // picked meanwhile) is dropped instead of landing in the new view.
   let assetsTicket = 0;
 
   async function loadAssets(reset) {
     const ticket = ++assetsTicket;
     if (!state.libraryId) {
-      state.loadingAssets = state.searching = false;
+      state.loadingAssets = false;
       return renderGrid();
     }
     if (reset) {
       state.assets = [];
       state.cursor = null;
+      state.complete = false;
+      touched();
     }
-    state.searching = false;
     state.loadingAssets = true;
     renderGrid();
+    const path = state.collectionId ? `/collections/${state.collectionId}/assets` : `/libraries/${state.libraryId}/assets`;
+    let read = 0;
     try {
-      const path = state.collectionId ? `/collections/${state.collectionId}/assets` : `/libraries/${state.libraryId}/assets`;
-      const page = await get(path, { limit: PAGE, cursor: state.cursor, thumbnails: '1:1' });
-      if (ticket !== assetsTicket) return;
-      state.assets.push(...(page?.data ?? []).map(toCard));
-      state.cursor = page?.nextCursor ?? null;
+      for (;;) {
+        let page;
+        try {
+          page = await get(path, { limit: 100, cursor: state.cursor ?? undefined, thumbnails: '1:1', include: state.noStats ? undefined : 'stats' });
+        } catch (error) {
+          // Face counts are a nicety: a Lepoly that refuses include=stats still lists.
+          if (error.status === 400 && !state.noStats) {
+            state.noStats = true;
+            continue;
+          }
+          throw error;
+        }
+        if (ticket !== assetsTicket) return;
+        const known = new Set(state.assets.map((a) => a.id));
+        const cards = (page?.data ?? []).map((asset) => asCard(asset)).filter((card) => !known.has(card.id));
+        state.assets.push(...cards);
+        read += cards.length;
+        state.cursor = page?.nextCursor ?? null;
+        touched();
+        scheduleRender();
+        if (!state.cursor || read >= READ_AT_ONCE) break;
+      }
+      state.complete = !state.cursor;
+      if (state.extras.length) {
+        const ids = new Set(state.assets.map((a) => a.id));
+        state.extras = state.extras.filter((e) => !ids.has(e.id));
+      }
     } catch (error) {
       if (ticket === assetsTicket) showError(error);
     } finally {
       if (ticket === assetsTicket) {
         state.loadingAssets = false;
+        touched();
         renderGrid();
       }
     }
   }
 
-  async function runSearch(q) {
-    state.query = q;
-    state.selected.clear();
-    if (!q) return loadAssets(true);
-    const ticket = ++assetsTicket;
-    state.loadingAssets = false;
-    state.searching = true;
-    state.assets = [];
-    state.cursor = null;
+  let frame = 0;
+  function scheduleRender() {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      renderGrid();
+    });
+  }
+
+  /** Which collections each model is in: one read per collection, so only when there are few. */
+  let membershipTicket = 0;
+  async function loadMembership() {
+    const ticket = ++membershipTicket;
+    const list = state.collections;
+    const total = list.reduce((n, c) => n + (c.assetCount ?? 0), 0);
+    if (!list.length || list.length > 30 || total > READ_AT_ONCE) {
+      if (state.membership) touched();
+      state.membership = list.length ? null : new Map();
+      return renderGrid();
+    }
+    const map = new Map();
+    try {
+      for (const c of list) {
+        for (const asset of await all(`/collections/${c.id}/assets`)) {
+          if (!map.has(asset.id)) map.set(asset.id, []);
+          map.get(asset.id).push(c.name);
+        }
+        if (ticket !== membershipTicket) return;
+      }
+    } catch {
+      return;
+    }
+    if (ticket !== membershipTicket) return;
+    state.membership = map;
+    touched();
     renderGrid();
+  }
+
+  // The search: the name filter is instant, over everything read; Lepoly's own search (names,
+  // descriptions, meaning) runs a moment later and adds what it finds. Filters apply to both.
+  let searchTimer = 0;
+  let searchTicket = 0;
+  function setQuery(q) {
+    state.filters.query = q;
+    clearTimeout(searchTimer);
+    if (!q.trim()) {
+      searchTicket++;
+      state.hits = null;
+      state.extras = [];
+      state.matchedBy.clear();
+      touched();
+    } else searchTimer = setTimeout(runSearch, 350);
+    refilter();
+  }
+
+  async function runSearch() {
+    clearTimeout(searchTimer);
+    const q = state.filters.query.trim();
+    if (!q || !state.libraryId) return;
+    const ticket = ++searchTicket;
     try {
       const page = await get('/search', { q, libraryId: state.libraryId, collectionId: state.collectionId ?? undefined, limit: 50, thumbnails: '1:1' });
-      if (ticket !== assetsTicket) return;
-      state.assets = (page?.data ?? []).map((result) => ({
-        ...toCard({ ...result.asset, thumbnails: result.thumbnails, viewerUrl: result.viewerUrl }),
-        version: result.version,
-        matchedBy: result.matchedBy,
-      }));
-    } catch (error) {
-      if (ticket === assetsTicket) showError(error);
-    } finally {
-      if (ticket === assetsTicket) {
-        state.searching = false;
-        renderGrid();
-      }
+      if (ticket !== searchTicket || state.filters.query.trim() !== q) return;
+      const results = page?.data ?? [];
+      const ids = new Set(state.assets.map((a) => a.id));
+      state.hits = new Set(results.map((r) => r.asset?.id).filter(Boolean));
+      state.matchedBy = new Map(results.map((r) => [r.asset?.id, r.matchedBy]));
+      state.extras = results
+        .filter((r) => r.asset?.id && !ids.has(r.asset.id))
+        .map((r) => asCard(r.asset, { thumbnails: r.thumbnails, viewerUrl: r.viewerUrl, version: r.version ?? r.asset.currentVersion, matchedBy: r.matchedBy }));
+      touched();
+      renderGrid();
+    } catch {
+      // The name filter still works; Lepoly's search adding nothing is not worth a warning.
     }
   }
 
-  function selectVisible(on) {
-    for (const asset of state.assets) on ? state.selected.add(asset.id) : state.selected.delete(asset.id);
+  function setFilter(key, value) {
+    if (state.filters[key] === value) return;
+    state.filters[key] = value;
+    refilter();
+  }
+
+  /** A filter, the search or the sort changed: back to the first page of the new list. */
+  function refilter() {
+    state.page = 1;
     renderGrid();
   }
 
-  let lastPicked = null;
-  function toggle(id, event) {
-    // Shift-click selects the range from the last model picked.
-    if (event?.shiftKey && lastPicked && lastPicked !== id) {
-      const ids = state.assets.map((a) => a.id);
-      const [from, to] = [ids.indexOf(lastPicked), ids.indexOf(id)].sort((a, b) => a - b);
-      const on = !state.selected.has(id);
-      for (const rangeId of ids.slice(from, to + 1)) on ? state.selected.add(rangeId) : state.selected.delete(rangeId);
-    } else {
-      state.selected.has(id) ? state.selected.delete(id) : state.selected.add(id);
-    }
-    lastPicked = id;
+  /** "Show" next to "N hidden by filters", and the empty state's button: every model again. */
+  function clearFilters() {
+    els.search.value = '';
+    if (state.filters.query) setQuery('');
+    state.filters = { ...DEFAULT_FILTERS };
+    els.formatSelect.setValue('any');
+    els.sizeSelect.setValue('any');
+    els.dateSelect.setValue('any');
+    els.versionSelect.setValue('any');
+    refilter();
+  }
+
+  function setSort(sort) {
+    if (!SORTS[sort]) return;
+    state.sort = sort;
+    writePref('mm.library.sort', sort);
+    els.sortSelect.setValue(sort);
+    refilter();
+  }
+
+  function setLayout(layout) {
+    if (state.layout === layout) return;
+    state.layout = layout;
+    writePref('mm.library.layout', layout);
+    els.layoutToggle.set(layout);
+    renderGrid(); // the same page, drawn the other way
+  }
+
+  function setPageSize(size) {
+    state.pageSize = validPageSize(size);
+    writePref('mm.library.pageSize', state.pageSize);
+    state.page = 1;
     renderGrid();
   }
+
+  function goToPage(page) {
+    const before = state.page;
+    state.page = page;
+    renderGrid();
+    if (state.page === before) return;
+    const total = shownCards().length;
+    const start = (state.page - 1) * state.pageSize + 1;
+    landOnPage({
+      live: els.pageLive,
+      heading: els.resultsHeading,
+      results: els.results,
+      toolbar: els.toolbar,
+      text: `Page ${state.page} of ${pageCount(total, state.pageSize)}. ${showingText({ start, end: start + state.pageOrder.length - 1, total })}.`,
+    });
+  }
+
+  // ---- selection: across pages, as on the Copy tab --------------------------------------------------
+
+  const picks = picker({
+    order: () => state.pageOrder,
+    set: (id, on) => (on ? state.selected.add(id) : state.selected.delete(id)),
+    after: (changed) => afterSelection(changed),
+  });
+
+  /** Select all: everything the search and filters let through, on every page. */
+  function selectShown() {
+    for (const card of shownCards()) state.selected.add(card.id);
+    afterSelection();
+  }
+  function selectPage(on) {
+    for (const id of state.pageOrder) on ? state.selected.add(id) : state.selected.delete(id);
+    afterSelection();
+  }
+  /** None means none, filtered out or not. */
+  function selectNone() {
+    state.selected.clear();
+    afterSelection();
+  }
+  /** Forgets models that are gone (deleted, taken out of the collection in view). */
+  function dropCards(ids) {
+    const gone = new Set(ids);
+    state.assets = state.assets.filter((a) => !gone.has(a.id));
+    state.extras = state.extras.filter((a) => !gone.has(a.id));
+    for (const id of gone) state.selected.delete(id);
+    touched();
+  }
+
+  /** After a pick: only the cards (or rows) that changed are redrawn; never other pages'. */
+  function afterSelection(ids = [...shownEls.keys()]) {
+    for (const id of ids) paintPicked(id);
+    updatePageCheck();
+    renderToolbar(shownCards());
+    renderBulk();
+  }
+
+  const shownEls = new Map(); // id → { el, input }, for the page in view
+  function paintPicked(id) {
+    const shown = shownEls.get(id);
+    if (!shown) return;
+    const on = state.selected.has(id);
+    shown.el.classList.toggle('is-picked', on);
+    shown.input.checked = on;
+  }
+  function updatePageCheck() {
+    let on = 0;
+    for (const id of state.pageOrder) if (state.selected.has(id)) on++;
+    els.list.updatePageCheck({ on, can: state.pageOrder.length });
+  }
+
+  // ---- cards and rows ------------------------------------------------------------------------------
 
   function processingLabel(version) {
     if (!version) return '';
@@ -741,69 +995,225 @@ export function mountLibrary(root, ctx = {}) {
     return `v${version.number ?? 1}`;
   }
 
-  function cardEl(asset) {
-    const picked = state.selected.has(asset.id);
-    // The label handles pointer clicks itself (so Shift reaches toggle); the checkbox handles the keyboard.
-    const box = h('input', {
-      type: 'checkbox',
-      class: 'visually-hidden',
-      checked: picked,
-      'aria-label': `Select ${asset.name}`,
-      onclick: (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        toggle(asset.id, event);
-      },
-    });
-    const pick = h(
-      'label',
-      {
-        class: 'pick lib-pick',
-        onclick: (event) => {
-          if (event.target === box) return;
-          event.preventDefault();
-          event.stopPropagation();
-          toggle(asset.id, event);
-        },
-      },
-      box,
-      icon('check'),
-    );
+  const view3d = (card) =>
+    ctx.session?.viewer && card.version && stateOf(card) === 'ready' && thumbButton('view', `View ${card.name} in 3D`, (event) => open3d({ title: card.name, sources: [{ id: 'current', label: 'Current version', url: `/api/view/lepoly/${card.id}/current` }] }, event));
+
+  /** Why a search found a model whose name doesn't hold the words: Lepoly matched it otherwise. */
+  function matchNote(card) {
+    const q = state.filters.query.trim().toLowerCase();
+    if (!q || card.name.toLowerCase().includes(q)) return null;
+    const by = state.matchedBy.get(card.id) ?? card.matchedBy;
+    return by ? `matched by ${by}` : null;
+  }
+
+  const facts = (card) => [processingLabel(card.version), card.format, card.sizeBytes != null && bytes(card.sizeBytes)].filter(Boolean);
+
+  function cardEl(card) {
+    const picked = state.selected.has(card.id);
+    // The corner label toggles the hidden checkbox (Space and Shift+Space on it, too); the thumbnail opens the drawer.
+    const input = picks.input(card.id, `Select ${card.name}`, { class: 'visually-hidden' });
+    input.checked = picked;
+    const pick = h('label', { class: 'pick lib-pick', onclick: (event) => event.stopPropagation() }, input, icon('check'));
     const thumb = h(
       'div',
-      { class: 'thumb lib-thumb', onclick: (event) => openDrawer(asset.id, event.currentTarget.closest('.lib-card')?.querySelector('.lib-card-open')) },
-      asset.thumb ? h('img', { src: asset.thumb, alt: '', loading: 'lazy', decoding: 'async' }) : h('div', { class: 'lib-thumb-empty' }, icon('cube')),
+      { class: 'thumb lib-thumb', onclick: (event) => openDrawer(card.id, event.currentTarget.closest('.lib-card')?.querySelector('.lib-card-open')) },
+      card.thumb ? h('img', { src: card.thumb, alt: '', loading: 'lazy', decoding: 'async' }) : h('div', { class: 'lib-thumb-empty' }, icon('cube')),
       pick,
-      ctx.session?.viewer && asset.version && h('span', { class: 'v3d-thumb-actions' }, thumbButton('view', `View ${asset.name} in 3D`, (event) => open3d({ title: asset.name, sources: [{ id: 'current', label: 'Current version', url: `/api/view/lepoly/${asset.id}/current` }] }, event))),
+      view3d(card) && h('span', { class: 'v3d-thumb-actions' }, view3d(card)),
     );
-    const failed = asset.version?.processing === 'failed';
-    return h(
+    const note = matchNote(card);
+    const el = h(
       'article',
-      { class: `card lib-card${picked ? ' is-picked' : ''}${failed ? ' is-failed' : ''}`, dataset: { id: asset.id } },
+      { class: `card lib-card${picked ? ' is-picked' : ''}${stateOf(card) === 'failed' ? ' is-failed' : ''}`, dataset: { id: card.id } },
       thumb,
       h(
         'div',
         { class: 'body' },
-        h('button', { class: 'lib-card-open', type: 'button', onclick: (event) => openDrawer(asset.id, event.currentTarget) }, h('span', { class: 'name' }, asset.name)),
-        h('div', { class: 'meta' }, h('span', {}, processingLabel(asset.version)), asset.matchedBy && h('span', {}, `· matched by ${asset.matchedBy}`)),
+        h('button', { class: 'lib-card-open', type: 'button', onclick: (event) => openDrawer(card.id, event.currentTarget) }, h('span', { class: 'name', title: card.name }, card.name)),
+        h('div', { class: 'meta' }, h('span', {}, facts(card).join(' · ')), note && h('span', {}, `· ${note}`)),
       ),
     );
+    el.addEventListener('click', picks.notePointer, true); // seen before the checkbox changes
+    shownEls.set(card.id, { el, input });
+    return el;
+  }
+
+  const dash = '—';
+  function rowEl(card) {
+    const picked = state.selected.has(card.id);
+    const input = picks.input(card.id, `Select ${card.name}`);
+    input.checked = picked;
+    const colls = state.membership?.get(card.id) ?? [];
+    const note = matchNote(card);
+    const el = h(
+      'tr',
+      { class: `mrow lib-mrow${picked ? ' is-picked' : ''}${stateOf(card) === 'failed' ? ' is-failed' : ''}`, dataset: { id: card.id } },
+      h('td', { class: 'c-pick' }, h('label', { class: 'pick-hit' }, input)),
+      h('td', { class: 'c-thumb' }, h('span', { class: 'mthumb' }, card.thumb ? h('img', { src: card.thumb, alt: '', loading: 'lazy', decoding: 'async', width: 40, height: 40 }) : icon('cube'))),
+      h(
+        'th',
+        { scope: 'row', class: 'c-name' },
+        h('button', { class: 'lib-row-open', type: 'button', title: card.name, onclick: (event) => openDrawer(card.id, event.currentTarget) }, h('span', { class: 'name' }, card.name)),
+        h('span', { class: 'sub' }, [...facts(card), note].filter(Boolean).join(' · ')),
+        note && h('span', { class: 'lib-match' }, note),
+      ),
+      h('td', { class: 'c-version num', title: processingLabel(card.version) || null }, processingLabel(card.version) || dash),
+      h('td', { class: 'c-format' }, card.format ?? dash),
+      h('td', { class: 'c-size num' }, card.sizeBytes != null ? bytes(card.sizeBytes) : dash),
+      h('td', { class: 'c-faces num' }, card.faces != null ? compact(card.faces) : dash),
+      h('td', { class: 'c-colls', title: colls.join(', ') || null }, colls.length ? colls.join(', ') : dash),
+      h('td', { class: 'c-date' }, card.updatedAt ? date(card.updatedAt) : dash),
+      h('td', { class: 'c-actions' }, view3d(card) && h('span', { class: 'row-actions' }, view3d(card))),
+    );
+    el.addEventListener('click', picks.notePointer, true);
+    // A click anywhere on the row (but its buttons and links) picks it.
+    el.addEventListener('click', (event) => {
+      if (event.target.closest('button, a, input, label')) return;
+      input.click();
+    });
+    el.addEventListener('mousedown', (event) => event.shiftKey && event.preventDefault()); // no text selection on Shift-click
+    shownEls.set(card.id, { el, input });
+    return el;
+  }
+
+  const rendered = { layout: '', ids: [], rev: -1 };
+  const sameIds = (a, b) => a.length === b.length && a.every((id, i) => id === b[i]);
+
+  function renderPage(cards) {
+    shownEls.clear();
+    const list = state.layout === 'list';
+    els.grid.classList.remove('is-loading-list');
+    if (list) {
+      els.grid.replaceChildren();
+      els.list.tbody.replaceChildren(...cards.map(rowEl));
+    } else {
+      els.list.tbody.replaceChildren();
+      els.grid.replaceChildren(...cards.map(cardEl));
+    }
+    els.grid.hidden = list || !cards.length;
+    els.list.table.hidden = !list || !cards.length;
   }
 
   function renderGrid() {
-    els.grid.replaceChildren(...state.assets.map(cardEl));
-    if ((state.loadingAssets || state.searching) && !state.assets.length) {
-      els.grid.replaceChildren(...Array.from({ length: 8 }, () => h('div', { class: 'skeleton lib-skeleton' })));
+    const nothingYet = !state.libraryId || (state.loadingAssets && !state.assets.length);
+    if (nothingYet) {
+      shownEls.clear();
+      rendered.ids = [];
+      rendered.layout = '';
+      state.pageOrder = [];
+      els.list.table.hidden = true;
+      els.list.tbody.replaceChildren();
+      els.grid.hidden = !state.libraryId;
+      els.grid.classList.toggle('is-loading-list', state.layout === 'list');
+      els.grid.replaceChildren(...(state.libraryId ? Array.from({ length: 8 }, () => h('div', { class: 'skeleton lib-skeleton' })) : []));
+      els.pages.el.hidden = true;
+      els.pages.reset();
+      els.empty.hidden = true;
+      renderReadNote();
+      renderToolbar([]);
+      renderBulk();
+      return;
     }
-    const nothing = !state.loadingAssets && !state.searching && !state.assets.length;
-    els.empty.hidden = !nothing || !state.libraryId;
-    els.empty.textContent = state.query
-      ? `Nothing in ${collection()?.name ?? library()?.name ?? 'this library'} matches “${state.query}”.`
-      : state.collectionId
-        ? 'This collection is empty. Select models in All models and add them here.'
-        : 'No models in this library yet. Upload some, or copy them in from another platform on the Copy tab.';
-    els.more.hidden = Boolean(state.query) || !state.cursor || state.loadingAssets;
+    const list = shownCards();
+    const slice = pageSlice(list, state.page, state.pageSize);
+    state.page = slice.page;
+    const ids = slice.items.map((card) => card.id);
+    if (rendered.layout !== state.layout || rendered.rev !== state.rev || !sameIds(rendered.ids, ids)) {
+      renderPage(slice.items);
+      Object.assign(rendered, { layout: state.layout, ids, rev: state.rev });
+    }
+    state.pageOrder = ids;
+    const table = els.list.table;
+    table.classList.toggle('no-faces', !allCards().some((c) => c.faces != null));
+    table.classList.toggle('no-colls', !state.membership || state.collections.length === 0);
+    els.list.updateSort(state.sort);
+    updatePageCheck();
+    if (els.pages.render(slice, state.pageSize, els.miniPager)) els.resultsHeading.textContent = slice.pages > 1 ? `Models, page ${slice.page} of ${slice.pages}` : 'Models';
+    renderEmpty(list);
+    renderReadNote();
+    renderToolbar(list);
     renderBulk();
+  }
+
+  function renderEmpty(list) {
+    const none = !state.assets.length && !state.extras.length && !state.loadingAssets;
+    els.empty.hidden = list.length > 0 || (state.loadingAssets && !none);
+    if (els.empty.hidden) return;
+    const where = collection()?.name ?? library()?.name ?? 'this library';
+    if (none && !state.filters.query.trim()) {
+      els.empty.replaceChildren(
+        h('p', {}, state.collectionId ? 'This collection is empty. Select models in All models and add them here.' : 'No models in this library yet. Upload some, or copy them in from another platform on the Copy tab.'),
+      );
+      return;
+    }
+    const q = state.filters.query.trim();
+    els.empty.replaceChildren(
+      h('p', { class: 'lib-empty-title' }, q ? `Nothing in ${where} matches “${q}”${filtered({ ...state.filters, query: '' }) ? ' with these filters' : ''}.` : 'No models match these filters.'),
+      h('p', {}, h('button', { class: 'btn', type: 'button', onclick: () => clearFilters() }, q ? 'Clear the search and filters' : 'Clear filters')),
+    );
+  }
+
+  /** While reading: how far it got. A library bigger than READ_AT_ONCE: how much was read, and the rest on request. */
+  function renderReadNote() {
+    const total = (state.collectionId ? collection()?.assetCount : library()?.assetCount) ?? null;
+    const n = state.assets.length;
+    if (state.loadingAssets && n) {
+      els.readNote.hidden = false;
+      els.readNote.replaceChildren(h('p', { class: 'lib-muted' }, total ? `Reading models… ${n.toLocaleString()} of ${total.toLocaleString()}` : `Reading models… ${n.toLocaleString()}`));
+      return;
+    }
+    if (!state.loadingAssets && state.cursor) {
+      els.readNote.hidden = false;
+      els.readNote.replaceChildren(
+        h('p', { class: 'lib-muted' }, `Read the newest ${n.toLocaleString()}${total ? ` of ${total.toLocaleString()}` : ''} models. Search, filters, sorting and Select all cover those.`),
+        h('button', { class: 'btn btn-text', type: 'button', onclick: (event) => withPending(event.currentTarget, 'Reading…', () => loadAssets(false)) }, total ? `Read the other ${Math.max(0, total - n).toLocaleString()}` : 'Read more'),
+      );
+      return;
+    }
+    els.readNote.hidden = true;
+    els.readNote.replaceChildren();
+  }
+
+  function renderToolbar(list) {
+    const cards = allCards();
+    const opts = { now: nowMs(), hits: state.hits };
+    // State chips: counts under the other filters; an empty one hides unless it is the one chosen.
+    const counts = stateCounts(cards, state.filters, opts);
+    if (state.filters.state === 'drafts' && !counts.draftsKnown) state.filters.state = 'all';
+    if (els.stateChips.children.length !== STATES.length) {
+      els.stateChips.replaceChildren(
+        ...STATES.map(([id, label]) => {
+          const n = document.createElement('span');
+          n.className = 'n';
+          return h('button', { class: 'chip', type: 'button', dataset: { id }, onclick: () => setFilter('state', id) }, label, n);
+        }),
+      );
+    }
+    STATES.forEach(([id], i) => {
+      const chip = els.stateChips.children[i];
+      chip.setAttribute('aria-pressed', String(state.filters.state === id));
+      chip.lastChild.textContent = counts[id].toLocaleString();
+      chip.hidden = id !== 'all' && state.filters.state !== id && (id === 'drafts' ? !counts.draftsKnown || !counts.drafts : !counts[id]);
+    });
+    // Formats: those present, most common first. With only one there is nothing to choose.
+    const formats = formatCounts(cards);
+    const key = formats.map((f) => `${f.format}:${f.n}`).join('|');
+    if (key !== els.formatKey) {
+      els.formatKey = key;
+      els.formatSelect.setOptions([{ value: 'any', label: 'Any format' }, ...formats.map((f) => ({ value: f.format, label: f.format, hint: f.n.toLocaleString() }))]);
+      els.formatSelect.setValue(state.filters.format);
+    }
+    els.formatSelect.hidden = formats.length < 2 && state.filters.format === 'any';
+    const facesKnown = cards.some((c) => c.faces != null);
+    els.sortSelect.setOption('most-faces', { hidden: !facesKnown });
+    els.sortSelect.setOption('fewest-faces', { hidden: !facesKnown });
+    els.sel.update({
+      count: state.selected.size,
+      shown: list.length,
+      hidden: hiddenSelected(state.selected, list, 'id'),
+      filtered: filtered(state.filters),
+      manyPages: pageCount(list.length, state.pageSize) > 1,
+    });
   }
 
   function renderBulk() {
@@ -811,13 +1221,9 @@ export function mountLibrary(root, ctx = {}) {
     // render after it closes catches up.
     if (els.bulk.querySelector('.dd[aria-expanded="true"]')) return;
     const n = state.selected.size;
-    const chosen = state.assets.filter((a) => state.selected.has(a.id));
-    els.selectNone.hidden = !n;
-    els.selectAll.hidden = !state.assets.length || n === state.assets.length;
-    if (!n) {
-      els.bulk.replaceChildren(h('span', { class: 'count num' }, state.query ? plural(state.assets.length, 'result') : ''));
-      return;
-    }
+    els.bulk.hidden = !n;
+    if (!n) return els.bulk.replaceChildren();
+    const chosen = allCards().filter((a) => state.selected.has(a.id));
     const others = state.collections.filter((c) => c.id !== state.collectionId);
     const addSelect = dropdown({
       mode: 'menu',
@@ -836,7 +1242,7 @@ export function mountLibrary(root, ctx = {}) {
         } else await addToCollection(value, chosen);
       },
     });
-    const actions = [h('span', { class: 'count num' }, `${n} selected`), addSelect];
+    const actions = [h('span', { class: 'lib-muted lib-bulk-label' }, `With the ${plural(n, 'selected model')}:`), addSelect];
     if (state.collectionId) {
       actions.push(h('button', { class: 'btn', type: 'button', disabled: !can('collection.update'), onclick: (event) => removeFromCollection(chosen, event.currentTarget) }, 'Take out of collection'));
     }
@@ -867,8 +1273,7 @@ export function mountLibrary(root, ctx = {}) {
       for (const asset of chosen) {
         const ok = await attempt(() => lp('DELETE', `/collections/${c.id}/assets/${asset.id}`));
         if (ok === null) break;
-        state.assets = state.assets.filter((a) => a.id !== asset.id);
-        state.selected.delete(asset.id);
+        dropCards([asset.id]);
       }
     });
     await loadCollections();
@@ -891,9 +1296,8 @@ export function mountLibrary(root, ctx = {}) {
     for (const asset of chosen) {
       try {
         await lp('DELETE', `/assets/${asset.id}`);
-        state.assets = state.assets.filter((a) => a.id !== asset.id);
-        state.selected.delete(asset.id);
-        renderGrid();
+        dropCards([asset.id]);
+        scheduleRender();
       } catch (error) {
         failures.push({ asset, error });
         if (error.status === 401 || error.status === 403) break; // the key, not the model
@@ -985,10 +1389,11 @@ export function mountLibrary(root, ctx = {}) {
       if (!assetId && collectionId && created.asset?.id) await lp('POST', `/collections/${collectionId}/assets`, { body: { assetIds: [created.asset.id] } }).catch(() => {});
       if (assetId) {
         if (state.drawer?.assetId === assetId) await loadDrawer(assetId);
-      } else if (libraryId === state.libraryId && !state.query) {
+      } else if (libraryId === state.libraryId && (!state.collectionId || state.collectionId === collectionId)) {
         try {
-          const asset = await get(`/assets/${created.asset.id}`, { thumbnails: '1:1' });
-          state.assets.unshift(toCard(asset));
+          const asset = await get(`/assets/${created.asset.id}`, { thumbnails: '1:1', include: state.noStats ? undefined : 'stats' });
+          if (!findCard(asset.id)) state.assets.unshift(asCard(asset));
+          touched();
           renderGrid();
         } catch {}
         loadLibraries().then(renderHead).catch(() => {});
@@ -1055,7 +1460,7 @@ export function mountLibrary(root, ctx = {}) {
   async function openDrawer(assetId, from) {
     drawerReturn = from ?? document.activeElement;
     state.drawer = { assetId, asset: null, versions: null, downloads: {} };
-    els.drawerTitle.textContent = state.assets.find((a) => a.id === assetId)?.name ?? 'Model';
+    els.drawerTitle.textContent = findCard(assetId)?.name ?? 'Model';
     els.drawerBody.replaceChildren(h('div', { class: 'skeleton-line' }), h('p', { class: 'loading-copy' }, 'Reading the model…'));
     els.drawer.inert = false;
     els.side.inert = els.main.inert = true; // modal: the page behind can't take focus
@@ -1067,12 +1472,15 @@ export function mountLibrary(root, ctx = {}) {
 
   function closeDrawer() {
     if (!state.drawer) return;
+    const { assetId } = state.drawer;
     state.drawer = null;
     els.drawer.classList.remove('is-open');
     els.scrim.classList.remove('is-open');
     els.drawer.inert = true;
     els.side.inert = els.main.inert = false;
-    if (drawerReturn?.isConnected) drawerReturn.focus();
+    // Back to what opened it; the page may have been redrawn meanwhile, so else to the same model's name.
+    const back = drawerReturn?.isConnected ? drawerReturn : els.main.querySelector(`[data-id="${CSS.escape(assetId)}"] .lib-row-open, [data-id="${CSS.escape(assetId)}"] .lib-card-open`);
+    back?.focus();
   }
 
   async function loadDrawer(assetId) {
@@ -1081,8 +1489,15 @@ export function mountLibrary(root, ctx = {}) {
       if (state.drawer?.assetId !== assetId) return;
       Object.assign(state.drawer, { asset, versions });
       // Keep the card in step with what the drawer learned.
-      const card = state.assets.find((a) => a.id === assetId);
-      if (card) Object.assign(card, toCard({ ...asset, thumbnails: asset.thumbnails ?? (card.thumb ? { '1:1': { url: card.thumb } } : undefined) }));
+      const card = findCard(assetId);
+      if (card) {
+        // What the drawer read (it has version counts and collections) over what the list said, keeping what it lacks.
+        for (const [key, value] of Object.entries(asCard(asset))) if (value != null) card[key] = value;
+        if (asset.collections && state.membership) {
+          state.membership.set(asset.id, asset.collections.filter((c) => c.libraryId == null || c.libraryId === state.libraryId).map((c) => c.name));
+        }
+        touched();
+      }
       renderDrawer();
       renderGrid();
     } catch (error) {
@@ -1154,7 +1569,7 @@ export function mountLibrary(root, ctx = {}) {
                         const done = await attempt(() => lp('DELETE', `/collections/${c.id}/assets/${asset.id}`), slot);
                         if (done === null) return;
                         if (state.collectionId === c.id) {
-                          state.assets = state.assets.filter((a) => a.id !== asset.id);
+                          dropCards([asset.id]);
                           renderGrid();
                         }
                         await Promise.all([loadDrawer(asset.id), loadCollections()]);

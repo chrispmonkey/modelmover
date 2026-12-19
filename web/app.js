@@ -13,22 +13,10 @@ import { h, svg, api, withPending, bytes, plural, compact, confirmDialog, typing
 import { startOnboarding, stepper } from '/onboarding.js';
 import { routeSwitchers, accountsButton, openAccountsPanel, noteRoute, lastRoute, nameOf } from '/accounts.js';
 import { helpButton, helpLink, mountHelpPage, openHelp } from '/help.js';
-import { PAGE_SIZES, validPageSize, pageCount, pageSlice, pageNumbers, rangeBetween, showingText, hiddenSelected, columnSort, nextColumnSort } from '/paging.js';
+import { validPageSize, pageCount, pageSlice, showingText, hiddenSelected } from '/paging.js';
+import { readPref, writePref, layoutToggle, miniPager, pager, listTable, selectionControls, picker, landOnPage } from '/catalog-ui.js';
 
 const app = document.getElementById('app');
-// Per-browser conveniences (the layout, the page size): fine to lose, so storage may fail quietly.
-const readPref = (key) => {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-};
-const writePref = (key, value) => {
-  try {
-    localStorage.setItem(key, String(value));
-  } catch {}
-};
 const accountsEl = document.getElementById('accounts');
 
 const state = {
@@ -43,8 +31,6 @@ const state = {
   have: 'all', // select mode: all · new · moved
   size: 'any', // any · small · medium · large · over
   sort: 'newest',
-  lastPicked: null,
-  shiftPick: false,
   layout: readPref('mm.catalog.layout') === 'list' ? 'list' : 'grid', // grid · list
   pageSize: validPageSize(readPref('mm.catalog.pageSize')),
   page: 1,
@@ -569,17 +555,8 @@ function buildCatalog() {
   els.resultsHeading = h('h2', { class: 'visually-hidden', id: 'results-heading', tabindex: '-1', text: 'Models' });
   els.pageLive = h('p', { class: 'visually-hidden', role: 'status', 'aria-live': 'polite' });
   els.results = h('section', { class: 'results', 'aria-labelledby': 'results-heading' }, els.resultsHeading, els.pageLive, els.grid, els.table);
-  els.pagerShowing = h('p', { class: 'pager-showing num' });
-  els.pagerPages = h('div', { class: 'pager-pages' });
-  els.pageSizeSelect = dropdown({
-    label: 'Models per page',
-    size: 'small',
-    value: state.pageSize,
-    options: PAGE_SIZES.map((n) => ({ value: n, label: `${n} per page` })),
-    onChange: (value) => setPageSize(value),
-  });
-  els.pager = h('nav', { class: 'pager', 'aria-label': 'Pages', hidden: true }, els.pagerShowing, els.pagerPages, h('div', { class: 'pager-size' }, els.pageSizeSelect));
-  els.pagerKey = null;
+  els.pages = pager({ pageSize: state.pageSize, onPage: goToPage, onPageSize: setPageSize });
+  els.pager = els.pages.el;
   els.empty = h('p', { class: 'empty', hidden: true });
   els.slip = h('aside', { class: 'slip', 'aria-label': 'Move settings', hidden: true });
   els.slipKey = null;
@@ -795,15 +772,10 @@ function renderToolbar(rebuild = false) {
     });
     els.search = search;
     const searchWrap = h('div', { class: 'search' }, svg(ICON_SEARCH), search, h('kbd', { text: '/' }));
-    els.layoutToggle = layoutToggle();
-    els.miniPager = miniPager();
+    els.layoutToggle = layoutToggle({ value: state.layout, onChange: setLayout });
+    els.miniPager = miniPager({ onPage: goToPage });
     if (key === 'select') {
-      els.selCount = h('span', { class: 'count num' });
-      // Selected models the filters hide: said next to the count, so a copy never holds surprises.
-      els.selHiddenText = h('span', { class: 'num' });
-      els.selHidden = h('span', { class: 'sel-hidden', hidden: true }, ' · ', els.selHiddenText, ' ', h('button', { class: 'btn btn-text', type: 'button', text: 'Show', 'aria-label': 'Show them: clear the filters', onclick: clearFilters }));
-      els.selectShown = h('button', { class: 'btn btn-text', type: 'button', onclick: () => setAll(true) });
-      els.selectPage = h('button', { class: 'btn btn-text', type: 'button', text: 'Select this page', onclick: () => selectPage(true) });
+      els.sel = selectionControls({ onSelectAll: () => setAll(true), onSelectPage: () => selectPage(true), onSelectNone: () => setAll(false, true), onShowHidden: clearFilters });
       els.haveChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Show' });
       const sizeSelect = dropdown({
         label: 'File size',
@@ -825,13 +797,13 @@ function renderToolbar(rebuild = false) {
         h(
           'div',
           { class: 'toolbar-row' },
-          els.selectShown,
-          els.selectPage,
-          h('button', { class: 'btn btn-text', type: 'button', text: 'Select none', onclick: () => setAll(false, true) }), // none means none, filtered out or not
-          h('span', { class: 'hint', text: 'Shift-click selects a range.' }),
+          els.sel.selectShown,
+          els.sel.selectPage,
+          els.sel.selectNone, // none means none, filtered out or not
+          els.sel.hint,
           h('span', { class: 'spacer' }),
           els.miniPager,
-          h('span', { class: 'sel-summary', role: 'status' }, els.selCount, els.selHidden),
+          els.sel.summary,
         ),
       );
     } else {
@@ -839,11 +811,10 @@ function renderToolbar(rebuild = false) {
       els.chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Show' });
       els.toolbar.replaceChildren(h('div', { class: 'toolbar-row' }, searchWrap, els.chips, h('span', { class: 'spacer' }), els.miniPager, els.layoutToggle));
     }
-    els.pagerKey = null; // the mini pager is new: draw it on the next applyFilter
+    els.pages.reset(); // the mini pager is new: draw it on the next applyFilter
   }
   if (key === 'select') {
     const { count } = selectionStats();
-    els.selCount.textContent = `${count.toLocaleString()} selected`;
     const moved = (state.models ?? []).filter((model) => model.migrated).length;
     const haves = [
       ['all', 'All', state.models?.length ?? 0],
@@ -864,14 +835,9 @@ function renderToolbar(rebuild = false) {
     const all = shownModels();
     const shown = all.filter((model) => model.available).length;
     const hidden = hiddenSelected(state.selected, all);
-    els.selHidden.hidden = !hidden;
-    els.selHiddenText.textContent = `${hidden.toLocaleString()} hidden by filters`;
-    const filtered = state.query || state.have !== 'all' || state.size !== 'any';
-    const manyPages = pageCount(all.length, state.pageSize) > 1;
+    const filtered = Boolean(state.query || state.have !== 'all' || state.size !== 'any');
     // Select all / none act on everything the filters let through, on every page.
-    els.selectShown.textContent = manyPages ? `Select all ${shown.toLocaleString()}` : filtered ? `Select the ${shown.toLocaleString()} shown` : 'Select all';
-    els.selectShown.disabled = !shown;
-    els.selectPage.hidden = !manyPages;
+    els.sel.update({ count, shown, hidden, filtered, manyPages: pageCount(all.length, state.pageSize) > 1 });
     return;
   }
   const c = state.run.counts;
@@ -1050,33 +1016,15 @@ function goToPage(page) {
   const total = shownModels().length;
   const pages = pageCount(total, state.pageSize);
   const start = (state.page - 1) * state.pageSize + 1;
-  els.pageLive.textContent = `Page ${state.page} of ${pages}. ${showingText({ start, end: start + state.pageOrder.length - 1, total })}.`;
   // To the top of the new page, just under the header and the toolbar that stay on screen.
-  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const stuck = (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bar-h')) || 56) + els.toolbar.offsetHeight + 12;
-  const top = els.results.getBoundingClientRect().top;
-  if (top < stuck || top > innerHeight - 120) window.scrollTo({ top: Math.max(0, scrollY + top - stuck), behavior: reduce ? 'auto' : 'smooth' });
-  els.resultsHeading.focus({ preventScroll: true });
-}
-
-const ICON_PREV = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const ICON_NEXT = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const ICON_GRID = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.25" y="2.25" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.5"/><rect x="9.25" y="2.25" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.5"/><rect x="2.25" y="9.25" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.5"/><rect x="9.25" y="9.25" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.5"/></svg>';
-const ICON_LIST = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5.75 4h8M5.75 8h8M5.75 12h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="2.75" cy="4" r="1" fill="currentColor"/><circle cx="2.75" cy="8" r="1" fill="currentColor"/><circle cx="2.75" cy="12" r="1" fill="currentColor"/></svg>';
-const ICON_SORT = '<svg class="sort-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M6 2.5v7M3 6.5l3 3 3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-
-/** Grid | List, remembered on this computer. */
-function layoutToggle() {
-  const option = (id, label, icon) =>
-    h('button', { class: 'seg', type: 'button', 'data-layout': id, 'aria-pressed': String(state.layout === id), 'aria-label': label, title: label, onclick: () => setLayout(id) }, svg(icon), h('span', { class: 'seg-label', text: id === 'grid' ? 'Grid' : 'List' }));
-  return h('div', { class: 'segmented', role: 'group', 'aria-label': 'Layout' }, option('grid', 'Grid', ICON_GRID), option('list', 'List', ICON_LIST));
+  landOnPage({ live: els.pageLive, heading: els.resultsHeading, results: els.results, toolbar: els.toolbar, text: `Page ${state.page} of ${pages}. ${showingText({ start, end: start + state.pageOrder.length - 1, total })}.` });
 }
 
 function setLayout(layout) {
   if (state.layout === layout) return;
   state.layout = layout;
   writePref('mm.catalog.layout', layout);
-  for (const button of els.layoutToggle.querySelectorAll('[data-layout]')) button.setAttribute('aria-pressed', String(button.dataset.layout === layout));
+  els.layoutToggle.set(layout);
   applyFilter(); // the same page, drawn the other way
 }
 
@@ -1088,79 +1036,37 @@ function setPageSize(size) {
   applyFilter();
 }
 
-/** The compact pager in the toolbar: previous, "3 of 26", next. */
-function miniPager() {
-  const prev = h('button', { class: 'pg-btn', type: 'button', 'aria-label': 'Previous page', title: 'Previous page', onclick: () => goToPage(state.page - 1) }, svg(ICON_PREV));
-  const next = h('button', { class: 'pg-btn', type: 'button', 'aria-label': 'Next page', title: 'Next page', onclick: () => goToPage(state.page + 1) }, svg(ICON_NEXT));
-  const at = h('span', { class: 'pg-at num' });
-  const el = h('div', { class: 'mini-pager', role: 'group', 'aria-label': 'Pages', hidden: true }, prev, at, next);
-  Object.assign(el, { prev, next, at });
-  return el;
-}
-
 function renderPager(slice) {
-  const { page, pages, total } = slice;
-  const key = `${page}/${pages}/${total}/${state.pageSize}`;
-  if (els.pagerKey === key) return; // unchanged: leave the buttons (and the focus on them) alone
-  els.pagerKey = key;
-  const mini = els.miniPager;
-  if (mini) {
-    mini.hidden = pages < 2;
-    mini.at.textContent = `${page} of ${pages}`;
-    mini.prev.disabled = page <= 1;
-    mini.next.disabled = page >= pages;
-  }
-  els.resultsHeading.textContent = pages > 1 ? `Models, page ${page} of ${pages}` : 'Models';
-  // The bottom pager: what is shown, the pages, and how many to a page.
-  els.pager.hidden = total <= PAGE_SIZES[0];
-  els.pagerShowing.textContent = showingText(slice);
-  const button = (n) =>
-    h('button', { class: 'pg-btn pg-num num', type: 'button', 'aria-label': `Page ${n}`, 'aria-current': n === page ? 'page' : null, text: n.toLocaleString(), onclick: () => goToPage(n) });
-  els.pagerPages.replaceChildren(
-    h('button', { class: 'pg-btn pg-step', type: 'button', 'aria-label': 'Previous page', disabled: page <= 1, onclick: () => goToPage(page - 1) }, svg(ICON_PREV), h('span', { text: 'Previous' })),
-    ...pageNumbers(page, pages).map((n) => (n === 'gap' ? h('span', { class: 'pg-gap', 'aria-hidden': 'true', text: '…' }) : button(n))),
-    h('button', { class: 'pg-btn pg-step', type: 'button', 'aria-label': 'Next page', disabled: page >= pages, onclick: () => goToPage(page + 1) }, h('span', { text: 'Next' }), svg(ICON_NEXT)),
-  );
-  els.pagerPages.hidden = pages < 2;
-  els.pageSizeSelect.setValue(state.pageSize);
+  if (!els.pages.render(slice, state.pageSize, els.miniPager)) return; // unchanged: leave the buttons (and the focus on them) alone
+  els.resultsHeading.textContent = slice.pages > 1 ? `Models, page ${slice.page} of ${slice.pages}` : 'Models';
 }
 
 // ---- the list's header -------------------------------------------------------------------------
 
 function buildTable() {
-  els.pageCheck = h('input', { type: 'checkbox', 'aria-label': 'Select every model on this page', onchange: (event) => selectPage(event.target.checked) });
-  const sortable = (column, label, cls) =>
-    h('th', { scope: 'col', class: cls, 'data-col': column }, h('button', { class: 'th-sort', type: 'button', onclick: () => setSort(nextColumnSort(state.sort, column)) }, h('span', { text: label }), svg(ICON_SORT)));
-  els.thead = h(
-    'thead',
-    {},
-    h(
-      'tr',
-      {},
-      h('th', { scope: 'col', class: 'c-pick' }, h('label', { class: 'pick-hit' }, els.pageCheck)),
-      h('th', { scope: 'col', class: 'c-thumb' }, h('span', { class: 'visually-hidden', text: 'Preview' })),
-      sortable('name', 'Name', 'c-name'),
-      sortable('size', 'Size', 'c-size'),
-      sortable('faces', 'Faces', 'c-faces'),
-      sortable('date', 'Added', 'c-date'),
-      h('th', { scope: 'col', class: 'c-status', text: 'Status' }),
-      h('th', { scope: 'col', class: 'c-actions' }, h('span', { class: 'visually-hidden', text: '3D' })),
-    ),
-  );
-  els.tbody = h('tbody');
-  els.table = h('table', { class: 'mtable', hidden: true }, els.thead, els.tbody);
+  els.list = listTable({
+    getSort: () => state.sort,
+    onSort: setSort,
+    onPageCheck: (on) => selectPage(on),
+    columns: [
+      { key: 'pick', cls: 'c-pick' },
+      { key: 'thumb', cls: 'c-thumb', hiddenLabel: 'Preview' },
+      { key: 'name', label: 'Name', cls: 'c-name', sortable: true },
+      { key: 'size', label: 'Size', cls: 'c-size', sortable: true },
+      { key: 'faces', label: 'Faces', cls: 'c-faces', sortable: true },
+      { key: 'date', label: 'Added', cls: 'c-date', sortable: true },
+      { key: 'status', label: 'Status', cls: 'c-status' },
+      { key: 'actions', cls: 'c-actions', hiddenLabel: '3D' },
+    ],
+  });
+  ({ table: els.table, tbody: els.tbody, pageCheck: els.pageCheck } = els.list);
 }
 
-function updateSortHeaders() {
-  for (const th of els.thead.querySelectorAll('th[data-col]')) {
-    const way = columnSort(state.sort, th.dataset.col);
-    way ? th.setAttribute('aria-sort', way) : th.removeAttribute('aria-sort');
-  }
-}
+const updateSortHeaders = () => els.list.updateSort(state.sort);
 
 /** The header's checkbox: checked when the whole page is picked, a dash when some of it is. */
 function updatePageCheckbox() {
-  if (!els.pageCheck) return;
+  if (!els.list) return;
   let on = 0;
   let can = 0;
   for (const { model } of cards.values()) {
@@ -1168,44 +1074,20 @@ function updatePageCheckbox() {
     can++;
     if (state.selected.has(model.uid)) on++;
   }
-  els.pageCheck.disabled = !can || mode() !== 'select';
-  els.pageCheck.checked = can > 0 && on === can;
-  els.pageCheck.indeterminate = on > 0 && on < can;
+  els.list.updatePageCheck({ on, can, enabled: mode() === 'select' });
 }
 
 // ---- cards and rows ----------------------------------------------------------------------------
 
-/** What a click on a card's or row's checkbox does: picks it, and with Shift everything on the page between. */
-function pickInput(model) {
-  const input = h('input', {
-    type: 'checkbox',
-    'aria-label': `${isTransfer() ? 'Copy' : 'Move'} ${model.name}`,
-    onkeydown: (event) => {
-      if (event.key === ' ') state.shiftPick = event.shiftKey; // Shift+Space picks a range, like Shift-click
-    },
-    onchange: (event) => {
-      const on = event.target.checked;
-      const previous = state.lastPicked;
-      const changed = [model.uid];
-      if (state.shiftPick && previous && previous !== model.uid) {
-        for (const uid of rangeBetween(state.pageOrder, previous, model.uid)) {
-          if (!cards.get(uid)?.model.available) continue;
-          on ? state.selected.add(uid) : state.selected.delete(uid);
-          changed.push(uid);
-        }
-      }
-      on ? state.selected.add(model.uid) : state.selected.delete(model.uid);
-      state.lastPicked = model.uid;
-      state.shiftPick = false;
-      afterSelection(changed);
-    },
-  });
-  return input;
-}
-// A pointer click says whether Shift was down before the checkbox changes (keyboard clicks have detail 0).
-const notePointer = (event) => {
-  if (event.detail > 0) state.shiftPick = event.shiftKey;
-};
+// What a click on a card's or row's checkbox does: picks it, and with Shift everything on the page between.
+const picks = picker({
+  order: () => state.pageOrder,
+  pickable: (uid) => Boolean(cards.get(uid)?.model.available),
+  set: (uid, on) => (on ? state.selected.add(uid) : state.selected.delete(uid)),
+  after: (changed) => afterSelection(changed),
+});
+const pickInput = (model) => picks.input(model.uid, `${isTransfer() ? 'Copy' : 'Move'} ${model.name}`);
+const notePointer = picks.notePointer;
 
 function view3dButtons(model) {
   // 3D: look at the model, or at both sides side by side once it has arrived (web/view3d.js).
@@ -1277,7 +1159,7 @@ function buildCards() {
   cards.clear();
   rendered.layout = '';
   rendered.uids = [];
-  els.pagerKey = null;
+  els.pages.reset();
   if (!state.models) {
     els.table.hidden = true;
     els.grid.hidden = false;
