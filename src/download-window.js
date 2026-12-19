@@ -11,7 +11,12 @@
 // - One at a time: a lock means at most one model is ever switched (see `open`).
 // - Write-ahead journal, <stateDir>/download-window.json: before each change, the model's
 //   original setting (isDownloadable, license) is written down; an entry is marked restored only once
-//   a GET shows the original again. No key is ever written there.
+//   a GET shows the original again. No key is ever written there. <stateDir> is the per-user records
+//   folder (src/state.js), so it is found whatever folder the app starts from; each entry names the
+//   Sketchfab account it belongs to, and only that account switches it back. A journal an older
+//   version left in an export folder is adopted (see `adopt`), so a crash before an update is never
+//   missed. The readable record (sketchfab-changes.csv/json) is written next to it and in the export
+//   folder in use.
 // - Idempotent compensation: restoring reads first and changes only what differs, so it is safe to
 //   run any number of times: after each model, on pause and stop, at start-up after a crash, on
 //   Ctrl+C, and from the Switch back button or `modelmover restore-downloads`.
@@ -25,7 +30,7 @@
 // answers 400 "Model is not downloadable"; GET /v3/me/account gives viewOnlyLimit.remaining.
 
 import { EventEmitter } from 'node:events';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { ApiError, sleep } from './http.js';
 import { writeJsonAtomic } from './util.js';
@@ -185,6 +190,15 @@ export function seconds(ms) {
   return `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`;
 }
 
+/** Of two journal entries for one model, whether `a` is the later word on it. */
+function newerEntry(a, b) {
+  const opened = (e) => String(e.openedAt ?? '');
+  if (opened(a) !== opened(b)) return opened(a) > opened(b);
+  const done = (e) => e.state === 'restored' || e.state === 'gone';
+  if (done(a) !== done(b)) return done(a);
+  return String(a.restoredAt ?? '') > String(b.restoredAt ?? '');
+}
+
 const windows = new Map(); // journal path → DownloadWindow, so every run in one folder shares one journal
 
 export class DownloadWindow extends EventEmitter {
@@ -194,8 +208,15 @@ export class DownloadWindow extends EventEmitter {
     let win = windows.get(path);
     if (!win) windows.set(path, (win = new DownloadWindow({ ...options, stateDir })));
     else {
-      if (options.client) win.client = options.client;
-      if (options.ownerId) win.ownerId = options.ownerId;
+      if (options.client && options.client !== win.client) {
+        // Another Sketchfab client may be another account: who it is is asked again.
+        win.client = options.client;
+        win.ownerId = options.ownerId ?? null;
+        win.ownerName = null;
+      } else if (options.ownerId) win.ownerId = options.ownerId;
+      if (options.outDir) win.outDir = resolve(options.outDir);
+      for (const dir of options.legacyDirs ?? []) win.legacyDirs.add(resolve(dir));
+      if (options.outDir) win.legacyDirs.add(resolve(options.outDir));
     }
     return win;
   }
@@ -209,11 +230,15 @@ export class DownloadWindow extends EventEmitter {
    * client: a Sketchfab (src/sketchfab.js). ownerId: the token owner's uid (read from /me when not given).
    * readyTimeoutMs: how long to wait for Sketchfab to have the file once switched (2 minutes).
    */
-  constructor({ client = null, ownerId = null, stateDir, readyTimeoutMs = 120_000, pollMs = 1000, restoreAttempts = 5, restoreBackoffMs = 1000, now = () => Date.now() } = {}) {
+  constructor({ client = null, ownerId = null, stateDir, outDir = null, legacyDirs = [], readyTimeoutMs = 120_000, pollMs = 1000, restoreAttempts = 5, restoreBackoffMs = 1000, now = () => Date.now() } = {}) {
     super();
     this.client = client;
     this.ownerId = ownerId;
     this.path = join(resolve(stateDir ?? '.'), JOURNAL_FILE);
+    // The export folder in use (the readable record is written there too), and the folders where an
+    // older version may have left a journal: adopted at load, and again whenever they change.
+    this.outDir = outDir ? resolve(outDir) : null;
+    this.legacyDirs = new Set([...legacyDirs, ...(outDir ? [outDir] : [])].map((d) => resolve(d)));
     this.readyTimeoutMs = readyTimeoutMs;
     this.pollMs = pollMs;
     this.restoreAttempts = restoreAttempts;
@@ -229,14 +254,59 @@ export class DownloadWindow extends EventEmitter {
   // ---- the journal -----------------------------------------------------------------------------
 
   async load() {
-    if (this.journal) return this.journal;
-    try {
-      const read = JSON.parse(await readFile(this.path, 'utf8'));
-      this.journal = { ...read, entries: read.entries ?? {} };
-    } catch {
-      this.journal = { schema: JOURNAL_SCHEMA, entries: {} };
+    if (!this.journal) {
+      try {
+        const read = JSON.parse(await readFile(this.path, 'utf8'));
+        this.journal = { ...read, entries: read.entries ?? {}, adopted: read.adopted ?? {} };
+      } catch {
+        this.journal = { schema: JOURNAL_SCHEMA, entries: {}, adopted: {} };
+      }
     }
+    await this.adopt();
     return this.journal;
+  }
+
+  /**
+   * Brings in journals an older version kept in export folders (or that another process using an
+   * old folder still writes). Keyed by model, so a model is never listed twice: of two entries for
+   * one model, the later switch wins, and for the same switch, the one that says it was switched back.
+   * A journal is read again only once it has changed (adopted[path] = its mtime), so an entry switched
+   * back here isn't brought back as open from an old copy that still says so.
+   */
+  async adopt() {
+    let changed = false;
+    for (const dir of this.legacyDirs) {
+      const file = join(dir, JOURNAL_FILE);
+      if (file === this.path) continue;
+      let mtime;
+      try {
+        mtime = (await stat(file)).mtimeMs;
+      } catch {
+        continue;
+      }
+      if (this.journal.adopted[file] === mtime) continue;
+      let read;
+      try {
+        read = JSON.parse(await readFile(file, 'utf8'));
+      } catch {
+        continue; // half-written: tried again next time
+      }
+      for (const [uid, entry] of Object.entries(read?.entries ?? {})) {
+        const theirs = { ...entry, uid: entry.uid ?? uid, owner: entry.owner ?? read.owner ?? null };
+        const ours = this.journal.entries[uid];
+        if (!ours || newerEntry(theirs, ours)) this.journal.entries[uid] = theirs;
+      }
+      if (!this.journal.owner && read?.owner) this.journal.owner = read.owner;
+      this.journal.adopted[file] = mtime;
+      changed = true;
+    }
+    if (changed) await this.save();
+    return changed;
+  }
+
+  /** Who an entry belongs to: its own owner, else the journal's (journals before entries named one). */
+  ownerOf(entry) {
+    return entry.owner ?? this.journal?.owner ?? null;
   }
 
   /** Writes the journal (atomically, one write after the other). Rejects when it can't: callers stop. */
@@ -245,18 +315,25 @@ export class DownloadWindow extends EventEmitter {
       const entries = Object.values(this.journal.entries);
       const restored = entries.filter((e) => e.state === 'restored' || e.state === 'gone').sort((a, b) => String(b.restoredAt).localeCompare(String(a.restoredAt)));
       for (const old of restored.slice(KEEP_RESTORED)) delete this.journal.entries[old.uid];
+      await mkdir(dirname(this.path), { recursive: true });
       await writeJsonAtomic(this.path, {
         schema: JOURNAL_SCHEMA,
         note: 'Models Model Mover made downloadable for a moment, and whether each was switched back. Holds no key. Safe to delete once nothing is "open" or "unrestored".',
         owner: this.journal.owner ?? null,
         entries: this.journal.entries,
+        adopted: this.journal.adopted ?? {},
       });
       const rows = this.changes();
-      const base = join(dirname(this.path), CHANGES_FILE);
-      await writeJsonAtomic(`${base}.json`, { note: 'Every change Model Mover made to Sketchfab models for “Make them downloadable just for this copy”, and whether each was switched back. No keys.', changes: rows });
-      const tmp = `${base}.csv.${process.pid}.tmp`;
-      await writeFile(tmp, changesCsv(rows));
-      await rename(tmp, `${base}.csv`);
+      // The readable record: next to the journal, and in the export folder in use, where people look.
+      const dirs = [...new Set([dirname(this.path), ...(this.outDir && rows.length ? [this.outDir] : [])])];
+      for (const dir of dirs) {
+        const base = join(dir, CHANGES_FILE);
+        if (dir !== dirname(this.path)) await mkdir(dir, { recursive: true });
+        await writeJsonAtomic(`${base}.json`, { note: 'Every change Model Mover made to Sketchfab models for “Make them downloadable just for this copy”, and whether each was switched back. No keys.', changes: rows });
+        const tmp = `${base}.csv.${process.pid}.tmp`;
+        await writeFile(tmp, changesCsv(rows));
+        await rename(tmp, `${base}.csv`);
+      }
     };
     const write = this.writes.then(run, run);
     this.writes = write.catch(() => {});
@@ -278,7 +355,7 @@ export class DownloadWindow extends EventEmitter {
   }
 
   get recordPath() {
-    return join(dirname(this.path), `${CHANGES_FILE}.csv`);
+    return join(this.outDir ?? dirname(this.path), `${CHANGES_FILE}.csv`);
   }
 
   /** What the page, the CLI and MCP show about models left downloadable. */
@@ -450,6 +527,7 @@ export class DownloadWindow extends EventEmitter {
       this.journal.owner ??= { id: ownerId, username: this.ownerName ?? null };
       entry = {
         uid,
+        owner: { id: ownerId, username: this.ownerName ?? null },
         name: model.name ?? detail.name ?? uid,
         url: detail.viewerUrl ?? `https://sketchfab.com/3d-models/${uid}`,
         editUrl: editUrl(uid),
@@ -613,13 +691,23 @@ export class DownloadWindow extends EventEmitter {
         if (pending.length && !this.client) {
           return { restored, failed: pending.map((e) => ({ uid: e.uid, name: e.name, editUrl: e.editUrl, error: 'Connect the Sketchfab account to switch it back.', steps: switchBackSteps(e) })), checked: 0, needsSketchfab: true };
         }
+        // Only the account a model belongs to can switch it back; the others wait for theirs.
+        let me = null;
+        if (pending.some((e) => this.ownerOf(e)?.id)) me = await this.owner().catch(() => null);
+        let mine = 0;
         for (const entry of pending) {
+          const owner = this.ownerOf(entry);
+          if (me && owner?.id && owner.id !== me) {
+            failed.push({ uid: entry.uid, name: entry.name, editUrl: entry.editUrl, error: `It belongs to the Sketchfab account ${owner.username ?? owner.id}; connect that account to switch it back.`, steps: switchBackSteps(entry), otherAccount: owner });
+            continue;
+          }
+          mine++;
           const result = await this.restoreEntry(entry);
           if (result.ok) restored.push({ uid: entry.uid, name: entry.name, changed: result.changed });
           else failed.push({ uid: entry.uid, name: entry.name, editUrl: entry.editUrl, error: entry.lastError, steps: switchBackSteps(entry) });
         }
         if (pending.length) this.emit('change');
-        return { restored, failed, checked: pending.length };
+        return { restored, failed, checked: mine };
       } finally {
         release();
         if (this.restoring === job) this.restoring = null;

@@ -89,7 +89,9 @@ Each tool declares the shape of what it returns (`outputSchema`), and returns it
 
 ## Records and starting again
 
-The server keeps its record of what went where in `MODELMOVER_OUT` (default `~/modelmover-export`), or the folder given with `--out`. Because of that record, a copy that stopped, or one run again, skips what already arrived. Only one copy runs at a time. If the assistant closes the server mid-copy, the models on their way finish and the rest wait for the next `start_copy`.
+The server keeps its record of what went where in the same place as the app and the command line (`~/Library/Application Support/Model Mover/records` on a Mac, `%APPDATA%\Model Mover\records` on Windows, `~/.local/state/modelmover/records` on Linux), so it skips what the app copied and the reverse; `MODELMOVER_OUT` (default `~/modelmover-export`) or `--out` is only where local copies go.
+
+`list_models` with `to` (a destination) and `plan_copy` look at the destination too and give each model `copied`: `how` (`record`, `marked`, `exact` or `probable`), `destId`, `destName`, `destUrl` and, for a probable one, why. `plan_copy` leaves those out of the copy (action `skip`) and `start_copy` lists them in `leftOut`, unless `copy_again: true`. `plan_copy`'s `destinationCheck` says how many it looked at and found. Because of that record, a copy that stopped, or one run again, skips what already arrived. Only one copy runs at a time. If the assistant closes the server mid-copy, the models on their way finish and the rest wait for the next `start_copy`.
 
 ## Settings
 

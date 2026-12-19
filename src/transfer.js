@@ -4,7 +4,8 @@
 // download → upload → process, then collections. The Sketchfab → Lepoly move of migrator.js, made
 // generic.
 //
-// Resumable: every model that lands is recorded in <stateDir>/transfers.json, keyed by
+// Resumable: every model that lands is recorded in <recordsDir>/transfers.json (the per-user records
+// folder, ./state.js; else <stateDir>), keyed by
 // (source provider, scope, id) → (destination provider, scope) → destination id. A later run skips
 // what is still there, picks up models that were still processing, and for destinations without
 // idempotency keys (Sketchfab) looks for the model a lost answer may have made before sending again.
@@ -21,6 +22,8 @@ import { formatBytes, shortHash, writeJsonAtomic } from './util.js';
 import { S3_BLOCKING } from './providers/s3.js';
 import { modelKey, packageBytes } from './providers/metadata.js';
 import { DownloadWindow, WINDOW_NOTES, notDownloadable, seconds } from './download-window.js';
+import { importLegacy, keepOthers, mergeTransfers, readJson } from './state.js';
+import { findCopies, lookAtDestination, matchLine } from './detect.js';
 
 const STOPPING = new Set([...BLOCKING_CODES, ...S3_BLOCKING, 'UNAUTHORIZED', 'DISK_FULL', 'ENOSPC']);
 
@@ -46,16 +49,23 @@ const blankItem = (key, model) => ({
 export class Transfer extends EventEmitter {
   /**
    * source, destination: connected providers (./providers/index.js).
-   * stateDir: where transfers.json and the work folder live.
+   * stateDir: where the work folder (and the download window's journal) live.
+   * recordsDir: where transfers.json lives (default stateDir); the app, CLI and MCP server pass the
+   *   per-user records folder. legacyDirs: folders an older version may have kept a transfers.json in.
    */
-  constructor({ source, destination, stateDir = './modelmover-export', concurrency = 2 }) {
+  constructor({ source, destination, stateDir = './modelmover-export', recordsDir = null, legacyDirs = [], concurrency = 2 }) {
     super();
     if (!source?.capabilities?.source) throw new Error(`${source?.name ?? 'That'} can't be a source.`);
     if (!destination?.capabilities?.destination) throw new Error(`${destination?.name ?? 'That'} can't be a destination.`);
     this.source = source;
     this.destination = destination;
     this.stateDir = resolve(stateDir);
-    this.manifestPath = join(this.stateDir, 'transfers.json');
+    this.recordsDir = resolve(recordsDir ?? stateDir);
+    this.manifestPath = join(this.recordsDir, 'transfers.json');
+    this.legacyDirs = legacyDirs;
+    this.removed = new Set(); // "sourceKey\u0000destKey" forgotten here: not brought back from another process's write
+    this.moved = {}; // Sketchfab → Lepoly: the app's move records (manifest.json), which count too
+    this.found = null; // what checkDestination() found: { matches: Map(sourceId → match), looked, capped, at }
     this.workRoot = join(this.stateDir, 'work');
     this.concurrency = concurrency;
     this.items = new Map();
@@ -106,12 +116,20 @@ export class Transfer extends EventEmitter {
     }
     this.manifest.transfers ??= {};
     this.manifest.attempts ??= {};
+    const before = JSON.stringify(this.manifest.imported ?? {});
+    await importLegacy(this.manifest, { file: 'transfers.json', dirs: [this.stateDir, ...this.legacyDirs], skip: [this.manifestPath], merge: mergeTransfers }).catch(() => 0);
+    if (JSON.stringify(this.manifest.imported ?? {}) !== before) await this.saveManifest();
+    if (this.source.id === 'sketchfab' && this.destination.id === 'lepoly') {
+      // The app moves this pair with the migrator, whose records are manifest.json: those count too.
+      this.moved = (await readJson(join(this.recordsDir, 'manifest.json')))?.items ?? {};
+    }
     this.manifestLoaded = true;
     return this.manifest;
   }
 
   saveManifest() {
     this.manifestWrite = this.manifestWrite
+      .then(() => keepOthers(this.manifestPath, this.manifest, { field: 'transfers', removed: this.removed, depth: 2 }))
       .then(() => writeJsonAtomic(this.manifestPath, this.manifest))
       .then(() => (this.manifestError = null))
       .catch((error) => (this.manifestError = error.message));
@@ -120,11 +138,16 @@ export class Transfer extends EventEmitter {
 
   /** The manifest entry of a model for this destination, if any. */
   entry(model) {
-    return this.manifest.transfers[this.sourceKey(model)]?.[this.destKey] ?? null;
+    const own = this.manifest.transfers[this.sourceKey(model)]?.[this.destKey];
+    if (own) return own;
+    const moved = this.moved[model.sourceId];
+    if (moved?.assetId && (!this.destination.scope || moved.libraryId === this.destination.scope)) return { state: 'done', destId: moved.assetId, url: moved.viewerUrl ?? null, name: moved.name, transferredAt: moved.migratedAt ?? null, by: 'move' };
+    return null;
   }
 
   setEntry(model, entry) {
     const key = this.sourceKey(model);
+    this.removed.delete(`${key}\u0000${this.destKey}`);
     this.manifest.transfers[key] ??= {};
     this.manifest.transfers[key][this.destKey] = entry;
   }
@@ -216,6 +239,47 @@ export class Transfer extends EventEmitter {
     });
   }
 
+  // ---- what is already on the destination -----------------------------------------------------
+
+  /**
+   * Looks at the destination once and finds the copies of `models` there (../detect.js): exact (the
+   * copy names this model as its origin) or probable (same name and size, no origin). Bounded and
+   * stoppable (`signal`); `onProgress(count)` while listing. `rejected`: Map(sourceId → Set(destId))
+   * the user said are other models. Resolves with { matches, looked, capped, at, error } and keeps it
+   * in this.found for dryRun(). A destination that can't be listed resolves with matches empty and
+   * `unavailable: true`; a failure resolves with `error` (the run doesn't depend on it).
+   */
+  async checkDestination(models, { signal, onProgress, rejected = new Map(), timeoutMs, libraryId } = {}) {
+    try {
+      const looked = await lookAtDestination(this.destination, { signal, onProgress, timeoutMs, libraryId });
+      if (!looked) return (this.found = { matches: new Map(), looked: 0, capped: false, at: new Date().toISOString(), unavailable: true });
+      const matches = findCopies(looked.index, models, { sourceProvider: this.source.id, rejected });
+      return (this.found = { matches, looked: looked.looked, capped: looked.capped, at: looked.at });
+    } catch (error) {
+      if (error.code === 'CHECK_CANCELLED') throw error;
+      return (this.found = { matches: new Map(), looked: 0, capped: false, at: new Date().toISOString(), error: error.message });
+    }
+  }
+
+  /** "Mark as copied": records a model as already on the destination, as the copy the user pointed at. */
+  async markCopied(model, { destId, url = null, name = model.name }) {
+    await this.loadManifest();
+    this.setEntry(model, { state: 'done', destId: String(destId), url, name, sourceUrl: model.url ?? null, transferredAt: new Date().toISOString(), markedByHand: true });
+    await this.saveManifest();
+    return this.entry(model);
+  }
+
+  /** Undoes markCopied (only a record the user made by hand). */
+  async unmarkCopied(model) {
+    await this.loadManifest();
+    const key = this.sourceKey(model);
+    if (!this.manifest.transfers[key]?.[this.destKey]?.markedByHand) return false;
+    delete this.manifest.transfers[key][this.destKey];
+    this.removed.add(`${key}\u0000${this.destKey}`);
+    await this.saveManifest();
+    return true;
+  }
+
   // ---- dry run -------------------------------------------------------------------------------
 
   /**
@@ -235,8 +299,14 @@ export class Transfer extends EventEmitter {
       let action = 'transfer';
       let reason = null;
       if (!this.owns(model)) [action, reason] = ['fail', 'Not your model (only your own models move).'];
-      else if (entry && ['done', 'processing'].includes(entry.state)) [action, reason] = ['skip', `Already in ${this.destination.name} from an earlier run.`];
+      else if (entry && ['done', 'processing'].includes(entry.state)) [action, reason] = ['skip', entry.markedByHand ? `Marked as already in ${this.destination.name}.` : `Already in ${this.destination.name} from an earlier run.`];
       else if (limit && model.sizeBytes > limit) [action, reason] = ['fail', `${formatBytes(model.sizeBytes)} is over the ${formatBytes(limit)} the destination takes per file.`];
+      // Found on the destination by looking (checkDestination): skipped unless copyAgain says copy it anyway.
+      const match = !entry || !['done', 'processing'].includes(entry.state) ? this.found?.matches.get(String(model.sourceId)) ?? null : null;
+      if (action === 'transfer' && match) {
+        if (options.copyAgain) reason = `Copies it again: ${matchLine(match, this.destination.name)}`;
+        else [action, reason] = ['skip', matchLine(match, this.destination.name)];
+      }
       // Practice runs never change anything: a model that would be switched is only counted.
       let temporary = false;
       if (action === 'transfer' && model.extra?.available === false) {
@@ -257,7 +327,8 @@ export class Transfer extends EventEmitter {
         action,
         reason,
         temporary,
-        destId: entry?.destId ?? null,
+        destId: entry?.destId ?? match?.destId ?? null,
+        copied: entry && ['done', 'processing'].includes(entry.state) ? { how: entry.markedByHand ? 'marked' : 'record', destId: entry.destId ?? null, destName: entry.name ?? null, destUrl: entry.url ?? null } : match ? { how: match.kind, destId: match.destId, destName: match.destName, destUrl: match.destUrl, reason: match.reason, ...(match.strength ? { strength: match.strength } : {}) } : null,
         fields: mapping,
         warnings,
         preview: payload ? { name: payload.name, description: payload.description, tags: payload.tags, license: payload.license ?? null } : null,
@@ -298,7 +369,7 @@ export class Transfer extends EventEmitter {
     this.clearAutoResume();
     this.options = { keepFiles: false, mapCollections: true, ...options, temporarilyDownloadable: options.temporarilyDownloadable === true };
     if (this.windowed) {
-      this.window = DownloadWindow.for(this.stateDir, { client: this.source.client, ownerId: this.source.account?.id ?? null });
+      this.window = DownloadWindow.for(this.recordsDir, { client: this.source.client, ownerId: this.source.account?.id ?? null, outDir: this.stateDir, legacyDirs: this.legacyDirs });
       this.window.beginRun();
     }
     this.items.clear();
@@ -697,6 +768,7 @@ export class Transfer extends EventEmitter {
       try {
         await this.destination.removeModel(entry.destId);
         delete this.manifest.transfers[key][this.destKey];
+        this.removed.add(`${key}\u0000${this.destKey}`);
         removed.push(key);
       } catch (error) {
         failed.push({ key, code: error.code ?? 'ERROR', message: error.message });

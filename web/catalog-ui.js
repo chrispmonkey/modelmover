@@ -8,7 +8,7 @@
 
 import { h, svg } from '/ui.js';
 import { dropdown } from '/menu.js';
-import { PAGE_SIZES, pageNumbers, rangeBetween, showingText, columnSort, nextColumnSort, SORT_COLUMNS } from '/paging.js';
+import { PAGE_SIZES, pageNumbers, rangeBetween, showingText, columnSort, nextColumnSort, SORT_COLUMNS, otherPagesText } from '/paging.js';
 
 // Per-browser conveniences (the layout, the page size): fine to lose, so storage may fail quietly.
 export const readPref = (key) => {
@@ -142,10 +142,11 @@ export function listTable({ columns, onSort, getSort, onPageCheck, pageCheckLabe
 
 /**
  * "Select all N" (everything the filters let through, every page), "Select this page" (only when
- * there are several), "Select none" (everything, filtered out or not), and "N selected · M hidden by
- * filters · Show". update({ count, shown, hidden, filtered, manyPages }) sets their words.
+ * there are several), "Select none" (everything, filtered out or not), and "N selected · K on other
+ * pages · M hidden by filters · Show", with a "Show selected" toggle that lists only the selected
+ * ones. update({ count, shown, hidden, otherPages, onlySelected, filtered, manyPages }) sets their words.
  */
-export function selectionControls({ onSelectAll, onSelectPage, onSelectNone, onShowHidden, hint = 'Shift-click selects a range.' }) {
+export function selectionControls({ onSelectAll, onSelectPage, onSelectNone, onShowHidden, onShowSelected, hint = 'Shift-click selects a range.' }) {
   const selectShown = h('button', { class: 'btn btn-text', type: 'button', onclick: onSelectAll });
   const selectPage = h('button', { class: 'btn btn-text', type: 'button', text: 'Select this page', onclick: onSelectPage });
   const selectNone = h('button', { class: 'btn btn-text', type: 'button', text: 'Select none', onclick: onSelectNone });
@@ -154,15 +155,28 @@ export function selectionControls({ onSelectAll, onSelectPage, onSelectNone, onS
   const hiddenText = h('span', { class: 'num' });
   // Selected models the filters hide: said next to the count, so an action never holds surprises.
   const hiddenEl = h('span', { class: 'sel-hidden', hidden: true }, ' · ', hiddenText, ' ', h('button', { class: 'btn btn-text', type: 'button', text: 'Show', 'aria-label': 'Show them: clear the filters', onclick: onShowHidden }));
-  const summary = h('span', { class: 'sel-summary', role: 'status' }, count, hiddenEl);
+  // Selected models on other pages of the list: said too, so unticking a page doesn't look like a bug.
+  const elsewhereEl = h('span', { class: 'sel-elsewhere num', hidden: true });
+  const onlyBtn = onShowSelected
+    ? h('button', { class: 'chip chip-sm sel-only', type: 'button', 'aria-pressed': 'false', hidden: true, text: 'Show selected', onclick: () => onShowSelected(onlyBtn.getAttribute('aria-pressed') !== 'true') })
+    : null;
+  const summary = h('span', { class: 'sel-summary' }, h('span', { role: 'status' }, count, elsewhereEl, hiddenEl), onlyBtn);
   return {
     selectShown,
     selectPage,
     selectNone,
     hint: hintEl,
     summary,
-    update({ count: n, shown, hidden, filtered, manyPages }) {
+    update({ count: n, shown, hidden, otherPages = 0, onlySelected = false, filtered, manyPages }) {
       count.textContent = `${n.toLocaleString()} selected`;
+      elsewhereEl.hidden = !otherPages;
+      elsewhereEl.textContent = otherPages ? ` · ${otherPagesText(otherPages)}` : '';
+      if (onlyBtn) {
+        // Offered once something is selected and not all of it is in view, or while it's on.
+        onlyBtn.hidden = !onlySelected && !(n && (otherPages || hidden || manyPages));
+        onlyBtn.setAttribute('aria-pressed', String(onlySelected));
+        onlyBtn.textContent = onlySelected ? 'Showing selected · Show all' : 'Show selected';
+      }
       hiddenEl.hidden = !hidden;
       hiddenText.textContent = `${hidden.toLocaleString()} hidden by filters`;
       selectShown.textContent = manyPages ? `Select all ${shown.toLocaleString()}` : filtered ? `Select the ${shown.toLocaleString()} shown` : 'Select all';

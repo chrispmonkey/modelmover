@@ -32,7 +32,8 @@ import { randomUUID } from 'node:crypto';
 import { PROVIDERS } from './providers/index.js';
 import { ENV_CREDENTIALS, ENV_KEY_NAMES } from './server.js';
 import { withSavedKeys } from './keychain.js';
-import { UsageError, connectSource, pickPair, prepareTransfer, recoverWindow, useSavedAccounts } from './cli.js';
+import { UsageError, checkDestination, connectSource, pickPair, prepareTransfer, recoverWindow, useSavedAccounts } from './cli.js';
+import { legacyRecordDirs } from './state.js';
 import { DISCLOSURE, DownloadWindow, FIX_HELP, guardSignals, readCredits, switchBackSteps, switchPlan } from './download-window.js';
 import { Sketchfab } from './sketchfab.js';
 import { formatBytes } from './util.js';
@@ -115,6 +116,14 @@ const T = {
 };
 /** An object with these properties; all required unless `optional` names them. */
 const shape = (properties, optional = [], extra = {}) => ({ type: 'object', properties, required: Object.keys(properties).filter((k) => !optional.includes(k)), ...extra });
+const copyAgainSchema = { type: 'boolean', default: false, description: 'Copy models found already on the destination too (copied.how exact or probable): each becomes a new copy. Off by default: those are left out and listed. Models the records say were copied are always skipped.' };
+// Whether a model is already on the destination, and as what.
+const copiedSchema = {
+  type: ['object', 'null'],
+  description:
+    'Whether the model is already on the destination, or null. how: "record" (this computer\'s records say a run copied it), "marked" (the user marked it as copied), "exact" (found on the destination: the copy names this model as where it came from) or "probable" (found there with the same name, and size when both are known; strength strong or weak). destId and destUrl say which model there. Tell the user about probable ones: they are a guess.',
+  properties: { how: { type: 'string', enum: ['record', 'marked', 'exact', 'probable'] }, destId: T.strOrNull, destName: T.strOrNull, destUrl: T.strOrNull, reason: T.strOrNull, strength: { type: 'string', enum: ['strong', 'weak'] } },
+};
 const sideSchema = shape({ id: T.str, name: T.str, scope: { type: ['string', 'null'] } }, ['scope']);
 const copySchema = (more = {}, optionalMore = []) =>
   shape(
@@ -195,9 +204,10 @@ export const OUTPUT_SCHEMAS = {
     scope: T.strOrNull,
     total: T.int,
     offset: T.int,
-    models: { type: 'array', items: shape({ id: T.str, name: T.str, sizeBytes: { type: ['number', 'null'] }, url: T.strOrNull, tags: T.strings, license: { description: 'The license, as the platform gives it, or null.' } }) },
+    models: { type: 'array', items: shape({ id: T.str, name: T.str, sizeBytes: { type: ['number', 'null'] }, url: T.strOrNull, tags: T.strings, license: { description: 'The license, as the platform gives it, or null.' }, copied: copiedSchema }, ['copied']) },
     nextOffset: { type: ['integer', 'null'], description: 'The offset of the next page, or null on the last.' },
-  }),
+    destination: { type: 'object', description: 'With to: the destination looked at, how many models it holds (looked), and error when it could not be listed.' },
+  }, ['destination']),
   get_sketchfab_scene: shape({ uid: T.str, format: { type: 'string', enum: [SCENE_FORMAT] }, scene: { type: ['object', 'null'], description: `A ${SCENE_FORMAT} scene (docs/viewer-scene.md), or null.` }, reason: T.str }, ['reason']),
   plan_copy: shape(
     {
@@ -206,7 +216,8 @@ export const OUTPUT_SCHEMAS = {
       totals: shape({ models: T.int, transfer: T.int, skip: T.int, fail: T.int, bytes: T.num, temporary: { type: 'integer', description: 'With temporarily_downloadable: how many would be made downloadable for a moment. A practice run changes nothing.' } }, ['bytes', 'temporary']),
       fields: { type: 'object', description: 'For each field: how many are kept, changed, moved, put in model.json or left behind, and what it becomes.', additionalProperties: { type: 'object' } },
       staysBehind: T.strings,
-      models: { type: 'array', items: shape({ id: T.str, name: T.str, sizeBytes: { type: ['number', 'null'] }, action: { type: 'string', enum: ['copy', 'skip', 'refuse'] }, reason: T.strOrNull, warnings: T.strings }) },
+      models: { type: 'array', items: shape({ id: T.str, name: T.str, sizeBytes: { type: ['number', 'null'] }, action: { type: 'string', enum: ['copy', 'skip', 'refuse'] }, reason: T.strOrNull, warnings: T.strings, copied: copiedSchema }, ['copied']) },
+      destinationCheck: { type: 'object', description: 'The look at the destination for models already there: looked (how many it holds), found (exact, probable), error when it could not be listed.' },
       more: { type: 'integer', description: 'How many models past the first 200 are not listed.' },
       leftDownloadable: { type: 'array', items: { type: 'object' }, description: 'Models an earlier run left downloadable on Sketchfab: call restore_downloads.' },
       downloadWindow: shape(
@@ -224,9 +235,9 @@ export const OUTPUT_SCHEMAS = {
       ),
       note: T.str,
     },
-    ['more', 'leftDownloadable', 'downloadWindow'],
+    ['more', 'leftDownloadable', 'downloadWindow', 'destinationCheck'],
   ),
-  start_copy: copySchema({ job_id: T.str, next: T.str }),
+  start_copy: copySchema({ job_id: T.str, next: T.str, leftOut: { type: 'array', items: shape({ id: T.str, name: T.str, copied: copiedSchema }), description: 'Models found already on the destination and so not copied (copy_again copies them).' } }, ['leftOut']),
   copy_status: {
     anyOf: [
       shape({ copies: { type: 'array', items: shape({ job_id: T.str, from: T.str, to: T.str, startedAt: T.str, status: T.str }) } }),
@@ -270,11 +281,12 @@ export const TOOLS = [
   {
     name: 'list_models',
     title: 'List models',
-    description: 'The models on one platform, as a source: id, name and size. Only the user\'s own models (never purchases or likes). Results come in pages.',
+    description: 'The models on one platform, as a source: id, name and size. Only the user\'s own models (never purchases or likes). Results come in pages. With to, each model also says whether it is already on that destination (copied: from this computer\'s records, or found by looking there, exactly or probably) and as which model there.',
     inputSchema: {
       type: 'object',
       properties: {
         platform: { type: 'string', enum: sourceIds, description: 'The platform to list.' },
+        to: { type: 'string', enum: destinationIds, description: 'A destination to check: each model gets copied (null when it isn\'t there). Reads only.' },
         settings: settingsSchema,
         offset: { type: 'integer', minimum: 0, default: 0, description: 'Skip this many models (for the next page).' },
         limit: { type: 'integer', minimum: 1, maximum: 500, default: 100, description: 'At most this many models.' },
@@ -311,6 +323,7 @@ export const TOOLS = [
         models: modelsSchema,
         settings: settingsSchema,
         temporarily_downloadable: { ...temporarilySchema, description: 'Count the models start_copy with temporarily_downloadable would make downloadable for a moment. The practice run itself changes nothing.' },
+        copy_again: copyAgainSchema,
       },
       required: ['from', 'to'],
       additionalProperties: false,
@@ -329,6 +342,7 @@ export const TOOLS = [
         models: modelsSchema,
         settings: settingsSchema,
         temporarily_downloadable: temporarilySchema,
+        copy_again: copyAgainSchema,
         wait_seconds: { type: 'integer', minimum: 0, maximum: 3600, default: 0, description: 'Wait up to this long for the copy to finish before answering (0: answer at once).' },
       },
       required: ['from', 'to'],
@@ -466,7 +480,13 @@ class Cancelled extends Error {}
  *   prepare    cli.js prepareTransfer (tests pass one with a fake Transfer).
  * keySources / keyAccounts / keyChoices: keys already merged into `env` (without loadKeys).
  */
-export function createMcpServer({ env = process.env, keySources = {}, keyAccounts = {}, keyChoices = {}, loadKeys = null, keychain = null, sketchfab = (token) => new Sketchfab(token), prepare = prepareTransfer, outDir = env.MODELMOVER_OUT || join(homedir(), 'modelmover-export'), send, log = (text) => process.stderr.write(`${text}\n`), now = () => Date.now() } = {}) {
+// `recordsDir`: where the copy records live (runMcpServer passes the per-user folder of ./state.js,
+// the app's and the CLI's too); without it, outDir. `legacyDirs`: where older versions kept them.
+export function createMcpServer({ env = process.env, keySources = {}, keyAccounts = {}, keyChoices = {}, loadKeys = null, keychain = null, sketchfab = (token) => new Sketchfab(token), prepare = prepareTransfer, outDir = env.MODELMOVER_OUT || join(homedir(), 'modelmover-export'), recordsDir = null, legacyDirs = [], send, log = (text) => process.stderr.write(`${text}\n`), now = () => Date.now() } = {}) {
+  const records = resolve(recordsDir ?? outDir);
+  const prepareWith = (pair, args, options) => prepare(pair, args, { ...options, recordsDir: records, legacyDirs });
+  // The download window's journal: with the records, adopting any an older version left in an export folder.
+  const windowOf = (options = {}) => DownloadWindow.for(records, { outDir, legacyDirs: [outDir, ...legacyDirs], ...options });
   const baseEnv = { ...env }; // the environment as given: rebuilt keys start from it
   let keys = { env, sources: keySources, accounts: keyAccounts, choices: keyChoices, errors: {}, error: null };
   let index = null; // the keychain's saved accounts ({ id, provider, label, who, savedAt }), once read
@@ -708,6 +728,23 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
     if (ctx.signal.aborted) throw new Cancelled();
   };
 
+  /** One look at the destination for copies of `models` (cli.js checkDestination), or null when it can't be had. */
+  async function lookFor(prepared, models, ctx) {
+    if (typeof prepared.transfer?.checkDestination !== 'function') return null;
+    try {
+      return await checkDestination({ ...prepared, models }, { log, signal: ctx?.signal });
+    } catch (error) {
+      if (error.code === 'CHECK_CANCELLED') throw new Cancelled();
+      return { matches: new Map(), looked: 0, error: error.message };
+    }
+  }
+  const copiedOut = (c) => (c ? { how: c.how, destId: c.destId ?? null, destName: c.destName ?? null, destUrl: c.destUrl ?? null, ...(c.reason ? { reason: c.reason } : {}), ...(c.strength ? { strength: c.strength } : {}) } : null);
+  const checkOut = (found) => {
+    const counts = { exact: 0, probable: 0 };
+    for (const m of found.matches.values()) counts[m.kind]++;
+    return { looked: found.looked ?? 0, found: counts, ...(found.capped ? { capped: true } : {}), ...(found.unavailable ? { unavailable: true } : {}), ...(found.error ? { error: found.error } : {}) };
+  };
+
   const tools = {
     async list_platforms() {
       const platforms = platformIds.map((id) => {
@@ -790,7 +827,31 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
       };
     },
 
-    async list_models({ platform, settings, offset = 0, limit = 100 }, ctx) {
+    async list_models({ platform, to, settings, offset = 0, limit = 100 }, ctx) {
+      if (to) {
+        // Against a destination: the records, and one look at what is there (reads only).
+        const pair = pickPair({ from: platform, to });
+        await ensureAccounts(sidesOf(pair, settings));
+        const keyed = savedFor(pair, { ...argsFor({ from: platform, to, settings }), 'dry-run': true });
+        const stop = heartbeat(ctx, `Listing the models on ${PROVIDERS[platform].name} and looking in ${PROVIDERS[to].name}`);
+        try {
+          const prepared = await prepareWith(pair, keyed.args, { env: keyed.env, log });
+          checkCancelled(ctx);
+          await prepared.transfer.loadManifest();
+          const found = await lookFor(prepared, prepared.models, ctx);
+          const all = prepared.models;
+          const copiedOf = (m) => {
+            const entry = prepared.transfer.entry(m);
+            if (entry && ['done', 'processing'].includes(entry.state)) return { how: entry.markedByHand ? 'marked' : 'record', destId: entry.destId ?? null, destName: entry.name ?? null, destUrl: entry.url ?? null };
+            const match = found?.matches.get(String(m.sourceId));
+            return match ? copiedOut({ how: match.kind, ...match }) : null;
+          };
+          const page = all.slice(offset, offset + limit).map((m) => ({ id: String(m.sourceId), name: String(m.name ?? ''), sizeBytes: Number.isFinite(m.sizeBytes) ? m.sizeBytes : null, url: m.url ?? null, tags: (m.tags ?? []).map(String), license: m.license ?? null, copied: copiedOf(m) }));
+          return { platform: prepared.source.name, scope: prepared.source.scope ?? null, total: all.length, offset, models: page, nextOffset: offset + page.length < all.length ? offset + page.length : null, destination: { name: prepared.destination.name, scope: prepared.destination.scope ?? null, ...(found ? checkOut(found) : {}) } };
+        } finally {
+          stop();
+        }
+      }
       await ensureAccounts([[platform, settings?.['source-account']]]);
       const keyed = savedFor({ from: platform, to: null }, argsFor({ from: platform, settings }));
       const stop = heartbeat(ctx, `Listing the models on ${PROVIDERS[platform].name}`);
@@ -823,17 +884,18 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
       return { uid: id, format: SCENE_FORMAT, scene: fromSketchfabOptions(options) };
     },
 
-    async plan_copy({ from, to, models, settings, temporarily_downloadable = false }, ctx) {
+    async plan_copy({ from, to, models, settings, temporarily_downloadable = false, copy_again = false }, ctx) {
       const pair = pickPair({ from, to });
       await ensureAccounts(sidesOf(pair, settings));
       const keyed = savedFor(pair, { ...argsFor({ from, to, settings, temporarily_downloadable }), 'dry-run': true });
       const stop = heartbeat(ctx, `Planning ${PROVIDERS[from].name} → ${PROVIDERS[to].name}`);
       try {
-        const prepared = await prepare(pair, keyed.args, { env: keyed.env, log });
+        const prepared = await prepareWith(pair, keyed.args, { env: keyed.env, log });
         checkCancelled(ctx);
         const chosen = pickModels(prepared.models, models);
-        const report = await prepared.transfer.dryRun(chosen, prepared.options);
-        const left = prepared.source.id === 'sketchfab' ? (await DownloadWindow.for(outDir).report()).pending : [];
+        const found = await lookFor(prepared, chosen, ctx);
+        const report = await prepared.transfer.dryRun(chosen, { ...prepared.options, copyAgain: copy_again === true });
+        const left = prepared.source.id === 'sketchfab' ? (await windowOf().report()).pending : [];
         let windowPlan = null;
         if (report.totals.temporary) {
           const byId = new Map(chosen.map((m) => [String(m.sourceId), m]));
@@ -841,7 +903,7 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
           const plan = switchPlan(toSwitch, await readCredits(prepared.source.client));
           windowPlan = { disclosure: DISCLOSURE, count: plan.count, credits: plan.credits, creditsError: plan.creditsError, switching: plan.switching, leftOut: plan.leftOut, unlicensed: plan.unlicensed, lines: plan.lines };
         }
-        const rows = report.models.slice(0, 200).map((m) => ({ id: String(m.sourceId), name: String(m.name ?? ''), sizeBytes: Number.isFinite(m.sizeBytes) ? m.sizeBytes : null, action: { transfer: 'copy', skip: 'skip', fail: 'refuse' }[m.action], reason: m.reason ?? null, warnings: (m.warnings ?? []).map((w) => String(w.text)) }));
+        const rows = report.models.slice(0, 200).map((m) => ({ id: String(m.sourceId), name: String(m.name ?? ''), sizeBytes: Number.isFinite(m.sizeBytes) ? m.sizeBytes : null, action: { transfer: 'copy', skip: 'skip', fail: 'refuse' }[m.action], reason: m.reason ?? null, warnings: (m.warnings ?? []).map((w) => String(w.text)), copied: copiedOut(m.copied) }));
         return {
           from: report.source,
           to: { ...report.destination, ...(prepared.library ? { library: prepared.library.name } : {}) },
@@ -852,21 +914,34 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
           ...(report.models.length > rows.length ? { more: report.models.length - rows.length } : {}),
           ...(left.length ? { leftDownloadable: left } : {}),
           ...(windowPlan ? { downloadWindow: windowPlan } : {}),
-          note: `Nothing was downloaded, uploaded or changed.${windowPlan ? ` With temporarily_downloadable, start_copy would make up to ${windowPlan.switching} of these downloadable on Sketchfab for a moment each, then switch them back. ${windowPlan.lines.join(' ')} Before using it, tell the user everything in downloadWindow.disclosure.` : ''}${left.length ? ` ${left.length} Sketchfab models an earlier run left downloadable are listed in leftDownloadable: call restore_downloads.` : ''}`,
+          ...(found ? { destinationCheck: checkOut(found) } : {}),
+          note: `Nothing was downloaded, uploaded or changed.${found?.matches.size ? ` ${found.matches.size} found already on the destination by looking there (copied.how exact or probable) ${copy_again ? 'would be copied again' : 'would be left out'}; tell the user, especially about probable ones, which are a guess. copy_again copies them anyway.` : ''}${windowPlan ? ` With temporarily_downloadable, start_copy would make up to ${windowPlan.switching} of these downloadable on Sketchfab for a moment each, then switch them back. ${windowPlan.lines.join(' ')} Before using it, tell the user everything in downloadWindow.disclosure.` : ''}${left.length ? ` ${left.length} Sketchfab models an earlier run left downloadable are listed in leftDownloadable: call restore_downloads.` : ''}`,
         };
       } finally {
         stop();
       }
     },
 
-    async start_copy({ from, to, models, settings, temporarily_downloadable = false, wait_seconds = 0 }, ctx) {
+    async start_copy({ from, to, models, settings, temporarily_downloadable = false, copy_again = false, wait_seconds = 0 }, ctx) {
       const running = [...jobs.values()].find((j) => j.transfer?.busy);
       if (running) throw new UsageError(`A copy is already running (${running.id}). Wait for it with copy_status, or stop it with stop_copy.`);
       const pair = pickPair({ from, to });
       await ensureAccounts(sidesOf(pair, settings));
       const keyed = savedFor(pair, argsFor({ from, to, settings, temporarily_downloadable }));
-      const prepared = await prepare(pair, keyed.args, { env: keyed.env, log });
-      const chosen = pickModels(prepared.models, models);
+      const prepared = await prepareWith(pair, keyed.args, { env: keyed.env, log });
+      let chosen = pickModels(prepared.models, models);
+      // Found on the destination already (not in the records): left out and said, unless copy_again.
+      const found = copy_again === true ? null : await lookFor(prepared, chosen, ctx);
+      const leftOut = [];
+      if (found?.matches.size) {
+        await prepared.transfer.loadManifest();
+        for (const m of chosen) {
+          const match = found.matches.get(String(m.sourceId));
+          if (match && !prepared.transfer.entry(m)) leftOut.push({ id: String(m.sourceId), name: String(m.name ?? ''), copied: copiedOut({ how: match.kind, ...match }) });
+        }
+        const out = new Set(leftOut.map((m) => m.id));
+        chosen = chosen.filter((m) => !out.has(String(m.sourceId)));
+      }
       // What an earlier run left downloadable is switched back before anything else.
       const recovered = prepared.source.id === 'sketchfab' && prepared.source.client ? await recoverWindow(outDir, prepared.source.client, { log }) : null;
       if (prepared.options.temporarilyDownloadable) guardSignals({ log });
@@ -889,7 +964,7 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
         log(`Copy ${id}: stopped, its request was cancelled.`);
         throw new Cancelled();
       }
-      return { job_id: id, ...status(job), next: status(job).finished ? 'The copy is over: see counts and failed.' : 'Call copy_status with this job_id (wait_seconds up to 60) until finished is true.' };
+      return { job_id: id, ...status(job), ...(leftOut.length ? { leftOut: leftOut.slice(0, 200) } : {}), next: `${status(job).finished ? 'The copy is over: see counts and failed.' : 'Call copy_status with this job_id (wait_seconds up to 60) until finished is true.'}${leftOut.length ? ` ${leftOut.length} found already on the destination were left out (leftOut); tell the user. copy_again copies them.` : ''}` };
     },
 
     async copy_status({ job_id, wait_seconds = 0 }, ctx) {
@@ -902,14 +977,14 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
     },
 
     async restore_downloads({ settings = {} } = {}) {
-      const win = DownloadWindow.for(outDir);
+      const win = windowOf();
       const pending = await win.pending();
       if (!pending.length) return { restored: [], failed: [], note: 'Nothing to switch back: no model made downloadable by Model Mover is left.' };
       await ensureAccounts([['sketchfab', settings['source-account']]]);
       const keyed = savedFor({ from: 'sketchfab', to: null }, { ...settings });
       const token = keyed.env.SKETCHFAB_API_TOKEN || keyed.env.SKETCHFAB_TOKEN;
       if (!token) throw new UsageError('Set SKETCHFAB_API_TOKEN (or save the Sketchfab account in the app) to switch these models back.');
-      win.client = sketchfab(token);
+      windowOf({ client: sketchfab(token) }); // a new client: who it is is asked again
       const result = await win.restoreAll();
       const failed = result.failed.map((f) => ({ uid: f.uid, name: String(f.name), editUrl: f.editUrl, error: f.error ?? null, ...(f.steps ? { steps: f.steps } : {}) }));
       return {
@@ -949,7 +1024,7 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
       ...(job.stoppedBy ? { stoppedBy: job.stoppedBy } : {}),
       ...(s.downloadWindow ? { downloadWindow: s.downloadWindow } : {}),
       ...(job.recovered ? { recovered: { restored: job.recovered.restored, failed: job.recovered.failed } } : {}),
-      records: join(resolve(outDir), 'transfers.json'),
+      records: job.transfer.manifestPath ?? join(records, 'transfers.json'),
     };
   }
 
@@ -1042,7 +1117,7 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
 }
 
 /** Runs the server on stdin/stdout until stdin closes. */
-export async function runMcpServer({ env = process.env, keychain = null } = {}) {
+export async function runMcpServer({ env = process.env, keychain = null, recordsDir = null } = {}) {
   // stdout is the protocol channel: anything printed by mistake would corrupt it.
   const toStderr = (...parts) => process.stderr.write(`${parts.map(String).join(' ')}\n`);
   console.log = toStderr;
@@ -1056,10 +1131,11 @@ export async function runMcpServer({ env = process.env, keychain = null } = {}) 
     for (const [id, error] of Object.entries(saved.errors)) toStderr(`Saved keys for ${id} weren't read: ${error}`);
     return saved;
   };
-  const server = createMcpServer({ env, loadKeys, keychain, send: write });
+  const outDir = env.MODELMOVER_OUT || join(homedir(), 'modelmover-export');
+  const server = createMcpServer({ env, loadKeys, keychain, send: write, recordsDir, legacyDirs: legacyRecordDirs({ outDir }) });
   // Said at start-up: Sketchfab models an earlier copy left downloadable (switched back by
   // restore_downloads, or by the next start_copy from Sketchfab).
-  DownloadWindow.for(env.MODELMOVER_OUT || join(homedir(), 'modelmover-export'))
+  DownloadWindow.for(recordsDir ?? outDir, { outDir, legacyDirs: legacyRecordDirs({ outDir }) })
     .pending()
     .then((left) => left.length && toStderr(`${left.length} Sketchfab model(s) an earlier copy made downloadable are not switched back yet: ${left.map((e) => e.name).join(', ')}. Call restore_downloads, or by hand: ${left.map((e) => `${e.name}: ${switchBackSteps(e)}`).join(' ')}`))
     .catch(() => {});

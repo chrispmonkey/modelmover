@@ -36,7 +36,7 @@ Sketchfab's download links last about five minutes, and Lepoly's fifteen. The ap
 
 ## A Sketchfab model is still downloadable
 
-When the Beta option **Make them downloadable just for this copy** can't switch a model back (Sketchfab refused five times, the network went, the computer crashed), the app says so in red at the top of the page, in the terminal and to an assistant, with a link to the model's edit page. It keeps a record in `download-window.json` in the export folder, and switches the model back by itself the next time it starts with your Sketchfab account.
+When the Beta option **Make them downloadable just for this copy** can't switch a model back (Sketchfab refused five times, the network went, the computer crashed), the app says so in red at the top of the page, in the terminal and to an assistant, with a link to the model's edit page. It keeps a record in `download-window.json` with the copy records (`~/Library/Application Support/Model Mover/records` on a Mac, `%APPDATA%\Model Mover\records` on Windows, `~/.local/state/modelmover/records` on Linux), so it is found whatever folder the app starts from, and switches the model back by itself the next time it starts with that Sketchfab account. A `download-window.json` an earlier version left in an export folder is picked up too.
 
 To switch it back now: press **Switch them back now** in the app, run `modelmover restore-downloads` (with the same `--out`), or do it on Sketchfab: see [doing it yourself](#sketchfab-doing-it-yourself) below.
 
@@ -87,7 +87,16 @@ Common ones with the newer platforms:
 
 ## Starting over
 
-Everything that arrived is recorded on this computer (`transfers.json`, and `manifest.json` for Sketchfab → Lepoly, in the export folder). Running again skips what is still at the destination. To copy everything again, choose another destination or delete those records.
+Everything that arrived is recorded on this computer, in one place for you whatever folder the app starts from and wherever local copies go: `~/Library/Application Support/Model Mover/records` on a Mac, `%APPDATA%\Model Mover\records` on Windows, `~/.local/state/modelmover/records` on Linux (`MODELMOVER_STATE_DIR` moves it). The records name both accounts and the library, never a key. Running again skips what is still at the destination. To copy something again, check it in the catalog (models already there start unchecked), or give `--copy-again` on the command line (`copy_again` for MCP).
+
+## It doesn't remember what I already copied
+
+Since this version the app also **looks at the destination** when the catalog opens ("Checking what's already in Lepoly…"), so copies made before, from another folder or by hand are found too:
+
+- **Already in Lepoly**: the copy there says which model it came from (the *Imported from* line Model Mover writes in a Lepoly description, a folder's `model.json`, echo3D's `sourceId`). These start unchecked.
+- **Probably in Lepoly**: same name (ignoring case, spacing, punctuation and an id at the end) and, where both sides know it, the same size within 5 %. A guess, so it says which copy it means: **Same model** records it as copied, **Not the same** stops offering that copy for it.
+
+**Re-check** looks again (a check is kept for ten minutes). Records from earlier versions, kept in `modelmover-export` or `sketchfab-export` next to where the app was started (or in your home, Downloads, Desktop or Documents folder), are brought in automatically the first time.
 
 ## The app itself
 

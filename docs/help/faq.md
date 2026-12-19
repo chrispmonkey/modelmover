@@ -29,7 +29,7 @@ Only one model is downloadable at any moment, usually for a few seconds (longer 
 
 The option isn't remembered between copies, so it is never on by accident. A practice run counts the models it would switch and changes nothing.
 
-**Afterwards**, the run's summary lists **Changes made to Sketchfab**: each model with its link, what was changed (Download No → Free → No, and any license lent) and when it was switched back. The same record is kept in `sketchfab-changes.csv` and `sketchfab-changes.json` in the export folder (no keys); the command line prints its path and MCP returns it.
+**Afterwards**, the run's summary lists **Changes made to Sketchfab**: each model with its link, what was changed (Download No → Free → No, and any license lent) and when it was switched back. The same record is kept in `sketchfab-changes.csv` and `sketchfab-changes.json` in the export folder and next to the copy records (no keys); the command line prints its path and MCP returns it.
 
 **If anything fails**, the message says what state the model is in now and gives the steps to do it yourself on Sketchfab, with the model's link:
 
@@ -107,6 +107,10 @@ Yes. **Try a practice run** on the Check step, or `--dry-run` in the terminal, l
 ## Where do the copies go?
 
 Only where you send them. For Sketchfab → Lepoly, a local copy of each file is also kept in the export folder unless you turn **Keep a copy** off.
+
+## How does it know what I already copied?
+
+Two ways. It keeps a record of every copy in one place on this computer (`~/Library/Application Support/Model Mover/records` on a Mac, `%APPDATA%\Model Mover\records` on Windows, `~/.local/state/modelmover/records` on Linux), per source account, destination account and library, with no keys; records from earlier versions' export folders are brought in. And when you open the catalog it looks at the destination: a copy that names its source model is **Already there**, one with the same name (and size, where known) is **Probably there**, for you to confirm with **Same model** or **Not the same**. Both start unchecked; check one to copy it again. [More](/help/troubleshooting#it-doesnt-remember-what-i-already-copied).
 
 ## Is it made by any of these platforms?
 

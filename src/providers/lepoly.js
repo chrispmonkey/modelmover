@@ -97,6 +97,25 @@ export class LepolyProvider {
     return models;
   }
 
+  /**
+   * What the destination library already holds, for "already copied" (../detect.js): its assets
+   * only, no collections. `libraryId` defaults to the destination library, else every library.
+   */
+  async existingModels({ signal, onProgress = () => {}, libraryId = this.libraryId, limit = Infinity } = {}) {
+    const libraries = libraryId ? [{ id: libraryId }] : await this.libraries();
+    const models = [];
+    for (const library of libraries) {
+      for await (const asset of this.client.pages(`/libraries/${library.id}/assets`)) {
+        if (signal?.aborted) throw signal.reason ?? new Error('Stopped.');
+        models.push(this.toCanonical(asset, library, []));
+        if (models.length % 100 === 0) onProgress(models.length);
+        if (models.length >= limit) return models;
+      }
+    }
+    onProgress(models.length);
+    return models;
+  }
+
   toCanonical(asset, library, collections) {
     const parsed = parseFooter(asset.description ?? '');
     const version = asset.currentVersion ?? null;
@@ -123,6 +142,7 @@ export class LepolyProvider {
         versionId: version?.id ?? null,
         versionNumber: version?.number ?? null,
         importedFrom: parsed.sourceUrl ?? null,
+        ...(noteOrigin(version?.note) ? { origin: { ...noteOrigin(version.note), url: parsed.sourceUrl ?? null } } : {}),
       },
     });
   }
@@ -309,6 +329,15 @@ export class LepolyProvider {
   explain(error) {
     return explainLimit(error);
   }
+}
+
+/**
+ * The version note every upload carries, "Imported from sketchfab (<id>)." (any provider id; the
+ * Sketchfab → Lepoly move writes "Sketchfab"): where the copy came from, when Lepoly lists it.
+ */
+export function noteOrigin(note) {
+  const match = /^Imported from ([A-Za-z0-9]+) \((.+?)\)[.,]/.exec(String(note ?? ''));
+  return match ? { provider: match[1].toLowerCase(), id: match[2] } : null;
 }
 
 const safeFile = (name) => {

@@ -207,7 +207,7 @@ export class CesiumProvider {
       createdAt: asset.dateAdded ?? null,
       visibility: 'private',
       ownerId: asset.creatorId !== undefined && asset.creatorId !== null ? String(asset.creatorId) : null,
-      extra: { type: asset.type, labels: (asset.labels ?? []).map((l) => l?.name).filter(Boolean), archivable: asset.archivable ?? null, exportable: asset.exportable ?? null, creatorUsername: asset.creatorUsername ?? null },
+      extra: { type: asset.type, labels: (asset.labels ?? []).map((l) => l?.name).filter(Boolean), archivable: asset.archivable ?? null, exportable: asset.exportable ?? null, creatorUsername: asset.creatorUsername ?? null, importedFrom: parsed.sourceUrl ?? null },
     });
   }
 

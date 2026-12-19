@@ -14,6 +14,8 @@ import { buildDescription, defaultOutDir, fileNameFromUrl, formatBytes, safeName
 import { optimizeGlb } from './optimize.js';
 import { explainLimit } from './plans.js';
 import { DownloadWindow, WINDOW_NOTES, notDownloadable, seconds } from './download-window.js';
+import { importLegacy, keepOthers, mergeItems, readJson } from './state.js';
+import { canonicalModel } from './providers/metadata.js';
 
 export const FORMATS = {
   glb: { label: 'GLB', detail: 'One file with its textures inside.' },
@@ -34,6 +36,27 @@ export function chooseArchive(links, preferred = 'glb') {
     }
   }
   return null;
+}
+
+/** A Sketchfab model as the move lists it, as a canonical record (practice runs, "already copied"). */
+export function canonicalFromMove(model) {
+  const sizes = Object.values(model.archives ?? {}).map((a) => a.size).filter(Number.isFinite);
+  return canonicalModel({
+    sourceProvider: 'sketchfab',
+    sourceId: model.uid,
+    name: model.name,
+    description: model.description,
+    tags: model.tags,
+    categories: model.categories,
+    license: model.license,
+    url: model.viewerUrl,
+    sizeBytes: model.archives?.glb?.size ?? (sizes.length ? Math.max(...sizes) : null),
+    formats: Object.fromEntries(Object.entries(model.archives ?? {}).map(([f, a]) => [f, { sizeBytes: a.size }])),
+    thumbnail: model.thumbnail,
+    createdAt: model.createdAt,
+    visibility: model.isPrivate ? 'private' : model.publishedAt ? 'public' : 'draft',
+    extra: { available: model.available, faceCount: model.faceCount },
+  });
 }
 
 const blankItem = (model) => ({
@@ -60,16 +83,22 @@ const blankItem = (model) => ({
  * Moves models from Sketchfab to a Lepoly library, a few at a time.
  *
  * Emits 'items' (an array of changed items, throttled) and 'run' (the run summary).
- * Everything that landed is recorded in <outDir>/manifest.json, so a run can stop at any point
- * and the next one skips what is already in Lepoly.
+ * Everything that landed is recorded in <recordsDir>/manifest.json, so a run can stop at any point
+ * and the next one skips what is already in Lepoly. recordsDir is the per-user records folder
+ * (./state.js; the app, the CLI and the MCP server pass it), else outDir. `legacyDirs`: folders an
+ * older version may have kept a manifest.json in, brought in once (state.js importLegacy).
  */
 export class Migrator extends EventEmitter {
-  constructor({ sketchfab, lepoly, outDir = defaultOutDir(), concurrency = 3 }) {
+  constructor({ sketchfab, lepoly, outDir = defaultOutDir(), recordsDir = null, legacyDirs = [], concurrency = 3 }) {
     super();
     this.sketchfab = sketchfab;
     this.lepoly = lepoly;
     this.outDir = resolve(outDir);
-    this.manifestPath = join(this.outDir, 'manifest.json');
+    this.recordsDir = resolve(recordsDir ?? outDir);
+    this.manifestPath = join(this.recordsDir, 'manifest.json');
+    this.legacyDirs = legacyDirs;
+    this.removed = new Set(); // uids forgotten by this process: not brought back from another's write
+    this.copied = new Map(); // uid → the same pair's copies recorded by the generic transfer (transfers.json)
     this.concurrency = concurrency;
     this.items = new Map();
     this.models = new Map();
@@ -105,6 +134,21 @@ export class Migrator extends EventEmitter {
     } catch {
       this.manifest = { version: 1, items: {} };
     }
+    // Moves recorded where older versions kept them (the copies folder of the day): brought in once.
+    const before = JSON.stringify(this.manifest.imported ?? {});
+    await importLegacy(this.manifest, { file: 'manifest.json', dirs: [this.outDir, ...this.legacyDirs], skip: [this.manifestPath], merge: mergeItems }).catch(() => 0);
+    if (JSON.stringify(this.manifest.imported ?? {}) !== before) await this.saveManifest();
+    // The same pair copied by the CLI or the MCP server (the generic transfer): those count too.
+    this.copied = new Map();
+    const transfers = await readJson(join(this.recordsDir, 'transfers.json'));
+    for (const [sourceKey, targets] of Object.entries(transfers?.transfers ?? {})) {
+      if (!sourceKey.startsWith('sketchfab|')) continue;
+      const uid = sourceKey.split('|').slice(2).join('|');
+      for (const [destKey, entry] of Object.entries(targets ?? {})) {
+        if (!destKey.startsWith('lepoly|') || entry?.state !== 'done' || !entry.destId) continue;
+        this.copied.set(uid, [...(this.copied.get(uid) ?? []), { name: entry.name, libraryId: destKey.slice('lepoly|'.length), assetId: entry.destId, viewerUrl: entry.url ?? null, format: entry.format ?? null, sizeBytes: entry.sizeBytes ?? null, migratedAt: entry.transferredAt ?? null, by: 'transfer' }]);
+      }
+    }
     this.manifestLoaded = true;
     return this.manifest;
   }
@@ -112,16 +156,48 @@ export class Migrator extends EventEmitter {
   /** Writes the manifest; writes queue one behind the other. Never rejects. */
   saveManifest() {
     this.manifestWrite = this.manifestWrite
+      .then(() => keepOthers(this.manifestPath, this.manifest, { field: 'items', removed: this.removed }))
       .then(() => writeJsonAtomic(this.manifestPath, this.manifest))
       .then(() => (this.manifestError = null))
       .catch((error) => (this.manifestError = error.message));
     return this.manifestWrite;
   }
 
-  /** The manifest entry of a model already moved into this library, if any. */
+  /** The manifest entry of a model already moved into this library, if any (or a copy the CLI or MCP server made). */
   migratedEntry(uid, libraryId) {
     const entry = this.manifest.items[uid];
-    return entry && (!libraryId || entry.libraryId === libraryId) ? entry : null;
+    if (entry && (!libraryId || entry.libraryId === libraryId)) return entry;
+    return this.copied.get(uid)?.find((copy) => !libraryId || copy.libraryId === libraryId) ?? null;
+  }
+
+  /**
+   * The record of a model in any of `libraryIds` (the connected account's libraries), else null: what
+   * the catalog shows as "In Lepoly". Without libraryIds, any record.
+   */
+  recordIn(uid, libraryIds = null) {
+    const fits = (entry) => entry && (!libraryIds || !entry.libraryId || libraryIds.has(entry.libraryId));
+    const entry = this.manifest.items[uid];
+    if (fits(entry)) return entry;
+    return this.copied.get(uid)?.find(fits) ?? null;
+  }
+
+  /** "Mark as copied": records a model as already in the library, as the asset the user pointed at. */
+  async markCopied(uid, { libraryId, assetId, name, viewerUrl = null, sketchfabUrl = null }) {
+    await this.loadManifest();
+    this.removed.delete(uid);
+    this.manifest.items[uid] = { name, sketchfabUrl, libraryId, assetId, viewerUrl, markedByHand: true, migratedAt: new Date().toISOString() };
+    await this.saveManifest();
+    return this.manifest.items[uid];
+  }
+
+  /** Undoes markCopied (only a record the user made by hand). */
+  async unmarkCopied(uid) {
+    await this.loadManifest();
+    if (!this.manifest.items[uid]?.markedByHand) return false;
+    delete this.manifest.items[uid];
+    this.removed.add(uid);
+    await this.saveManifest();
+    return true;
   }
 
   // ---- events ---------------------------------------------------------------------------------
@@ -218,7 +294,7 @@ export class Migrator extends EventEmitter {
     this.options = { task: 'move', format: 'glb', keepFiles: true, includeTags: true, mapCollections: true, quality: 'full', plan: null, ...options, temporarilyDownloadable: options?.temporarilyDownloadable === true };
     if (!this.options.libraryId) throw new Error('Choose a Lepoly library first.');
     if (this.options.temporarilyDownloadable) {
-      this.window = DownloadWindow.for(this.outDir, { client: this.sketchfab });
+      this.window = DownloadWindow.for(this.recordsDir, { client: this.sketchfab, outDir: this.outDir, legacyDirs: this.legacyDirs });
       this.window.beginRun();
     }
     this.items.clear();
@@ -326,6 +402,8 @@ export class Migrator extends EventEmitter {
         this.collectionsResult = { error: error.message };
       });
     }
+    await this.manifestWrite; // the record is on disk before the run says it is over
+    if (this.status !== 'running' && this.status !== 'organizing') return;
     this.finishedAt = new Date().toISOString();
     this.setStatus('done');
   }
@@ -526,6 +604,7 @@ export class Migrator extends EventEmitter {
         viewerUrl = (await this.lepoly.asset(created.asset.id)).viewerUrl ?? viewerUrl;
       } catch {}
       Object.assign(item, { stage: 'done', progress: 1, viewerUrl });
+      this.removed.delete(item.uid);
       this.manifest.items[item.uid] = {
         name: item.name,
         sketchfabUrl: this.models.get(item.uid)?.viewerUrl,
@@ -703,7 +782,10 @@ export class Migrator extends EventEmitter {
     await this.loadManifest();
     const uids = Object.keys(this.manifest.items).filter((uid) => this.manifest.items[uid].assetId === assetId);
     if (!uids.length) return [];
-    for (const uid of uids) delete this.manifest.items[uid];
+    for (const uid of uids) {
+      delete this.manifest.items[uid];
+      this.removed.add(uid);
+    }
     await this.saveManifest();
     return uids;
   }
@@ -720,6 +802,7 @@ export class Migrator extends EventEmitter {
       try {
         await this.lepoly.deleteAsset(entry.assetId);
         delete this.manifest.items[uid];
+        this.removed.add(uid);
         removed.push(uid);
         if (this.items.delete(uid)) this.models.delete(uid);
       } catch (error) {

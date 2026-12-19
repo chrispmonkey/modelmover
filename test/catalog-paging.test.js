@@ -13,6 +13,10 @@ import {
   rangeBetween,
   hiddenSelected,
   showingText,
+  selectionSpread,
+  otherPagesText,
+  notOnPageText,
+  onlySelected,
   SORT_COLUMNS,
   columnSort,
   nextColumnSort,
@@ -160,4 +164,34 @@ test('selection: selected models the filters hide are counted', () => {
   assert.equal(hiddenSelected(new Set(['a', 'b']), shown), 0);
   assert.equal(hiddenSelected(new Set(['a', 'x', 'y']), shown), 2);
   assert.equal(hiddenSelected(new Set(['x']), []), 1);
+});
+
+test('the selection, spread over pages: this page, other pages, hidden by filters', () => {
+  // 71 models, 48 a page; everything selected, then page 1 unticked but one: 24 selected, 23 elsewhere.
+  const all = Array.from({ length: 71 }, (_, i) => ({ uid: `m${i}` }));
+  const page1 = pageSlice(all, 1, 48).items;
+  const selected = new Set(all.map((m) => m.uid));
+  for (const m of page1.slice(1)) selected.delete(m.uid);
+  assert.deepEqual(selectionSpread(selected, all, page1), { count: 24, here: 1, otherPages: 23, hidden: 0 });
+  // A filter hides five of the page-2 ones: they are hidden, not on other pages.
+  const shown = all.filter((m) => !['m60', 'm61', 'm62', 'm63', 'm64'].includes(m.uid));
+  assert.deepEqual(selectionSpread(selected, shown, page1), { count: 24, here: 1, otherPages: 18, hidden: 5 });
+  assert.deepEqual(selectionSpread(new Set(), all, page1), { count: 0, here: 0, otherPages: 0, hidden: 0 });
+  assert.deepEqual(selectionSpread(new Set(['a']), [{ id: 'a' }], [{ id: 'a' }], 'id'), { count: 1, here: 1, otherPages: 0, hidden: 0 });
+});
+
+test('words for the selection that is out of view', () => {
+  assert.equal(otherPagesText(23), '23 on other pages');
+  assert.equal(otherPagesText(1), '1 on another page');
+  assert.equal(otherPagesText(0), '');
+  assert.equal(otherPagesText(1200), '1,200 on other pages');
+  assert.equal(notOnPageText({ count: 24, here: 1 }), '(23 not on this page)');
+  assert.equal(notOnPageText({ count: 3, here: 3 }), '');
+});
+
+test('"Show selected" lists the ones picked when it was turned on, whatever is unticked since', () => {
+  const list = [{ uid: 'a' }, { uid: 'b' }, { uid: 'c' }];
+  assert.equal(onlySelected(list, null), list);
+  assert.deepEqual(onlySelected(list, new Set(['a', 'c'])).map((m) => m.uid), ['a', 'c']);
+  assert.deepEqual(onlySelected([{ id: 'x' }, { id: 'y' }], new Set(['y']), 'id'), [{ id: 'y' }]);
 });

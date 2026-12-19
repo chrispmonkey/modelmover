@@ -135,7 +135,7 @@ test('echo3D destination: multipart upload, then name, description and tags as m
   const up = state.uploads.at(-1);
   assert.deepEqual({ filename: up.filename, bytes: up.bytes, target_type: up.fields.target_type }, { filename: 'Boat.glb', bytes: 321, target_type: '2' });
   const posts = state.posts.filter((p) => p.entry === 'NEW');
-  assert.deepEqual(posts.map((p) => p.data), ['name', 'description', 'tags']);
+  assert.deepEqual(posts.map((p) => p.data), ['name', 'description', 'tags', 'sourceProvider', 'sourceId', 'sourceUrl']);
   assert.match(posts[1].value, /^A boat\n\n\*Imported from \[Sketchfab\]/);
   assert.equal(posts[2].value, 'sea,a b', 'commas inside a tag become spaces');
 });
@@ -172,7 +172,7 @@ test('echo3D: an upload found on a later run (its answer lost, or still processi
   const found = await echo().findUploaded(model, { since });
   assert.equal(found?.id, 'NEW');
   const posts = state.posts.filter((p) => p.entry === 'NEW');
-  assert.deepEqual(posts.map((p) => p.data), ['name', 'description', 'tags'], 'the metadata a lost upload never got is set');
+  assert.deepEqual(posts.map((p) => p.data).slice(0, 3), ['name', 'description', 'tags'], 'the metadata a lost upload never got is set');
   assert.equal(posts[0].value, 'Drum');
   assert.equal(posts[2].value, 'music');
 });

@@ -10,17 +10,18 @@ import { extname, join, dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Sketchfab } from './sketchfab.js';
 import { Lepoly } from './lepoly.js';
-import { Migrator, FORMATS } from './migrator.js';
+import { Migrator, FORMATS, canonicalFromMove } from './migrator.js';
 import { Transfer } from './transfer.js';
 import { ApiError } from './http.js';
 import { explainLimit, preflight, PRICING_URL } from './plans.js';
 import { optimizerAvailable } from './optimize.js';
 import { confined, createViewerRoutes, findThree, serveVendor } from './viewer.js';
 import { PROVIDERS, createProvider, listProviders, supportedPairs, SketchfabProvider, LepolyProvider } from './providers/index.js';
-import { canonicalModel } from './providers/metadata.js';
 import { helpArticle, helpIndex } from './help.js';
 import { newAccountId } from './keychain.js';
 import { defaultOutDir } from './util.js';
+import { MatchVerdicts } from './state.js';
+import { canLook, findCopies, findCopy, lookAtDestination, pairKey } from './detect.js';
 import { DISCLOSURE, DownloadWindow, changesCsv, readCredits, switchPlan } from './download-window.js';
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
@@ -128,7 +129,9 @@ const csv = (rows) => rows.map((row) => row.map((cell) => `"${String(cell ?? '')
 // `threeDir` points at another copy of three; only the tests use them. `keychain` (from
 // ./keychain.js) saves keys when asked; without one, nothing is saved and the page doesn't offer it.
 // `sessionToken` fixes the session secret (the tests); else MODELMOVER_TOKEN, else a new random one.
-export function createApp({ outDir, concurrency, env = process.env, bases = {}, providerConfig = {}, threeDir = findThree(), keychain = null, sessionToken } = {}) {
+// `recordsDir` is where the copy records live (bin/ passes the per-user folder of ./state.js; without
+// it, outDir), `legacyDirs` the folders older versions kept them in (brought in once).
+export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, env = process.env, bases = {}, providerConfig = {}, threeDir = findThree(), keychain = null, sessionToken } = {}) {
   // The session secret: only a browser that opened the link printed in the terminal (or a script
   // sending it as a Bearer token) may use the API. New on every launch, so old cookies stop working.
   const secret = String(sessionToken ?? (env.MODELMOVER_TOKEN?.trim() || randomBytes(32).toString('base64url')));
@@ -145,6 +148,8 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
   const listeners = new Set();
   outDir ??= defaultOutDir();
   const stateDir = outDir;
+  recordsDir = resolve(recordsDir ?? outDir);
+  const verdicts = new MatchVerdicts(recordsDir);
 
   // Every credential value given since the last full disconnect, the wrong ones included (an error
   // could quote them), so nothing that leaves this process can carry one.
@@ -170,7 +175,8 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
 
   // ---- the download window (Beta): models made downloadable for a moment, and switching them back ----
 
-  const downloadWindow = DownloadWindow.for(stateDir);
+  // The journal lives with the records (per user), and journals older versions left in export folders are adopted.
+  const downloadWindow = DownloadWindow.for(recordsDir, { outDir: stateDir, legacyDirs: [stateDir, ...legacyDirs] });
   const windowState = { pending: [], owner: null, lastRecovery: null, restoring: false };
   const publicWindow = () => ({ ...windowState, journal: downloadWindow.path, record: downloadWindow.recordPath, disclosure: DISCLOSURE });
   async function refreshWindow() {
@@ -209,11 +215,14 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     } catch (error) {
       return { restored: [], failed: unrestored(`Sketchfab couldn’t be reached: ${error.message}`), checked: 0 };
     }
-    if (owner?.id && me.uid !== owner.id) {
-      return { restored: [], failed: unrestored(`These models belong to the Sketchfab account ${owner.username ?? owner.id}; connect that account to switch them back.`), checked: 0, wrongAccount: true };
+    // Each model belongs to the account that switched it; only that account can switch it back.
+    if (!pending.some((e) => (downloadWindow.ownerOf(e)?.id ?? me.uid) === me.uid)) {
+      const other = downloadWindow.ownerOf(pending[0]) ?? owner;
+      return { restored: [], failed: unrestored(`These models belong to the Sketchfab account ${other?.username ?? other?.id}; connect that account to switch them back.`), checked: 0, wrongAccount: true };
     }
     downloadWindow.client = client;
     downloadWindow.ownerId = me.uid;
+    downloadWindow.ownerName = me.username ?? null;
     windowState.restoring = true;
     broadcast('download-window', publicWindow());
     try {
@@ -231,7 +240,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
   };
 
   function bindMigrator() {
-    migrator = new Migrator({ sketchfab: session.sketchfab, lepoly: session.lepoly, outDir, concurrency });
+    migrator = new Migrator({ sketchfab: session.sketchfab, lepoly: session.lepoly, outDir, recordsDir, legacyDirs, concurrency });
     migrator.on('items', (items) => broadcast('items', items));
     migrator.on('run', (run) => {
       if (run.status === 'blocked') session.plan = null; // the plan may have changed under us: look again next time
@@ -365,6 +374,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       keychain: publicKeychain(),
       library: publicLibrary(),
       outDir: migrator?.outDir ?? resolve(stateDir),
+      recordsDir,
       formats: FORMATS,
       optimizer: optimizerAvailable(),
       viewer: Boolean(threeDir),
@@ -947,7 +957,8 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     const source = sides.source.provider;
     const destination = sides.destination.provider;
     if (transfer && transfer.source === source && transfer.destination === destination) return transfer;
-    transfer = new Transfer({ source, destination, stateDir, concurrency: Math.max(1, Math.min(Number(concurrency) || 2, 4)) });
+    transfer = new Transfer({ source, destination, stateDir, recordsDir, legacyDirs, concurrency: Math.max(1, Math.min(Number(concurrency) || 2, 4)) });
+    if (check.status === 'done' && check.key === checkKey() && check.result) transfer.found = { matches: new Map(Object.entries(check.result.matches)), looked: check.result.looked, at: check.result.at };
     transfer.on('items', (items) => broadcast('items', items.map(clientItem)));
     transfer.on('run', (run) => broadcast('run', clientRun(run)));
     return transfer;
@@ -1002,29 +1013,8 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
         switchable: sides.source?.id === 'sketchfab' && m.extra?.available === false && !m.extra?.forSale && m.visibility === 'public',
         thumbnail: thumbnailOf(m),
         url: httpUrl(m.url),
-        transferred: entry && ['done', 'processing'].includes(entry.state) ? { state: entry.state, destId: entry.destId, url: httpUrl(entry.url), at: entry.transferredAt ?? null } : null,
+        transferred: entry && ['done', 'processing'].includes(entry.state) ? { state: entry.state, destId: entry.destId, url: httpUrl(entry.url), at: entry.transferredAt ?? null, ...(entry.markedByHand ? { markedByHand: true } : {}) } : null,
       };
-    });
-  }
-
-  /** The move's Sketchfab models as canonical records, for the practice run of Sketchfab → Lepoly. */
-  function canonicalFromMove(model) {
-    const sizes = Object.values(model.archives ?? {}).map((a) => a.size).filter(Number.isFinite);
-    return canonicalModel({
-      sourceProvider: 'sketchfab',
-      sourceId: model.uid,
-      name: model.name,
-      description: model.description,
-      tags: model.tags,
-      categories: model.categories,
-      license: model.license,
-      url: model.viewerUrl,
-      sizeBytes: model.archives?.glb?.size ?? (sizes.length ? Math.max(...sizes) : null),
-      formats: Object.fromEntries(Object.entries(model.archives ?? {}).map(([f, a]) => [f, { sizeBytes: a.size }])),
-      thumbnail: model.thumbnail,
-      createdAt: model.createdAt,
-      visibility: model.isPrivate ? 'private' : model.publishedAt ? 'public' : 'draft',
-      extra: { available: model.available, faceCount: model.faceCount },
     });
   }
 
@@ -1067,7 +1057,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       const current = await planOrNull();
       destination.plan = current;
       destination.capabilities.maxFileBytes = current?.maxUploadBytes ?? null;
-      runner = new Transfer({ source: sides.source.provider, destination, stateDir });
+      runner = new Transfer({ source: sides.source.provider, destination, stateDir, recordsDir });
       // This pair's record is the move's manifest.json.
       runner.loadManifest = async () => migrator.manifest;
       runner.entry = (model) => {
@@ -1092,6 +1082,129 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       ...('temporary' in report.totals ? { temporary: report.models.filter((r) => r.temporary).length } : {}),
     };
     return { ...report, kind, uploads: 0, limits: await limits() };
+  }
+
+  // ---- what is already on the destination (./detect.js) ------------------------------------------
+  // One listing of the destination, indexed in memory, matched against the source's models: "Already
+  // in" (the copy names this model as its origin) and "Probably in" (same name and size). Run when the
+  // catalog loads, kept for CHECK_TTL_MS per pair and library, stopped when another check starts.
+
+  const CHECK_TTL_MS = 10 * 60 * 1000;
+  const check = { key: null, status: 'idle', controller: null, result: null, index: null, count: 0, error: null, doneAt: 0, libraryId: null };
+  const destinationName = () => (sides.destination ? PROVIDERS[sides.destination.id].name : 'the destination');
+  /** The pair and library a check is for: source account and scope, destination account and scope. */
+  function checkKey(libraryId = check.libraryId) {
+    const s = sides.source;
+    const d = sides.destination;
+    if (!s || !d) return null;
+    const destScope = d.id === 'lepoly' ? libraryId ?? d.provider.libraryId ?? d.provider.scope ?? '' : d.provider.scope ?? '';
+    return pairKey(s.provider, d.provider, destScope);
+  }
+  const checkText = () => `Checking what’s already in ${destinationName()}…`;
+  function publicCheck(full = false) {
+    const r = check.result;
+    const counts = { exact: 0, probable: 0 };
+    for (const m of Object.values(r?.matches ?? {})) counts[m.kind]++;
+    return {
+      status: check.status, // idle · checking · done · failed · cancelled · unavailable
+      destination: sides.destination ? { provider: sides.destination.id, name: destinationName() } : null,
+      libraryId: check.libraryId,
+      text: check.status === 'checking' ? `${checkText()}${check.count ? ` ${check.count.toLocaleString('en')} looked at` : ''}` : null,
+      looked: r?.looked ?? check.count,
+      capped: r?.capped ?? false,
+      at: r?.at ?? null,
+      error: check.error,
+      counts,
+      ...(full ? { matches: r?.matches ?? {} } : {}),
+    };
+  }
+
+  /** Starts a check (or returns the one running or fresh for this pair and library). */
+  async function startCheck({ libraryId = null, refresh = false } = {}) {
+    requirePair();
+    const kind = pairKind();
+    if (kind === 'migrator') requireSession();
+    if (kind === 'migrator' && !libraryId) throw new ApiError('app', 400, 'NO_LIBRARY', 'Choose the Lepoly library to look in.');
+    const key = checkKey(libraryId);
+    const fresh = check.key === key && (check.status === 'checking' || (['done', 'unavailable'].includes(check.status) && Date.now() - check.doneAt < CHECK_TTL_MS));
+    if (fresh && !refresh) return publicCheck();
+    check.controller?.abort();
+    const controller = new AbortController();
+    Object.assign(check, { key, status: 'checking', controller, result: null, index: null, count: 0, error: null, libraryId });
+    broadcast('destination-check', publicCheck());
+    const destination = sides.destination.provider;
+    const done = (fields) => {
+      if (check.controller !== controller) return; // a newer check took over
+      Object.assign(check, fields, { controller: null, doneAt: Date.now() });
+      broadcast('destination-check', publicCheck());
+    };
+    (async () => {
+      if (!canLook(destination)) return done({ status: 'unavailable', result: { matches: {}, looked: 0, at: new Date().toISOString() } });
+      const list = kind === 'migrator' ? (await models()).map(canonicalFromMove) : await sourceList();
+      let lastSent = 0;
+      const looked = await lookAtDestination(destination, {
+        signal: controller.signal,
+        libraryId: sides.destination.id === 'lepoly' ? libraryId ?? destination.libraryId ?? undefined : undefined,
+        onProgress: (count) => {
+          check.count = count;
+          if (Date.now() - lastSent > 400) {
+            lastSent = Date.now();
+            broadcast('destination-check', publicCheck());
+          }
+        },
+      });
+      const rejected = await verdicts.rejected(key);
+      const matches = findCopies(looked.index, list, { sourceProvider: sides.source.id, rejected });
+      if (kind === 'transfer' && transfer) transfer.found = { matches, looked: looked.looked, capped: looked.capped, at: looked.at };
+      done({ status: 'done', index: looked.index, result: { matches: Object.fromEntries(matches), looked: looked.looked, capped: looked.capped, at: looked.at } });
+    })().catch((error) => done(error.code === 'CHECK_CANCELLED' ? { status: 'cancelled' } : { status: 'failed', error: scrub(error.message) }));
+    return publicCheck();
+  }
+
+  /**
+   * What the user says about a model found on the destination:
+   *   copied    record it as copied, as that destination model (it then shows as "In <destination>")
+   *   not-same  that destination model is another one: never offer it for this model again
+   *   undo      forget both
+   */
+  async function setVerdict({ id, verdict, destId, destName = null, destUrl = null, libraryId = null }) {
+    requirePair();
+    if (!id || typeof id !== 'string') throw new ApiError('app', 400, 'NO_MODEL', 'Say which model.');
+    if (!['copied', 'not-same', 'undo'].includes(verdict)) throw new ApiError('app', 400, 'BAD_VERDICT', 'verdict is copied, not-same or undo.');
+    if (verdict !== 'undo' && (!destId || typeof destId !== 'string')) throw new ApiError('app', 400, 'NO_DESTINATION', 'Say which model on the destination.');
+    const kind = pairKind();
+    const key = checkKey(libraryId ?? check.libraryId);
+    const source = kind === 'migrator' ? (await models()).find((m) => m.uid === id) : (await sourceList()).find((m) => String(m.sourceId) === id);
+    if (!source) throw new ApiError('app', 404, 'NO_MODEL', 'No such model on the source.');
+    const canonical = kind === 'migrator' ? canonicalFromMove(source) : source;
+    let migrated = null;
+    if (verdict === 'copied') {
+      if (kind === 'migrator') {
+        const lib = libraryId ?? check.libraryId;
+        if (!lib) throw new ApiError('app', 400, 'NO_LIBRARY', 'Choose the Lepoly library first.');
+        migrated = await migrator.markCopied(id, { libraryId: lib, assetId: destId, name: source.name, viewerUrl: httpUrl(destUrl), sketchfabUrl: source.viewerUrl ?? null });
+      } else {
+        const entry = await bindTransfer().markCopied(canonical, { destId, url: httpUrl(destUrl), name: destName ?? source.name });
+        migrated = { state: 'done', destId: entry.destId, url: httpUrl(entry.url), at: entry.transferredAt, markedByHand: true };
+      }
+      await verdicts.clear(key, id);
+    } else if (verdict === 'not-same') {
+      await verdicts.reject(key, id, destId);
+    } else {
+      await verdicts.clear(key, id);
+      if (kind === 'migrator') await migrator.unmarkCopied(id);
+      else await bindTransfer().unmarkCopied(canonical);
+    }
+    // The match as it stands now: another candidate may take the rejected one's place.
+    let match = null;
+    if (check.index && check.key === key && check.result) {
+      const rejected = (await verdicts.rejected(key)).get(id) ?? null;
+      match = findCopy(check.index, canonical, { sourceProvider: sides.source.id, rejected });
+      if (match) check.result.matches[id] = match;
+      else delete check.result.matches[id];
+      if (transfer?.found) match ? transfer.found.matches.set(id, match) : transfer.found.matches.delete(id);
+    }
+    return { id, match, migrated };
   }
 
   async function startTransfer(body = {}) {
@@ -1257,7 +1370,9 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       requireSession();
       const list = await models(url.searchParams.has('refresh'));
       await migrator.loadManifest();
-      return list.map((model) => ({ ...model, migrated: migrator.manifest.items[model.uid] ?? null, switchable: !model.available && !model.forSale && !model.isPrivate && Boolean(model.publishedAt) }));
+      // Only what is in this Lepoly account's libraries counts as moved (records keep every account's).
+      const ids = await session.lepoly.libraries().then((list) => new Set(list.map((l) => l.id)), () => null);
+      return list.map((model) => ({ ...model, migrated: migrator.recordIn(model.uid, ids?.size ? ids : null), switchable: !model.available && !model.forSale && !model.isPrivate && Boolean(model.publishedAt) }));
     },
     'GET /api/collections': async () => {
       requireSession();
@@ -1407,6 +1522,13 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       return null;
     },
     'POST /api/transfer/verify': async () => verify(),
+    'GET /api/destination/check': async () => publicCheck(true),
+    'POST /api/destination/check': async (body) => startCheck(body ?? {}),
+    'POST /api/destination/check/cancel': async () => {
+      check.controller?.abort();
+      return publicCheck();
+    },
+    'POST /api/destination/match': async (body) => setVerdict(body ?? {}),
     'GET /api/help': async (_body, url) => helpIndex({ full: url.searchParams.has('full') }),
 
     // ---- accounts (several per platform), and saving them in the OS keychain. Ids, names and

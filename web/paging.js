@@ -66,6 +66,27 @@ export function hiddenSelected(selected, shown, key = 'uid') {
   return selected.size - inView;
 }
 
+/**
+ * Where the selected ids are: on the page in view, on other pages of the list, or hidden by the
+ * filters. `shown` is the whole filtered list (every page), `page` the items on the page in view.
+ * "24 selected" after unticking a whole page means 23 are elsewhere: the count says so.
+ */
+export function selectionSpread(selected, shown, page, key = 'uid') {
+  const hidden = hiddenSelected(selected, shown, key);
+  let here = 0;
+  if (selected.size) for (const item of page) if (selected.has(item[key])) here++;
+  return { count: selected.size, here, otherPages: selected.size - hidden - here, hidden };
+}
+
+/** The selection's place, after its count: "23 on other pages", or '' when it's all in view. */
+export const otherPagesText = (n) => (n > 0 ? `${n.toLocaleString('en-US')} on ${n === 1 ? 'another page' : 'other pages'}` : '');
+
+/** For the run button's summary: "(23 not on this page)", or '' when every selected one is in view. */
+export const notOnPageText = ({ count, here }) => (count > here ? `(${(count - here).toLocaleString('en-US')} not on this page)` : '');
+
+/** "Show selected": the list narrowed to the ids picked when it was turned on (null: off). Unticking one keeps it listed until it's turned off. */
+export const onlySelected = (list, only, key = 'uid') => (only ? list.filter((item) => only.has(item[key])) : list);
+
 /** "Showing 49–96 of 1,240", or "Showing all 12" when everything fits on one page. */
 export function showingText({ start, end, total }, noun = 'model') {
   if (!total) return `No ${noun}s`;

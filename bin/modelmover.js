@@ -15,10 +15,12 @@ const { existsSync } = await import('node:fs');
 const { parseArgs } = await import('node:util');
 const { createApp, ENV_KEY_NAMES } = await import('../src/server.js');
 const { createKeychain, keychainDisabled, savedNames, withSavedKeys } = await import('../src/keychain.js');
-const { PROVIDERS } = await import('../src/providers/index.js');
+const { PROVIDERS, LepolyProvider } = await import('../src/providers/index.js');
 const { Sketchfab } = await import('../src/sketchfab.js');
 const { Lepoly } = await import('../src/lepoly.js');
-const { Migrator, FORMATS } = await import('../src/migrator.js');
+const { Migrator, FORMATS, canonicalFromMove } = await import('../src/migrator.js');
+const { MatchVerdicts, legacyRecordDirs, recordsDir: recordsDirFor } = await import('../src/state.js');
+const { findCopies, lookAtDestination, matchLine, pairKey } = await import('../src/detect.js');
 const { defaultOutDir, formatBytes } = await import('../src/util.js');
 const { preflight } = await import('../src/plans.js');
 const { optimizerAvailable } = await import('../src/optimize.js');
@@ -38,7 +40,7 @@ Usage
   modelmover list                     List the source's models, their ids and sizes
   modelmover migrate                  Copy models from the source to the destination
   modelmover mcp                      Run as an MCP server on stdin/stdout, for AI assistants
-                                      (records in --out or MODELMOVER_OUT, default ~/modelmover-export)
+                                      (copies in --out or MODELMOVER_OUT, default ~/modelmover-export)
   modelmover keys [list]              The accounts whose keys are saved in this computer's keychain
   modelmover keys rename <account> <name>
                                       Give a saved account (its id or name) another name
@@ -125,7 +127,13 @@ Moving
                             and confirm \`remove\`
   --wait                    At a daily limit, wait and carry on (default: stop)
   --concurrency <n>         Models in flight (default 3 for Sketchfab → Lepoly, 2 otherwise; at most 4)
-  --out <dir>               Where local copies and the records go (default ./modelmover-export)
+  --out <dir>               Where local copies go (default ./modelmover-export)
+  --copy-again              Copy models found already on the destination too (each becomes a new copy)
+  --no-check                Don't look at the destination for models already copied; only the records
+                            on this computer say what is there
+  MODELMOVER_STATE_DIR      Where Model Mover keeps its records of what was copied (default: the app-data
+                            folder, ~/Library/Application Support/Model Mover on a Mac, %APPDATA%\\Model Mover
+                            on Windows, ~/.local/state/modelmover on Linux)
   --no-tags                 Don't add tags to descriptions
   --no-collections          Don't recreate collections
   --no-keep                 Sketchfab → Lepoly: don't keep a copy of each file on this computer
@@ -194,6 +202,8 @@ try {
     yes: { type: 'boolean', default: false },
     concurrency: { type: 'string' },
     'dry-run': { type: 'boolean', default: false },
+    'copy-again': { type: 'boolean', default: false },
+    'no-check': { type: 'boolean', default: false },
     'temporarily-downloadable': { type: 'boolean', default: false },
     port: { type: 'string', default: '4949' },
     'no-open': { type: 'boolean', default: false },
@@ -208,7 +218,12 @@ try {
   process.exit(2);
 }
 const { values: args, positionals } = parsed;
+const outGiven = args.out !== undefined;
 args.out ??= defaultOutDir();
+// What was copied is remembered in one folder per user, whatever folder this was started from; older
+// versions kept it in the copies folder, so those records are brought in from where they may be.
+const RECORDS = recordsDirFor(process.env);
+const LEGACY_DIRS = legacyRecordDirs({ outDir: args.out });
 
 const command = positionals[0] ?? 'app';
 // The OS keychain, for keys saved from the app. Off with --no-keychain or MODELMOVER_NO_KEYCHAIN=1.
@@ -257,7 +272,7 @@ function openBrowser(url) {
 }
 
 async function runApp() {
-  const app = createApp({ outDir: args.out, concurrency: concurrencyOf(args.concurrency, 3), keychain });
+  const app = createApp({ outDir: args.out, recordsDir: RECORDS, legacyDirs: LEGACY_DIRS, concurrency: concurrencyOf(args.concurrency, 3), keychain });
   const env = await app.connectFromEnv().catch(() => null);
   const saved = await app.loadSaved({ check: true }).catch(() => null);
   const { link } = await app.listen(Number(args.port) || 4949);
@@ -316,10 +331,25 @@ async function runMigrate() {
   models = chooseModels(models, args.models, (m) => m.uid);
   if (args.optimize && !optimizerAvailable()) throw new UsageError('--optimize needs the optional dependencies: run `npm install` in the app folder.');
   const format = args.optimize ? 'glb' : args.format;
-  const migrator = new Migrator({ sketchfab, lepoly, outDir: args.out, concurrency: concurrencyOf(args.concurrency, 3) });
+  const migrator = new Migrator({ sketchfab, lepoly, outDir: args.out, recordsDir: RECORDS, legacyDirs: LEGACY_DIRS, concurrency: concurrencyOf(args.concurrency, 3) });
   await migrator.loadManifest();
-  await recoverWindow(args.out, sketchfab);
+  await recoverWindow({ recordsDir: RECORDS, outDir: args.out, legacyDirs: LEGACY_DIRS }, sketchfab);
   const switching = args['temporarily-downloadable'];
+  // Copies already in the library that the records don't know (made elsewhere, or by hand): found by
+  // looking, said, and left out unless --copy-again.
+  let found = new Map();
+  if (!args['no-check'] && library.id !== '(new)') {
+    console.log(dim('Checking what’s already in Lepoly…'));
+    try {
+      const looked = await lookAtDestination(new LepolyProvider({ client: lepoly, libraryId: library.id, checkPlan: false }), { libraryId: library.id });
+      const rejected = await new MatchVerdicts(RECORDS).rejected(pairKey({ id: 'sketchfab', scope: me.username ?? me.uid }, { id: 'lepoly' }, library.id));
+      found = findCopies(looked.index, models.filter((m) => !migrator.migratedEntry(m.uid, library.id)).map(canonicalFromMove), { sourceProvider: 'sketchfab', rejected });
+    } catch (error) {
+      console.log(dim(`Couldn’t look in Lepoly (${error.message}); only the records on this computer say what is already there.`));
+    }
+  }
+  if (args['copy-again']) found = new Map();
+  models = models.filter((m) => !found.has(m.uid));
   const pending = models.filter((m) => !migrator.migratedEntry(m.uid, library.id));
   // Not downloadable: refused, or with the Beta flag, made downloadable for a moment (public, published ones only).
   const locked = pending.filter((m) => !m.available);
@@ -327,7 +357,11 @@ async function runMigrate() {
   const sizes = pending.map((m) => ({ sizeBytes: m.archives[format]?.size ?? m.archives.glb?.size ?? 0 }));
   const bytes = sizes.reduce((sum, f) => sum + f.sizeBytes, 0);
   console.log(`\n${bold(`${me.username}`)} on Sketchfab → ${bold(library.name)} in ${key.space?.name ?? 'Lepoly'}`);
-  console.log(`${models.length} models, ${pending.length} to move (${formatBytes(bytes)} as ${FORMATS[format].label}${args.optimize ? ', before optimizing' : ''}), ${models.length - pending.length} already there.`);
+  console.log(`${models.length + found.size} models, ${pending.length} to move (${formatBytes(bytes)} as ${FORMATS[format].label}${args.optimize ? ', before optimizing' : ''}), ${models.length - pending.length + found.size} already there.`);
+  if (found.size) {
+    console.log(`Found in ${library.name}, so left out (--copy-again moves them anyway):`);
+    for (const [uid, match] of found) console.log(`  ${uid}  ${dim(matchLine(match, 'Lepoly'))}`);
+  }
   const plan = library.id === '(new)' ? null : await lepoly.plan(library.id).catch(() => null);
   if (plan) {
     const limits = [plan.storageBytes && `${formatBytes(plan.storageBytes)} storage`, plan.maxUploadBytes && `${formatBytes(plan.maxUploadBytes)} per file`, plan.modelsPerDay && `${plan.modelsPerDay} models a day`].filter(Boolean);
@@ -451,7 +485,7 @@ function report(run) {
 
 async function runUpgrade() {
   const { sketchfab, lepoly } = await keys();
-  const migrator = new Migrator({ sketchfab, lepoly, outDir: args.out, concurrency: concurrencyOf(args.concurrency, 3) });
+  const migrator = new Migrator({ sketchfab, lepoly, outDir: args.out, recordsDir: RECORDS, legacyDirs: LEGACY_DIRS, concurrency: concurrencyOf(args.concurrency, 3) });
   await migrator.loadManifest();
   const waiting = migrator.heldBack();
   if (!waiting.count) {
@@ -477,7 +511,7 @@ async function runUpgrade() {
 async function runRemove() {
   const { sketchfab, lepoly } = await keys();
   if (!args.models) throw new UsageError('Name the models to remove: --models <uid,uid,…> (see `list`).');
-  const migrator = new Migrator({ sketchfab, lepoly, outDir: args.out });
+  const migrator = new Migrator({ sketchfab, lepoly, outDir: args.out, recordsDir: RECORDS, legacyDirs: LEGACY_DIRS });
   await migrator.loadManifest();
   const uids = args.models.split(',').map((s) => s.trim());
   const known = uids.filter((uid) => migrator.manifest.items[uid]);
@@ -552,12 +586,12 @@ async function main() {
   if (command === 'mcp') {
     // An MCP server on stdin/stdout, for AI assistants. Records go where --out (or MODELMOVER_OUT) says.
     const { runMcpServer } = await import('../src/mcp.js');
-    return runMcpServer({ env: { ...process.env, ...(process.argv.some((a) => a === '--out' || a.startsWith('--out=')) ? { MODELMOVER_OUT: args.out } : {}) }, keychain });
+    return runMcpServer({ env: { ...process.env, ...(outGiven ? { MODELMOVER_OUT: args.out } : {}) }, keychain, recordsDir: RECORDS });
   }
   if (command === 'keys') return runKeys();
   if (command === 'restore-downloads') {
     const { sketchfab } = await keys({ lepolyToo: false });
-    process.exitCode = await runRestoreDownloads(args.out, sketchfab);
+    process.exitCode = await runRestoreDownloads({ recordsDir: RECORDS, outDir: args.out, legacyDirs: LEGACY_DIRS }, sketchfab);
     return;
   }
   const commands = { app: runApp, list: runList, migrate: runMigrate, upgrade: runUpgrade, remove: runRemove };
@@ -568,7 +602,7 @@ async function main() {
   if (command === 'upgrade' || command === 'remove') throw new UsageError(`\`${command}\` is for Sketchfab → Lepoly only.`);
   const { env } = await keyEnv(pair);
   if (command === 'list') return runPairList(pair, args, env);
-  process.exitCode = await runTransfer(pair, args, env);
+  process.exitCode = await runTransfer(pair, args, env, { recordsDir: RECORDS, legacyDirs: LEGACY_DIRS });
 }
 
 main().catch((error) => {

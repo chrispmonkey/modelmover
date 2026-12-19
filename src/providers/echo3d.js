@@ -191,6 +191,8 @@ export class Echo3DProvider {
         usdzStorageID: d.usdzHologramStorageID ?? null,
         folder: d.filePath && d.filePath !== 'null' ? d.filePath : null,
         source: d.source ?? null,
+        importedFrom: d.sourceUrl || parsed.sourceUrl || null,
+        ...(d.sourceProvider && d.sourceId ? { origin: { provider: d.sourceProvider, id: d.sourceId, url: d.sourceUrl || null } } : {}),
       },
     });
   }
@@ -319,7 +321,9 @@ export class Echo3DProvider {
       row('visibility', model.visibility, null, model.visibility ? 'dropped' : 'kept', 'Access is set per collection in echo3D.'),
       row('createdAt', model.createdAt, null, model.createdAt ? 'dropped' : 'kept'),
     ];
-    return { payload: { name: model.name, description, tags }, fields, warnings: [] };
+    // Where it came from, as metadata keys too, so a later run can tell it is already here (../detect.js).
+    const source = { provider: model.sourceProvider ?? null, id: model.sourceId != null ? String(model.sourceId) : null, url: /^https?:/.test(model.url ?? '') ? model.url : null };
+    return { payload: { name: model.name, description, tags, source }, fields, warnings: [] };
   }
 
   async upload(pkg, model, { onProgress = () => {}, signal, workDir, includeTags } = {}) {
@@ -366,6 +370,11 @@ export class Echo3DProvider {
     await this.setData(id, 'name', payload.name, { signal });
     if (payload.description) await this.setData(id, 'description', payload.description, { signal });
     if (payload.tags.length) await this.setData(id, 'tags', payload.tags.join(','), { signal });
+    if (payload.source?.provider && payload.source?.id) {
+      await this.setData(id, 'sourceProvider', payload.source.provider, { signal });
+      await this.setData(id, 'sourceId', payload.source.id, { signal });
+      if (payload.source.url) await this.setData(id, 'sourceUrl', payload.source.url, { signal });
+    }
   }
 
   async setData(entry, data, value, { signal } = {}) {

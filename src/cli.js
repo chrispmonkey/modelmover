@@ -10,6 +10,8 @@ import { PROVIDERS, createProvider } from './providers/index.js';
 import { Transfer } from './transfer.js';
 import { formatBytes } from './util.js';
 import { DISCLOSURE, DownloadWindow, guardSignals, readCredits, seconds, switchBackSteps, switchPlan } from './download-window.js';
+import { MatchVerdicts } from './state.js';
+import { pairKey } from './detect.js';
 
 /** A mistake in the command: exit code 2, and the message says what to change. */
 export class UsageError extends Error {
@@ -337,11 +339,22 @@ export async function windowDisclosure(models, client) {
 }
 
 /**
+ * The download window's journal: `where` is its folder (a string), or { recordsDir, outDir,
+ * legacyDirs }: the per-user records folder, the export folder in use (where the readable record is
+ * written too) and the folders an older version may have left a journal in (adopted).
+ */
+export function windowAt(where, client) {
+  if (typeof where === 'string') return DownloadWindow.for(where, { client });
+  const { recordsDir = null, outDir = null, legacyDirs = [] } = where ?? {};
+  return DownloadWindow.for(recordsDir ?? outDir, { client, outDir, legacyDirs });
+}
+
+/**
  * Before a run from Sketchfab: switches back what an earlier run left downloadable (a crash, Ctrl+C,
  * a failed switch back), and says so on stderr. Resolves with the result, or null when nothing was left.
  */
-export async function recoverWindow(stateDir, client, { log = (text) => process.stderr.write(`${text}\n`) } = {}) {
-  const win = DownloadWindow.for(stateDir, { client });
+export async function recoverWindow(where, client, { log = (text) => process.stderr.write(`${text}\n`) } = {}) {
+  const win = windowAt(where, client);
   const pending = await win.pending();
   if (!pending.length) return null;
   log(`An earlier run left ${pending.length === 1 ? '1 Sketchfab model' : `${pending.length} Sketchfab models`} downloadable. Switching ${pending.length === 1 ? 'it' : 'them'} back…`);
@@ -371,14 +384,14 @@ export function windowLine(item) {
 }
 
 /** `modelmover restore-downloads`: switches back every model the journal in --out says is left. */
-export async function runRestoreDownloads(stateDir, client) {
-  const win = DownloadWindow.for(stateDir, { client });
+export async function runRestoreDownloads(where, client) {
+  const win = windowAt(where, client);
   const pending = await win.pending();
   if (!pending.length) {
     console.log(`Nothing to switch back: no model made downloadable by Model Mover is left (${win.path}).`);
     return 0;
   }
-  const result = await recoverWindow(stateDir, client, { log: (text) => console.log(text) });
+  const result = await recoverWindow(where, client, { log: (text) => console.log(text) });
   return result.failed.length ? 1 : 0;
 }
 
@@ -444,13 +457,14 @@ async function confirm(question) {
   }
 }
 
-const ACTION = { transfer: 'would copy', skip: 'already there', fail: 'can’t go' };
+const ACTION = { transfer: 'would copy', skip: 'already there', probable: 'probably there', fail: 'can’t go' };
+const actionOf = (m) => (m.action === 'skip' && m.copied?.how === 'probable' ? 'probable' : m.action);
 
 function printDryRun(report) {
-  const width = Math.max(...report.models.map((m) => ACTION[m.action].length));
+  const width = Math.max(...report.models.map((m) => ACTION[actionOf(m)].length));
   for (const m of report.models) {
     const size = m.sizeBytes ? formatBytes(m.sizeBytes) : '';
-    console.log(`  ${ACTION[m.action].padEnd(width)}  ${m.name}${size ? dim(`  ${size}`) : ''}${m.reason ? `  ${m.reason}` : ''}`);
+    console.log(`  ${ACTION[actionOf(m)].padEnd(width)}  ${m.name}${size ? dim(`  ${size}`) : ''}${m.reason ? `  ${m.reason}` : ''}`);
     for (const w of m.warnings ?? []) console.log(dim(`  ${' '.repeat(width)}  · ${w.text}`));
   }
   const fields = Object.entries(report.fields ?? {});
@@ -466,14 +480,35 @@ function printDryRun(report) {
   if (report.dropped?.length) console.log(dim(`\nStays behind (no place for it): ${report.dropped.join(', ')}`));
   const t = report.totals;
   console.log(`\n${t.transfer} would be copied${t.bytes ? ` (${formatBytes(t.bytes)})` : ''}, ${t.skip} already there, ${t.fail} can’t go. Nothing was downloaded or uploaded.`);
+  const found = foundOnDestination(report);
+  if (found.length) console.log(dim(`${found.length} of those already there were found by looking in the destination, not in this computer’s records. --copy-again copies them anyway.`));
   if (t.temporary) console.log(`${t.temporary} of them would be made downloadable on Sketchfab for a moment each, then switched back. A practice run changes nothing.`);
+}
+
+/** Rows of a practice run skipped because a copy was found on the destination (not in the records). */
+export const foundOnDestination = (report) => report.models.filter((m) => m.action === 'skip' && ['exact', 'probable'].includes(m.copied?.how));
+
+/**
+ * Looks at the destination for copies of `models` (exact, or probable: ../detect.js), with what the
+ * user said about earlier matches (matches.json in the records folder). Prints one line on the way.
+ */
+export async function checkDestination(prepared, { log = (text) => console.log(dim(text)), signal } = {}) {
+  const { transfer, destination, models } = prepared;
+  log(`Checking what’s already in ${destination.name}…`);
+  const rejected = await new MatchVerdicts(transfer.recordsDir).rejected(pairKey(prepared.source, destination));
+  const found = await transfer.checkDestination(models, { rejected, signal });
+  if (found.error) log(`Couldn’t look in ${destination.name} (${found.error}); only the records on this computer say what is already there.`);
+  else if (found.unavailable) log(`${destination.name} can’t be listed, so only the records on this computer say what is already there.`);
+  return found;
 }
 
 /**
  * Connects both sides of a pair and readies a Transfer, without moving anything. Shared by `migrate`
  * and the MCP server. `env` holds the keys; `log` gets the few progress lines (never stdout for MCP).
+ * `recordsDir`: where the copy records live (the per-user folder, ./state.js; default args.out);
+ * `legacyDirs`: folders older versions kept them in.
  */
-export async function prepareTransfer(pair, args, { env = process.env, log } = {}) {
+export async function prepareTransfer(pair, args, { env = process.env, log, recordsDir = null, legacyDirs = [] } = {}) {
   const configs = await pairConfig(pair, args, env);
   const dryRun = args['dry-run'] === true;
   const concurrency = concurrencyOf(args.concurrency, 2);
@@ -493,7 +528,7 @@ export async function prepareTransfer(pair, args, { env = process.env, log } = {
 
   let models = await source.listModels();
   models = chooseModels(models, args.models);
-  const transfer = new Transfer({ source, destination, stateDir: args.out, concurrency });
+  const transfer = new Transfer({ source, destination, stateDir: args.out, recordsDir: recordsDir ?? args.out, legacyDirs, concurrency });
   if (args['temporarily-downloadable'] === true && pair.from !== 'sketchfab') throw new UsageError('--temporarily-downloadable is for copies from Sketchfab.');
   const options = {
     format,
@@ -506,15 +541,20 @@ export async function prepareTransfer(pair, args, { env = process.env, log } = {
 }
 
 /** `migrate` for any pair but Sketchfab → Lepoly. Resolves with the exit code. */
-export async function runTransfer(pair, args, env = process.env) {
-  const { source, destination, library, models, transfer, options, dryRun } = await prepareTransfer(pair, args, { env });
+export async function runTransfer(pair, args, env = process.env, { recordsDir = null, legacyDirs = [] } = {}) {
+  const prepared = await prepareTransfer(pair, args, { env, recordsDir, legacyDirs });
+  const { source, destination, library, models, transfer, options, dryRun } = prepared;
 
-  if (source.id === 'sketchfab') await recoverWindow(args.out, source.client);
+  if (source.id === 'sketchfab') await recoverWindow({ recordsDir: recordsDir ?? args.out, outDir: args.out, legacyDirs }, source.client);
   if (options.temporarilyDownloadable && !dryRun) guardSignals();
   console.log(`\n${bold(where(source))} → ${bold(library ? `${library.name} in ${destination.name}` : where(destination))}`);
   if (destination.plan?.name) console.log(dim(`${destination.name} ${destination.plan.name} plan.`));
-  const report = await transfer.dryRun(models, options);
+  if (args['no-check'] !== true) await checkDestination(prepared);
+  const report = await transfer.dryRun(models, { ...options, copyAgain: args['copy-again'] === true });
   const todo = report.models.filter((m) => m.action === 'transfer');
+  // Found by looking at the destination (not in the records): said here, and not sent again unless asked.
+  const found = foundOnDestination(report);
+  const leaveOut = new Set(found.map((m) => String(m.sourceId)));
   const byId = new Map(models.map((m) => [String(m.sourceId), m]));
   const toSwitch = options.temporarilyDownloadable ? report.models.filter((r) => r.temporary).map((r) => ({ name: r.name, license: byId.get(String(r.sourceId))?.license ?? null })) : [];
   if (dryRun) {
@@ -527,6 +567,10 @@ export async function runTransfer(pair, args, env = process.env) {
     return 0;
   }
   console.log(`${models.length} models, ${todo.length} to copy${report.totals.bytes ? ` (${formatBytes(report.totals.bytes)})` : ''}, ${report.totals.skip} already there, ${report.totals.fail} can’t go.`);
+  if (found.length) {
+    console.log(`Found in ${destination.name}, so left out (--copy-again copies them anyway):`);
+    for (const m of found) console.log(`  ${m.copied.how === 'exact' ? 'already there ' : 'probably there'}  ${m.name}  ${dim(m.reason ?? '')}`);
+  }
   let plan = null;
   if (options.temporarilyDownloadable) {
     console.log(dim(`Nothing on ${source.name} is deleted or unpublished. ${report.totals.temporary ? `Up to ${report.totals.temporary} models will be made downloadable for a moment each.` : 'No selected model needs to be made downloadable.'}`));
@@ -577,7 +621,7 @@ export async function runTransfer(pair, args, env = process.env) {
   const keepAlive = setInterval(() => {}, 60_000); // the auto-resume timer doesn't hold the process open by itself
   let run;
   try {
-    await transfer.start(models, options);
+    await transfer.start(models.filter((m) => !leaveOut.has(String(m.sourceId))), options);
     for (;;) {
       run = await transfer.settled();
       if (run.status === 'blocked' && args.wait && run.blocked?.autoResumeAt) {
@@ -602,6 +646,6 @@ export async function runTransfer(pair, args, env = process.env) {
   }
   if (run.collections?.made?.length) console.log(dim(`Collections: ${run.collections.made.map((m) => (Number.isFinite(m.models) ? `${m.name} (${m.models})` : m.name)).join(', ')}`));
   for (const line of windowSummary(run.downloadWindow)) console.log(line);
-  console.log(dim(`Records: ${resolve(args.out, 'transfers.json')}`));
+  console.log(dim(`Records: ${transfer.manifestPath}`));
   return c.failed || run.blocked || run.downloadWindow?.leftDownloadable ? 1 : 0;
 }

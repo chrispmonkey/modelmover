@@ -11,6 +11,7 @@ Pick the models in a browser and watch each one travel: downloaded, uploaded, pr
 - **Runs on your computer.** Keys go only to the services they belong to. They are held in the program's memory, never written to a file, never sent back to the page, and forgotten when you stop it, unless you tick **Remember on this computer**, which saves them in your operating system's keychain.
 - **Shows you first.** A pre-flight check shows each side's limits, what each field becomes, and a practice run that lists what would be copied, skipped or refused. Nothing is downloaded or uploaded.
 - **Safe to stop.** Pause, stop, close the terminal, run it again tomorrow: what already arrived is skipped, and nothing is created twice.
+- **Knows what's already there.** What was copied is recorded in one place per user (not in the export folder), and the destination is looked at too: copies that name their source are **Already in**, same-name ones **Probably in**, and both start unchecked. [How](docs/help/troubleshooting.md#it-doesnt-remember-what-i-already-copied).
 - **Knows your Lepoly plan.** It checks storage, the per-file limit and the daily allowance before anything moves. Every refusal comes with what it means and what to do.
 - **No required dependencies.** Node.js and the code in this repository. The 3D viewer and the optimizer use optional packages ([three.js](https://threejs.org), [glTF Transform](https://gltf-transform.dev), [meshoptimizer](https://github.com/zeux/meshoptimizer), [sharp](https://sharp.pixelplumbing.com)) that `npm install` adds. Without them, everything else still works.
 
@@ -458,7 +459,7 @@ The first time you open it, it walks you through five steps:
 
    ![Before anything moves: counts, limits on both sides, what moves and what stays behind, and a practice run listing what would be copied](docs/check.png)
 
-4. **Pick and copy.** Filter by name, size or what has already arrived, pick models, choose the file format, and copy. Each card shows its model's progress.
+4. **Pick and copy.** Filter by name, size or what is already there (**Already in** / **Probably in**, found by looking at the destination), pick models, choose the file format, and copy. Each card shows its model's progress.
 
    Big catalogs come in pages: switch between **Grid** and **List**, show 24 to 200 models per page, and move between pages from the top or the bottom. **Select all** picks every model, not only the page you see.
 
@@ -472,7 +473,7 @@ The first time you open it, it walks you through five steps:
 
 For example, to copy Meshy generations to Lepoly, pick **Meshy** on From and **Lepoly** on To, paste the Meshy API key and the Lepoly key, run the check, then choose a library and the models. To back up Thingiverse, pick **Thingiverse** and **Local folder**, paste the user access token, and give a folder.
 
-Keys for any platform that are set in the environment when the app starts (see [Your keys](#your-keys)) are held for its connect step: its key fields say **Saved: leave empty to use it**, and only the other fields, such as a bucket or folder, need filling in. A platform counts as set when all its keys are; Dropbox needs a refresh token with its app key, or an access token. If `SKETCHFAB_API_TOKEN` and `LEPOLY_API_KEY` are both set, the app skips the walkthrough and opens on the Move tab for Sketchfab → Lepoly. Change the source or destination at any time from the header.
+Keys for any platform that are set in the environment when the app starts (see [Your keys](#your-keys)) are held for its connect step: its key fields say **•••••••• Leave empty to keep it**, and only the other fields, such as a bucket or folder, need filling in. A platform counts as set when all its keys are; Dropbox needs a refresh token with its app key, or an access token. If `SKETCHFAB_API_TOKEN` and `LEPOLY_API_KEY` are both set, the app skips the walkthrough and opens on the Move tab for Sketchfab → Lepoly. Change the source or destination at any time from the header.
 
 **Switching accounts.** After the first run, the header shows **From** and **To** switchers. Each lists your accounts grouped by platform (with **Ready**, **Key not working** or **Env**, and the model count when it is known), your recent routes, **Add account…** and **Manage accounts…**. Picking one switches at once, with no steps; a running copy is paused first, after asking. ⇄ swaps the two sides when models can go the other way. **Accounts**, beside Help, opens a panel where you add accounts (each key is tested before it is kept), rename them, give one a new key, turn Remember on or off, forget one, or forget every saved key. Keys from the environment show there read-only. The steps you have done stay clickable, so you can go back to Route, Connect or Check. After a restart, the app reconnects the last route used if both accounts are still there (saved, or from the environment). Recent routes are kept in this browser as account ids only, never keys.
 

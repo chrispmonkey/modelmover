@@ -114,8 +114,14 @@ test('local folder → S3: the dry run sends nothing, the copy lands, the secret
   assert.ok([...fakes.state.s3.objects.keys()].some((k) => k.startsWith('cli/') && k.endsWith('chair.glb')));
   for (const r of [dry, run]) assert.ok(!r.out.includes(S3_KEYS.secretAccessKey));
 
+  // The records live in the per-user folder, not in --out: a run with another --out still knows.
+  const elsewhere = await cli([...args.slice(0, -2), '--out', join(dir, 's3-records-other'), '--yes'], env);
+  assert.equal(elsewhere.code, 0, elsewhere.out);
+  assert.match(elsewhere.stdout, /0 to copy, 2 already there/);
+
   fakes.state.s3.refuse = /lamp/;
-  const failing = await cli([...args.slice(0, -2), '--out', join(dir, 's3-records-2'), '--yes'], env);
+  // Fresh records (another state folder) and --no-check: everything is sent again.
+  const failing = await cli([...args.slice(0, -2), '--out', join(dir, 's3-records-2'), '--no-check', '--yes'], { ...env, MODELMOVER_STATE_DIR: join(dir, 'state-2') });
   fakes.state.s3.refuse = null;
   assert.equal(failing.code, 1, failing.out);
   assert.match(failing.stdout, /1 failed/);

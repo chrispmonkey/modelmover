@@ -9,7 +9,7 @@
 import { dropdown } from '/menu.js';
 import { open3d, textButton, thumbButton, versionSources } from '/view3d.js';
 import { showNoSession, typing } from '/ui.js';
-import { validPageSize, pageCount, pageSlice, showingText, hiddenSelected } from '/paging.js';
+import { validPageSize, pageCount, pageSlice, showingText, selectionSpread, notOnPageText, onlySelected } from '/paging.js';
 import { readPref, writePref, layoutToggle, miniPager, pager, listTable, selectionControls, picker, landOnPage } from '/catalog-ui.js';
 import { asCard, stateOf, STATES, SIZE_BUCKETS, DATE_BUCKETS, VERSION_BUCKETS, DEFAULT_FILTERS, filtered, matches, stateCounts, formatCounts, SORTS, SORT_COLUMNS, validSort, sortCards, READ_AT_ONCE } from '/library-catalog.js';
 
@@ -242,7 +242,7 @@ export function mountLibrary(root, ctx = {}) {
   els.sortSelect = dropdown({ label: 'Sort', size: 'small', value: state.sort, options: Object.entries(SORTS).map(([value, [label]]) => ({ value, label })), onChange: (value) => setSort(value) });
   els.layoutToggle = layoutToggle({ value: state.layout, onChange: (layout) => setLayout(layout) });
   els.miniPager = miniPager({ onPage: (page) => goToPage(page) });
-  els.sel = selectionControls({ onSelectAll: () => selectShown(), onSelectPage: () => selectPage(true), onSelectNone: () => selectNone(), onShowHidden: () => clearFilters() });
+  els.sel = selectionControls({ onSelectAll: () => selectShown(), onSelectPage: () => selectPage(true), onSelectNone: () => selectNone(), onShowHidden: () => clearFilters(), onShowSelected: (on) => { state.onlySet = on && state.selected.size ? new Set(state.selected) : null; refilter(); } });
   els.bulk = h('div', { class: 'toolbar-row lib-bulk' });
   els.toolbar = h(
     'div',
@@ -579,6 +579,7 @@ export function mountLibrary(root, ctx = {}) {
     els.search.value = '';
     for (const select of [els.formatSelect, els.sizeSelect, els.dateSelect, els.versionSelect]) select.setValue('any');
     state.selected.clear();
+    state.onlySet = null;
     picks.reset();
     touched();
     clearError();
@@ -731,7 +732,8 @@ export function mountLibrary(root, ctx = {}) {
   /** Every model the search and filters let through, in order, across all pages. */
   const shownCards = () => {
     const opts = { now: nowMs(), hits: state.hits };
-    return orderedCards().filter((card) => matches(card, state.filters, opts));
+    // "Show selected" narrows the list to the ones picked when it was turned on.
+    return onlySelected(orderedCards().filter((card) => matches(card, state.filters, opts)), state.onlySet, 'id');
   };
 
   // Each read takes a ticket; an answer for an older one (another library, collection or query
@@ -884,6 +886,7 @@ export function mountLibrary(root, ctx = {}) {
 
   /** "Show" next to "N hidden by filters", and the empty state's button: every model again. */
   function clearFilters() {
+    state.onlySet = null;
     els.search.value = '';
     if (state.filters.query) setQuery('');
     state.filters = { ...DEFAULT_FILTERS };
@@ -1207,11 +1210,14 @@ export function mountLibrary(root, ctx = {}) {
     const facesKnown = cards.some((c) => c.faces != null);
     els.sortSelect.setOption('most-faces', { hidden: !facesKnown });
     els.sortSelect.setOption('fewest-faces', { hidden: !facesKnown });
+    const spread = selectionSpread(state.selected, list, (state.pageOrder ?? []).map((id) => ({ id })), 'id');
     els.sel.update({
       count: state.selected.size,
       shown: list.length,
-      hidden: hiddenSelected(state.selected, list, 'id'),
-      filtered: filtered(state.filters),
+      hidden: spread.hidden,
+      otherPages: spread.otherPages,
+      onlySelected: Boolean(state.onlySet),
+      filtered: filtered(state.filters) || Boolean(state.onlySet),
       manyPages: pageCount(list.length, state.pageSize) > 1,
     });
   }
@@ -1242,7 +1248,9 @@ export function mountLibrary(root, ctx = {}) {
         } else await addToCollection(value, chosen);
       },
     });
-    const actions = [h('span', { class: 'lib-muted lib-bulk-label' }, `With the ${plural(n, 'selected model')}:`), addSelect];
+    // Selected ones on other pages are acted on too: said, so the number matches what's ticked in view.
+    const away = notOnPageText({ count: n, here: (state.pageOrder ?? []).filter((id) => state.selected.has(id)).length });
+    const actions = [h('span', { class: 'lib-muted lib-bulk-label' }, `With the ${plural(n, 'selected model')}${away ? ` ${away}` : ''}:`), addSelect];
     if (state.collectionId) {
       actions.push(h('button', { class: 'btn', type: 'button', disabled: !can('collection.update'), onclick: (event) => removeFromCollection(chosen, event.currentTarget) }, 'Take out of collection'));
     }
@@ -1263,6 +1271,7 @@ export function mountLibrary(root, ctx = {}) {
     const added = result.data?.added ?? chosen.length;
     flash(`${plural(added, 'model')} added to ${target?.name ?? 'the collection'}${result.data?.alreadyPresent ? `; ${result.data.alreadyPresent} already there` : ''}.`);
     state.selected.clear();
+    state.onlySet = null;
     await loadCollections();
     renderGrid();
   }

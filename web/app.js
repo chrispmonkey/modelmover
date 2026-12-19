@@ -10,11 +10,12 @@ import { fadingScrollbars } from '/scrollbars.js';
 fadingScrollbars();
 import { inLepoly, moveSources, open3d, thumbButton } from '/view3d.js';
 import { h, svg, api, withPending, bytes, plural, compact, confirmDialog, typing, ICON_CHECK, ICON_MOVE, ICON_LIBRARY, ICON_SEARCH, ICON_HELP, libraryTabLabel, showNoSession } from '/ui.js';
-import { startOnboarding, stepper } from '/onboarding.js';
+import { startOnboarding, stepper, screenFromHash } from '/onboarding.js';
 import { routeSwitchers, accountsButton, openAccountsPanel, noteRoute, lastRoute, nameOf } from '/accounts.js';
 import { helpButton, helpLink, mountHelpPage, openHelp } from '/help.js';
-import { validPageSize, pageCount, pageSlice, showingText, hiddenSelected } from '/paging.js';
+import { validPageSize, pageCount, pageSlice, showingText, selectionSpread, notOnPageText, onlySelected } from '/paging.js';
 import { readPref, writePref, layoutToggle, miniPager, pager, listTable, selectionControls, picker, landOnPage } from '/catalog-ui.js';
+import { found, matchOf, watchFound, checkDestination, onCheckEvent, setVerdict, foundLine, matchBadge } from '/found.js';
 
 const app = document.getElementById('app');
 const accountsEl = document.getElementById('accounts');
@@ -296,7 +297,7 @@ function settleSwitch(result, kept) {
 
 function resetCatalog() {
   events?.close();
-  Object.assign(state, { models: null, modelsError: null, libraries: null, collectionsCount: null, plan: null, preflight: [], run: null, have: 'all', filter: 'all', query: '', page: 1, creatingLibrary: false });
+  Object.assign(state, { models: null, modelsError: null, libraries: null, collectionsCount: null, plan: null, preflight: [], run: null, have: 'all', filter: 'all', query: '', page: 1, creatingLibrary: false, onlySet: null });
   state.items.clear();
   state.selected.clear();
   const formats = state.session?.source?.capabilities?.formats?.out ?? [];
@@ -330,9 +331,20 @@ async function untilSettled(limitMs = 120000) {
  * is paused first, after asking: the models on their way land, nothing is half-sent, and Resume picks
  * up later. A paused copy stays paused; picking another platform sets it aside. What landed stays.
  */
-async function goBack(start) {
-  if (await readyToLeave('back')) renderOnboarding(start);
+async function goBack(start, how = 'push') {
+  if (!(await readyToLeave('back'))) return false;
+  renderOnboarding(start, how);
+  return true;
 }
+
+// Browser Back from the catalog to a setup step (#check, #destination…) opens that step, as the step
+// bar's buttons do. A copy that won't be paused keeps the catalog, and its history entry.
+window.addEventListener('popstate', async (event) => {
+  if (location.pathname.startsWith('/help') || state.view === 'setup' || !state.session) return;
+  const step = event.state?.setup ?? screenFromHash(location.hash);
+  if (!step) return;
+  if (!(await goBack(step, 'replace'))) history.pushState({ view: 'catalog' }, '', `${location.pathname}${location.search}`);
+});
 
 /**
  * Before going back, or switching an account: a running copy is paused first (after asking), and a
@@ -386,9 +398,10 @@ async function chooseOtherModels(button) {
     state.page = 1;
     state.models = await fetchModels();
     state.options.temporarilyDownloadable = false; // asked again for every copy, never remembered
-    state.selected = new Set(state.models.filter((m) => m.available && !m.migrated).map((m) => m.uid));
+    state.selected = new Set(state.models.filter((m) => m.available && !m.migrated && !matchOf(m)).map((m) => m.uid));
     buildCards();
     renderAll();
+    startFound(true); // what just arrived is there now
   } catch (error) {
     alertInline(error.message);
   }
@@ -415,7 +428,7 @@ function returnToCatalog(session, kept) {
 }
 
 /** The first run, or changing a side: web/onboarding.js, then back to the catalog. */
-function renderOnboarding(start) {
+function renderOnboarding(start, how = 'push') {
   // What the catalog had, to keep whatever is still valid when it comes back.
   const kept = keptNow();
   events?.close();
@@ -425,6 +438,7 @@ function renderOnboarding(start) {
   startOnboarding(app, {
     session: state.session,
     start,
+    history: how,
     onSession: (session) => {
       state.session = session;
       renderAccounts();
@@ -541,6 +555,7 @@ async function enterCatalog() {
   buildCards();
   renderAll();
   refreshPreflight();
+  startFound(false, true);
   (isTransfer() ? api('/api/source/collections').then((list) => ({ count: list.length })) : api('/api/collections'))
     .then(({ count }) => {
       state.collectionsCount = count;
@@ -555,6 +570,7 @@ async function enterCatalog() {
 function buildCatalog() {
   els.h1 = h('h1');
   els.sub = h('p', { class: 'sub' });
+  els.found = h('p', { class: 'found-line', role: 'status', hidden: true });
   els.total = h('div', { class: 'total', hidden: true });
   els.notice = h('div', { class: 'notice', role: 'status', hidden: true });
   els.toolbar = h('div', { class: 'toolbar' });
@@ -578,7 +594,7 @@ function buildCatalog() {
     h('button', { class: 'btn btn-text', type: 'button', text: 'OK', 'aria-label': 'Dismiss this note', onclick: () => ((els.backNote.hidden = true), (state.backNote = null)) }),
   );
   app.replaceChildren(
-    h('div', { class: 'catalog' }, h('div', {}, els.stepper, h('div', { class: 'head' }, els.h1, els.sub, els.backNote, els.total, els.notice), els.toolbar, els.results, els.empty, els.pager), els.slip),
+    h('div', { class: 'catalog' }, h('div', {}, els.stepper, h('div', { class: 'head' }, els.h1, els.sub, els.found, els.backNote, els.total, els.notice), els.toolbar, els.results, els.empty, els.pager), els.slip),
   );
   renderHead();
   buildCards(); // skeletons until the catalog arrives
@@ -632,6 +648,7 @@ function renderHead() {
   }
   els.total.hidden = m === 'select';
   els.notice.hidden = true;
+  renderFound();
 
   if (!state.models) {
     if (state.modelsError) {
@@ -656,7 +673,7 @@ function renderHead() {
     const migrated = models.filter((model) => model.migrated).length;
     const missing = models.filter((model) => !pickable(model)).length;
     const where = isTransfer() ? `On ${sideLabel('source')}.` : `On ${state.session.sketchfab.username}’s Sketchfab.`;
-    const parts = [migrated ? `${where} Everything not yet copied is selected; uncheck what should stay behind.` : `${where} Everything is selected; uncheck what should stay behind.`];
+    const parts = [migrated || models.some(matchOf) ? `${where} Everything not yet copied is selected; uncheck what should stay behind.` : `${where} Everything is selected; uncheck what should stay behind.`];
     if (migrated) parts.push(migrated === 1 ? `1 is already in ${dst()} and starts unchecked.` : `${migrated} are already in ${dst()} and start unchecked.`);
     if (missing) parts.push(missing === 1 ? `1 has no file ${src()} will let you download.` : `${missing} have no file ${src()} will let you download.`);
     els.sub.textContent = parts.join(' ');
@@ -786,7 +803,7 @@ function renderToolbar(rebuild = false) {
     els.layoutToggle = layoutToggle({ value: state.layout, onChange: setLayout });
     els.miniPager = miniPager({ onPage: goToPage });
     if (key === 'select') {
-      els.sel = selectionControls({ onSelectAll: () => setAll(true), onSelectPage: () => selectPage(true), onSelectNone: () => setAll(false, true), onShowHidden: clearFilters });
+      els.sel = selectionControls({ onSelectAll: () => setAll(true), onSelectPage: () => selectPage(true), onSelectNone: () => setAll(false, true), onShowHidden: clearFilters, onShowSelected: showSelected });
       els.haveChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Show' });
       const sizeSelect = dropdown({
         label: 'File size',
@@ -826,11 +843,14 @@ function renderToolbar(rebuild = false) {
   }
   if (key === 'select') {
     const { count } = selectionStats();
-    const moved = (state.models ?? []).filter((model) => model.migrated).length;
+    // "Already in": what the records say, and copies found there that name this model; "Probably in": same name.
+    const moved = (state.models ?? []).filter((model) => haveOf(model) === 'moved').length;
+    const probable = (state.models ?? []).filter((model) => haveOf(model) === 'probable').length;
     const haves = [
       ['all', 'All', state.models?.length ?? 0],
-      ['new', isTransfer() ? 'Not copied' : 'Not moved', (state.models?.length ?? 0) - moved],
-      ['moved', `In ${dst()}`, moved],
+      ['new', isTransfer() ? 'Not copied' : 'Not moved', (state.models?.length ?? 0) - moved - probable],
+      ['moved', `Already in ${dst()}`, moved],
+      ['probable', `Probably in ${dst()}`, probable],
     ];
     if (els.haveChips.children.length !== haves.length) {
       els.haveChips.replaceChildren(
@@ -841,14 +861,16 @@ function renderToolbar(rebuild = false) {
       const chip = els.haveChips.children[i];
       chip.setAttribute('aria-pressed', String(state.have === id));
       chip.lastChild.textContent = n.toLocaleString();
+      if (id === 'probable') chip.hidden = n === 0 && state.have !== id;
     });
     els.sizeSelect.setOption('over', state.plan?.maxUploadBytes ? { hidden: false, label: `Over ${bytes(state.plan.maxUploadBytes)} (plan limit)` } : { hidden: true, label: SIZE_BUCKETS.over.label });
     const all = shownModels();
     const shown = all.filter(pickable).length;
-    const hidden = hiddenSelected(state.selected, all);
-    const filtered = Boolean(state.query || state.have !== 'all' || state.size !== 'any');
+    // Where the selected ones are: this page, other pages, or hidden by the filters.
+    const { hidden, otherPages } = selectionSpread(state.selected, all, pageSlice(all, state.page, state.pageSize).items);
+    const filtered = Boolean(state.query || state.have !== 'all' || state.size !== 'any' || state.onlySet);
     // Select all / none act on everything the filters let through, on every page.
-    els.sel.update({ count, shown, hidden, filtered, manyPages: pageCount(all.length, state.pageSize) > 1 });
+    els.sel.update({ count, shown, hidden, otherPages, onlySelected: Boolean(state.onlySet), filtered, manyPages: pageCount(all.length, state.pageSize) > 1 });
     return;
   }
   const c = state.run.counts;
@@ -881,11 +903,18 @@ function renderToolbar(rebuild = false) {
 
 /** "Show" next to "N hidden by filters": every model again, so the whole selection is in view. */
 function clearFilters() {
+  state.onlySet = null;
   state.query = '';
   state.have = 'all';
   state.size = 'any';
   if (els.search) els.search.value = '';
   els.sizeSelect?.setValue('any');
+  refilter();
+}
+
+/** "Show selected": lists only the models selected now (unticking one keeps it listed until this is off). */
+function showSelected(on) {
+  state.onlySet = on && state.selected.size ? new Set(state.selected) : null;
   refilter();
 }
 
@@ -931,9 +960,11 @@ function afterSelection(uids = cards.keys()) {
 }
 
 const matches = (model) => !state.query || model.name.toLowerCase().includes(state.query.trim().toLowerCase());
+/** Which "have" chip a model is under: moved (records, or an exact copy found there), probable, or new. */
+const haveOf = (model) => (model.migrated || matchOf(model)?.kind === 'exact' ? 'moved' : matchOf(model) ? 'probable' : 'new');
 const matchesSelect = (model) =>
   matches(model) &&
-  (state.have === 'all' || (state.have === 'moved') === Boolean(model.migrated)) &&
+  (state.have === 'all' || state.have === haveOf(model)) &&
   SIZE_BUCKETS[state.size].test(formatSize(model));
 function matchesRun(model) {
   const item = state.items.get(model.uid);
@@ -955,7 +986,8 @@ function orderedModels() {
 /** Every model the filters let through, in order, across all pages. */
 const shownModels = () => {
   const test = mode() === 'select' ? matchesSelect : matchesRun;
-  return orderedModels().filter(test);
+  // "Show selected" narrows the list to the ones picked when it was turned on (only while picking).
+  return onlySelected(orderedModels().filter(test), mode() === 'select' ? state.onlySet : null);
 };
 
 let preflightTimer = 0;
@@ -995,7 +1027,13 @@ function applyFilter() {
     rendered.uids = uids;
     els.results.dataset.renderMs = (performance.now() - started).toFixed(1); // read by the paging checks
   }
+  const pageChanged = !sameIds(state.pageOrder ?? [], uids);
   state.pageOrder = uids;
+  // The count and the slip say how many of the selected aren't on this page: another page changes that.
+  if (pageChanged && mode() === 'select') {
+    renderToolbar();
+    renderSlip();
+  }
   els.table.classList.toggle('is-run', mode() !== 'select');
   updateSortHeaders();
   updatePageCheckbox();
@@ -1225,12 +1263,15 @@ function updateCard(uid) {
   if (selecting && state.plan?.maxUploadBytes && size > state.plan.maxUploadBytes && !model.migrated) {
     meta.append(sep(), h('span', { class: 'tag tag-warn', title: `The ${state.plan.name} plan takes files up to ${bytes(state.plan.maxUploadBytes)}.`, text: 'Over plan limit' }));
   }
-  if (row && selecting && !model.migrated && model.available) meta.prepend(h('span', { class: 'tag-quiet', text: isTransfer() ? 'Not copied' : 'Not moved' }));
+  const match = selecting ? matchOf(model) : null;
+  if (row && selecting && !model.migrated && !match && model.available) meta.prepend(h('span', { class: 'tag-quiet', text: isTransfer() ? 'Not copied' : 'Not moved' }));
   if (!model.available) {
     // With the Beta option on, what will happen to it instead of what can't.
     const switching = selecting && canPick;
     meta.replaceChildren(h('span', { class: switching ? 'tag tag-beta' : null, title: switching ? 'Made downloadable just before its own download, switched back right after.' : null, text: switching ? 'Downloadable for a moment' : `No download on ${src()}` }));
   }
+  // Found on the destination by looking (web/found.js): which copy, and "Same model" / "Not the same".
+  if (match) meta.append(matchBadge(model, match, { dst: dst(), onVerdict: verdictFor, row }));
   if (row) meta.hidden = !selecting;
 
   relay.hidden = selecting;
@@ -1352,6 +1393,7 @@ function librarySection() {
       } else {
         state.options.libraryId = value;
         renderSlip();
+        startFound(); // what is already there depends on the library
       }
     },
   });
@@ -1372,6 +1414,7 @@ function librarySection() {
             state.options.libraryId = library.id;
             state.creatingLibrary = false;
             renderSlip(true);
+            startFound();
           } catch (error) {
             alertInline(error.message);
           }
@@ -1498,7 +1541,7 @@ function buildSelectSlip() {
     els.formatSection,
     h('section', { class: 'collapsible' }, h('p', { class: 'label-caps', text: 'Also' }), h('div', { class: 'options' }, also)),
     ...[windowOption()].filter(Boolean),
-    h('div', {}, els.notes, h('div', { class: 'summary' }, els.summaryCount, els.summarySize), h('div', { style: { 'margin-top': '12px' } }, els.go), els.reason, copyNote(), els.moreToggle),
+    h('div', { class: 'slip-run' }, els.notes, h('div', { class: 'summary' }, els.summaryCount, els.summarySize), h('div', { style: { 'margin-top': '12px' } }, els.go), els.reason, copyNote(), els.moreToggle),
     els.manage,
   );
 }
@@ -1756,7 +1799,7 @@ function buildTransferSlip() {
     els.formatSection,
     also.length ? h('section', { class: 'collapsible' }, h('p', { class: 'label-caps', text: 'Also' }), h('div', { class: 'options' }, also)) : null,
     windowOption(),
-    h('div', {}, els.notes, h('div', { class: 'summary' }, els.summaryCount, els.summarySize), h('div', { class: 'go-row' }, els.go), els.reason, copyNote(), h('p', { class: 'practice-line' }, els.practice, ' · nothing is uploaded'), els.moreToggle),
+    h('div', { class: 'slip-run' }, els.notes, h('div', { class: 'summary' }, els.summaryCount, els.summarySize), h('div', { class: 'go-row' }, els.go), els.reason, copyNote(), h('p', { class: 'practice-line' }, els.practice, ' · nothing is uploaded'), els.moreToggle),
     els.manage,
   ].filter(Boolean));
 }
@@ -1923,7 +1966,9 @@ function updateSelectSlip() {
     const total = (state.models ?? []).filter((m) => state.selected.has(m.uid)).reduce((sum, m) => sum + formatSize(m, format), 0);
     el.textContent = count && total > 0 ? bytes(total) : count ? 'size known once read' : '';
   }
-  els.summaryCount.textContent = `${plural(count, 'model')} to ${isTransfer() ? 'copy' : 'move'}`;
+  // Selected ones not on the page in view are said, so the count never looks wrong next to the page.
+  const away = mode() === 'select' && state.models ? notOnPageText(selectionSpread(state.selected, [], (state.pageOrder ?? []).map((uid) => ({ uid })))) : '';
+  els.summaryCount.textContent = `${plural(count, 'model')} to ${isTransfer() ? 'copy' : 'move'}${away ? ` ${away}` : ''}`;
   updateCopyNote();
   els.summarySize.textContent = state.options.quality === 'optimized' ? `${bytes(size)} before optimizing` : bytes(size);
   els.go.textContent = isTransfer() ? (count ? `Copy ${plural(count, 'model')} to ${dst()}` : `Copy to ${dst()}`) : count ? `Move ${plural(count, 'model')} to Lepoly` : 'Move to Lepoly';
@@ -2218,6 +2263,59 @@ function applySnapshot(snapshot) {
 let events;
 // Without a session, the live updates would only knock on a closed door.
 window.addEventListener('modelmover:no-session', () => events?.close());
+// ---- already on the destination (web/found.js) --------------------------------------------------
+
+/** Looks at the destination for copies of the catalog's models (fresh for ten minutes; refresh looks again). */
+function startFound(refresh = false, entering = false) {
+  if (entering) {
+    found.matches = {};
+    found.status = 'idle';
+    state.foundApplied = false;
+  }
+  if (mode() !== 'select' || !state.models?.length) return renderFound();
+  const libraryId = destIs('lepoly') ? state.options.libraryId : null;
+  if (destIs('lepoly') && !libraryId) return renderFound();
+  checkDestination({ libraryId, refresh });
+}
+
+function renderFound() {
+  if (!els.found) return;
+  const counts = { exact: 0, probable: 0 };
+  for (const model of state.models ?? []) if (matchOf(model)) counts[matchOf(model).kind]++;
+  const line = mode() === 'select' && state.models?.length ? foundLine(dst(), { onRecheck: () => startFound(true), counts }) : null;
+  els.found.hidden = !line;
+  if (line) els.found.replaceChildren(...line);
+}
+
+watchFound((what) => {
+  // Found models start unchecked, like those the records know; only once, so a re-check keeps the user's picks.
+  if (what === 'done' && !state.foundApplied && mode() === 'select') {
+    state.foundApplied = true;
+    for (const model of state.models ?? []) if (matchOf(model)) state.selected.delete(model.uid);
+  }
+  if (what === 'progress' || !state.models || !els.found?.isConnected) return renderFound();
+  renderHead();
+  for (const uid of cards.keys()) updateCard(uid);
+  renderToolbar();
+  renderSlip();
+  applyFilter();
+});
+
+/** "Same model" (record it as copied) or "Not the same" (never offer that copy for it again). */
+async function verdictFor(model, verdict, match, button) {
+  try {
+    const result = await withPending(button, 'One moment…', () => setVerdict(model, verdict, match, destIs('lepoly') ? state.options.libraryId : null));
+    if (result.migrated) model.migrated = result.migrated;
+    if (verdict === 'copied') state.selected.delete(model.uid);
+    updateCard(model.uid);
+    renderHead();
+    renderToolbar();
+    renderSlip();
+  } catch (error) {
+    alertInline(error.message);
+  }
+}
+
 function connectEvents() {
   if (document.querySelector('.no-session')) return;
   events?.close();
@@ -2252,6 +2350,7 @@ function connectEvents() {
     state.session.downloadWindow = JSON.parse(event.data);
     renderWindowBanner();
   });
+  events.addEventListener('destination-check', (event) => onCheckEvent(JSON.parse(event.data)));
   events.addEventListener('run', (event) => {
     const before = mode();
     state.run = JSON.parse(event.data);
@@ -2286,7 +2385,11 @@ document.addEventListener('keydown', (event) => {
   renderWindowBanner();
   const s = state.session;
   // With both sides connected (from the environment, say), straight to the models; else the setup.
-  if (s.pair) return enterCatalog();
+  if (s.pair) {
+    // A reload on a setup step (#check) once both sides are connected: the catalog, at its own address.
+    if (location.hash) history.replaceState({ view: 'catalog' }, '', `${location.pathname}${location.search}`);
+    return enterCatalog();
+  }
   // Accounts already here (saved, or from the environment): the last route used, without the steps.
   const last = !s.source && !s.destination ? lastRoute(s) : null;
   if (last) {
@@ -2301,5 +2404,6 @@ document.addEventListener('keydown', (event) => {
     if (result?.session) state.session = result.session;
     renderAccounts();
   }
-  renderOnboarding(s.source ? (s.destination ? 'check' : 'to') : 'from');
+  // A reload on a setup step opens that step again (it checks what it needs); else the first one missing.
+  renderOnboarding(screenFromHash(location.hash) ?? (s.source ? (s.destination ? 'check' : 'to') : 'from'), 'replace');
 })();
