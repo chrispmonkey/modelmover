@@ -54,7 +54,7 @@ Revoking the key on the platform itself also works, and stops it everywhere.
 
 ## What happens to my files?
 
-Every pair is a copy: nothing at the source is deleted, changed or unpublished. On the destination, new models arrive as drafts, unpublished or private where the platform has that choice (Sketchfab, Thingiverse, CGTrader), unless you ask otherwise. The app deletes only what you ask for in the Lepoly library, and files it wrote itself when a model is copied again into the same folder. [Privacy and security](/help/privacy-security#copy-not-move) lists every case.
+Every pair is a copy: nothing at the source is deleted, changed or unpublished, unless you turn on the Beta option that makes Sketchfab models downloadable for a moment each and switches them back. On the destination, new models arrive as drafts, unpublished or private where the platform has that choice (Sketchfab, Thingiverse, CGTrader), unless you ask otherwise. The app deletes only what you ask for in the Lepoly library, and files it wrote itself when a model is copied again into the same folder. [Privacy and security](/help/privacy-security#copy-not-move) lists every case.
 
 ## Environment variables or saved keys: which wins?
 

@@ -23,7 +23,8 @@ const { defaultOutDir, formatBytes } = await import('../src/util.js');
 const { preflight } = await import('../src/plans.js');
 const { optimizerAvailable } = await import('../src/optimize.js');
 const { findThree } = await import('../src/viewer.js');
-const { LEGACY, UsageError, pickPair, runList: runPairList, runTransfer, chooseModels, concurrencyOf, useSavedAccounts } = await import('../src/cli.js');
+const { LEGACY, UsageError, pickPair, runList: runPairList, runTransfer, chooseModels, concurrencyOf, useSavedAccounts, recoverWindow, windowSummary, windowLine, runRestoreDownloads, windowDisclosure } = await import('../src/cli.js');
+const { guardSignals } = await import('../src/download-window.js');
 const { redactor } = await import('../src/mcp.js');
 
 const HELP = `
@@ -43,6 +44,8 @@ Usage
                                       Give a saved account (its id or name) another name
   modelmover keys forget <account|platform>
                                       Remove saved keys (keys forget-all: every one)
+  modelmover restore-downloads        Switch back Sketchfab models a run made downloadable and couldn't
+                                      switch back (it also happens by itself before the next run)
   modelmover upgrade                  Sketchfab → Lepoly: send the full-quality files of optimized models
   modelmover remove --models <id,…> --yes
                                       Sketchfab → Lepoly: delete those moved models from Lepoly
@@ -111,6 +114,12 @@ Moving
   --dry-run                 Print the practice run: what would move, be skipped or fail, and what each
                             field becomes. Nothing is downloaded or uploaded.
   --models <id|name,…>      Only these models (ids from \`list\`, or exact names)
+  --temporarily-downloadable
+                            Beta, Sketchfab source only. Models Sketchfab won't let you download are made
+                            downloadable just for this copy, one at a time, and switched back right after
+                            their own download. While switched (seconds), anyone who can see the model can
+                            download it. Each switch back uses a Sketchfab view-only credit on plans that
+                            count them. Off by default; the practice run (--dry-run) changes nothing.
   --format <format>         Sketchfab: glb (default), source, gltf, usdz. Lepoly: original (default), glb
   --yes                     Don't ask before copying (any pair but Sketchfab → Lepoly asks in a terminal),
                             and confirm \`remove\`
@@ -185,6 +194,7 @@ try {
     yes: { type: 'boolean', default: false },
     concurrency: { type: 'string' },
     'dry-run': { type: 'boolean', default: false },
+    'temporarily-downloadable': { type: 'boolean', default: false },
     port: { type: 'string', default: '4949' },
     'no-open': { type: 'boolean', default: false },
     'no-keychain': { type: 'boolean', default: false },
@@ -261,6 +271,11 @@ async function runApp() {
   if (!findThree()) console.log(dim('  The 3D viewer is off: it needs the optional package three. Run npm install in the app folder, then start again.'));
   console.log(dim('  Keep this window open while models move. Press Ctrl+C to stop.\n'));
   if (!args['no-open']) openBrowser(link);
+  // A copy can make Sketchfab models downloadable for a moment: Ctrl+C switches back what is open first.
+  guardSignals();
+  const recovered = await app.recoverDownloads().catch((error) => ({ restored: [], failed: [], error: error.message }));
+  if (recovered.restored.length) console.error(`  Switched back ${recovered.restored.length === 1 ? '1 Sketchfab model' : `${recovered.restored.length} Sketchfab models`} an earlier run left downloadable: ${recovered.restored.map((r) => r.name).join(', ')}.`);
+  for (const f of recovered.failed) console.error(`  ! ${f.name} is still downloadable on Sketchfab (${f.error}). ${f.steps}`);
 }
 
 async function runList() {
@@ -303,7 +318,12 @@ async function runMigrate() {
   const format = args.optimize ? 'glb' : args.format;
   const migrator = new Migrator({ sketchfab, lepoly, outDir: args.out, concurrency: concurrencyOf(args.concurrency, 3) });
   await migrator.loadManifest();
+  await recoverWindow(args.out, sketchfab);
+  const switching = args['temporarily-downloadable'];
   const pending = models.filter((m) => !migrator.migratedEntry(m.uid, library.id));
+  // Not downloadable: refused, or with the Beta flag, made downloadable for a moment (public, published ones only).
+  const locked = pending.filter((m) => !m.available);
+  const switchable = locked.filter((m) => !m.isPrivate && !m.forSale && m.publishedAt);
   const sizes = pending.map((m) => ({ sizeBytes: m.archives[format]?.size ?? m.archives.glb?.size ?? 0 }));
   const bytes = sizes.reduce((sum, f) => sum + f.sizeBytes, 0);
   console.log(`\n${bold(`${me.username}`)} on Sketchfab → ${bold(library.name)} in ${key.space?.name ?? 'Lepoly'}`);
@@ -320,17 +340,45 @@ async function runMigrate() {
       return;
     }
   }
+  if (locked.length && !switching) console.log(dim(`${locked.length} can't be downloaded from Sketchfab and will fail; --temporarily-downloadable makes them downloadable for a moment each (Beta).`));
+  let windowPlan = null;
+  if (switching && switchable.length) {
+    console.log(`Up to ${switchable.length} models will be made downloadable on Sketchfab for a moment each, then switched back.\n`);
+    const disclosure = await windowDisclosure(switchable.map((m) => ({ name: m.name, license: m.license })), sketchfab);
+    windowPlan = disclosure.plan;
+    for (const line of disclosure.lines) console.log(line);
+  }
   console.log('');
   if (args['dry-run']) {
-    for (const m of pending) console.log(`  would move  ${m.name}`);
+    for (const m of pending) console.log(`  ${!m.available ? (switching && switchable.includes(m) ? 'would switch' : "can't go    ") : 'would move  '}  ${m.name}`);
+    if (switching) console.log(dim(`\n${switchable.length} would be made downloadable for a moment each. A practice run changes nothing.`));
     return;
+  }
+  if (switching && switchable.length) {
+    guardSignals();
+    if (!args.yes && process.stdin.isTTY) {
+      const { createInterface } = await import('node:readline/promises');
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      const answer = await rl.question(`Make up to ${windowPlan.switching} models downloadable for a moment each, then switch them back? [y/N] `).finally(() => rl.close());
+      if (!/^y(es)?$/i.test(answer.trim())) {
+        console.log('Nothing moved.');
+        process.exitCode = 1;
+        return;
+      }
+    }
   }
 
   const width = String(models.length).length;
   let finished = 0;
   const seen = new Map();
+  const windowSeen = new Map();
   migrator.on('items', (items) => {
     for (const item of items) {
+      if (item.window && windowSeen.get(item.uid) !== item.window) {
+        windowSeen.set(item.uid, item.window);
+        const line = windowLine(item);
+        if (line) console.log(dim(line));
+      }
       if (seen.get(item.uid) === item.stage) continue;
       seen.set(item.uid, item.stage);
       if (['done', 'skipped', 'failed'].includes(item.stage)) {
@@ -355,6 +403,7 @@ async function runMigrate() {
       mapCollections: !args['no-collections'],
       quality: args.optimize ? 'optimized' : 'full',
       plan,
+      temporarilyDownloadable: switching,
     }),
   );
   const c = run.counts;
@@ -362,8 +411,9 @@ async function runMigrate() {
   report(run);
   if (run.collections?.made?.length) console.log(dim(`Collections: ${run.collections.made.map((c) => (Number.isFinite(c.models ?? c.assets) ? `${c.name} (${c.models ?? c.assets})` : c.name)).join(', ')}`));
   if (run.heldBack?.count) console.log(`Full quality waits for ${run.heldBack.count} models (${formatBytes(run.heldBack.bytes)}). Send it with: modelmover upgrade`);
+  for (const line of windowSummary(run.downloadWindow)) console.log(line);
   console.log(dim(`Manifest: ${migrator.manifestPath}`));
-  process.exitCode = c.failed || run.blocked ? 1 : 0;
+  process.exitCode = c.failed || run.blocked || run.downloadWindow?.leftDownloadable ? 1 : 0;
 }
 
 /** Starts a run and resolves when it ends, or stops on a limit (unless --wait and the limit lifts by itself). */
@@ -505,8 +555,13 @@ async function main() {
     return runMcpServer({ env: { ...process.env, ...(process.argv.some((a) => a === '--out' || a.startsWith('--out=')) ? { MODELMOVER_OUT: args.out } : {}) }, keychain });
   }
   if (command === 'keys') return runKeys();
+  if (command === 'restore-downloads') {
+    const { sketchfab } = await keys({ lepolyToo: false });
+    process.exitCode = await runRestoreDownloads(args.out, sketchfab);
+    return;
+  }
   const commands = { app: runApp, list: runList, migrate: runMigrate, upgrade: runUpgrade, remove: runRemove };
-  if (!commands[command]) throw new UsageError(`Unknown command "${command}". Use app, list, migrate, upgrade, remove, keys or mcp (--help shows them all).`);
+  if (!commands[command]) throw new UsageError(`Unknown command "${command}". Use app, list, migrate, upgrade, remove, restore-downloads, keys or mcp (--help shows them all).`);
   if (command === 'app') return runApp();
   const pair = pickPair(args, { listing: command === 'list' });
   if (pair.legacy) return commands[command]();

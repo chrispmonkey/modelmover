@@ -21,6 +21,7 @@ import { canonicalModel } from './providers/metadata.js';
 import { helpArticle, helpIndex } from './help.js';
 import { newAccountId } from './keychain.js';
 import { defaultOutDir } from './util.js';
+import { DISCLOSURE, DownloadWindow, changesCsv, readCredits, switchPlan } from './download-window.js';
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.hdr': 'application/octet-stream' };
@@ -167,6 +168,68 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     for (const res of listeners) res.write(payload);
   };
 
+  // ---- the download window (Beta): models made downloadable for a moment, and switching them back ----
+
+  const downloadWindow = DownloadWindow.for(stateDir);
+  const windowState = { pending: [], owner: null, lastRecovery: null, restoring: false };
+  const publicWindow = () => ({ ...windowState, journal: downloadWindow.path, record: downloadWindow.recordPath, disclosure: DISCLOSURE });
+  async function refreshWindow() {
+    const report = await downloadWindow.report();
+    windowState.pending = report.pending;
+    windowState.owner = report.owner;
+    broadcast('download-window', publicWindow());
+    return publicWindow();
+  }
+  downloadWindow.on('change', () => refreshWindow().catch(() => {}));
+  const windowRead = refreshWindow().catch(() => null);
+
+  /** A Sketchfab client for switching back: the one in use, else any Sketchfab account held. */
+  function sketchfabClient() {
+    if (session.sketchfab) return session.sketchfab;
+    for (const side of SIDES) if (sides[side]?.id === 'sketchfab') return sides[side].provider.client;
+    const token = accountFor('sketchfab')?.credentials?.token;
+    return token ? new Sketchfab(token, bases.sketchfab ? { base: bases.sketchfab } : undefined) : null;
+  }
+
+  /**
+   * Switches back every model the journal says may still be downloadable (a crash, a restart, a
+   * switch back that failed). `auto`: started by the app itself (at start-up, or once Sketchfab connects).
+   */
+  async function restoreDownloads({ auto = false } = {}) {
+    await windowRead;
+    const pending = await downloadWindow.pending();
+    if (!pending.length) return { restored: [], failed: [], checked: 0 };
+    const client = sketchfabClient();
+    const owner = downloadWindow.journal?.owner;
+    const unrestored = (error) => pending.map((e) => ({ uid: e.uid, name: e.name, editUrl: e.editUrl, error }));
+    if (!client) return { restored: [], failed: unrestored(`Connect the Sketchfab account${owner?.username ? ` ${owner.username}` : ''} to switch it back.`), checked: 0, needsSketchfab: true };
+    let me;
+    try {
+      me = await client.me();
+    } catch (error) {
+      return { restored: [], failed: unrestored(`Sketchfab couldn’t be reached: ${error.message}`), checked: 0 };
+    }
+    if (owner?.id && me.uid !== owner.id) {
+      return { restored: [], failed: unrestored(`These models belong to the Sketchfab account ${owner.username ?? owner.id}; connect that account to switch them back.`), checked: 0, wrongAccount: true };
+    }
+    downloadWindow.client = client;
+    downloadWindow.ownerId = me.uid;
+    windowState.restoring = true;
+    broadcast('download-window', publicWindow());
+    try {
+      const result = await downloadWindow.restoreAll();
+      windowState.lastRecovery = { at: new Date().toISOString(), auto, restored: result.restored.map((r) => ({ uid: r.uid, name: r.name })), failed: result.failed };
+      return result;
+    } finally {
+      windowState.restoring = false;
+      await refreshWindow().catch(() => {});
+    }
+  }
+  /** Once a Sketchfab account is connected: switch back what an earlier run left, without being asked. */
+  const autoRestore = () => {
+    if (windowState.pending.length && !windowState.restoring) restoreDownloads({ auto: true }).catch(() => {});
+  };
+
   function bindMigrator() {
     migrator = new Migrator({ sketchfab: session.sketchfab, lepoly: session.lepoly, outDir, concurrency });
     migrator.on('items', (items) => broadcast('items', items));
@@ -248,6 +311,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       transfer = null;
       sourceModels = null;
     }
+    autoRestore();
     return { ok: true, session: publicSession() };
   }
 
@@ -305,6 +369,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       optimizer: optimizerAvailable(),
       viewer: Boolean(threeDir),
       pricingUrl: PRICING_URL,
+      downloadWindow: publicWindow(),
     };
   }
 
@@ -793,6 +858,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     // Saved only now that the connection worked: when asked, or to keep a saved account up to date.
     const saving = body.remember === true || (kc.saved.has(account.id) && Object.keys(typed).length > 0);
     const remembered = saving ? await rememberAccount(account.id) : null;
+    if (id === 'sketchfab') autoRestore();
     return { ok: true, account: account.id, session: publicSession(), ...(remembered ? { remembered } : {}) };
   }
 
@@ -932,6 +998,8 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
         format: main,
         faceCount: m.extra?.faceCount ?? null,
         available: m.extra?.available !== false,
+        // Not downloadable, but could be for a moment (the Beta option): the owner's published, public models.
+        switchable: sides.source?.id === 'sketchfab' && m.extra?.available === false && !m.extra?.forSale && m.visibility === 'public',
         thumbnail: thumbnailOf(m),
         url: httpUrl(m.url),
         transferred: entry && ['done', 'processing'].includes(entry.state) ? { state: entry.state, destId: entry.destId, url: httpUrl(entry.url), at: entry.transferredAt ?? null } : null,
@@ -966,6 +1034,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     if (typeof raw.format === 'string' && formats.includes(raw.format)) out.format = raw.format;
     if (typeof raw.publish === 'boolean') out.publish = raw.publish;
     if (typeof raw.private === 'boolean') out.private = raw.private;
+    if (raw.temporarilyDownloadable === true && sides.source?.id === 'sketchfab') out.temporarilyDownloadable = true;
     return out;
   }
 
@@ -1011,17 +1080,16 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     }
     const wanted = Array.isArray(body.ids) && body.ids.length ? new Set(body.ids) : null;
     const chosen = wanted ? all.filter((m) => wanted.has(m.sourceId)) : all;
+    // Models with no file are refused there, or counted as "would be switched" with the Beta option:
+    // a practice run never changes anything.
     const report = await runner.dryRun(chosen, transferOptions(body.options ?? {}));
-    for (const row of report.models) {
-      const model = chosen.find((m) => m.sourceId === row.sourceId);
-      if (row.action === 'transfer' && model?.extra?.available === false) Object.assign(row, { action: 'fail', reason: `${PROVIDERS[sides.source.id].name} has no file to download for this model.` });
-    }
     report.totals = {
       models: report.models.length,
       transfer: report.models.filter((r) => r.action === 'transfer').length,
       skip: report.models.filter((r) => r.action === 'skip').length,
       fail: report.models.filter((r) => r.action === 'fail').length,
       bytes: report.models.filter((r) => r.action === 'transfer').reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0),
+      ...('temporary' in report.totals ? { temporary: report.models.filter((r) => r.temporary).length } : {}),
     };
     return { ...report, kind, uploads: 0, limits: await limits() };
   }
@@ -1189,7 +1257,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       requireSession();
       const list = await models(url.searchParams.has('refresh'));
       await migrator.loadManifest();
-      return list.map((model) => ({ ...model, migrated: migrator.manifest.items[model.uid] ?? null }));
+      return list.map((model) => ({ ...model, migrated: migrator.manifest.items[model.uid] ?? null, switchable: !model.available && !model.forSale && !model.isPrivate && Boolean(model.publishedAt) }));
     },
     'GET /api/collections': async () => {
       requireSession();
@@ -1227,6 +1295,15 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       }
       return { plan: current, notes };
     },
+    'GET /api/download-window': async () => (await windowRead, refreshWindow()),
+    'POST /api/download-window/restore': async () => ({ ...(await restoreDownloads()), state: publicWindow() }),
+    // The confirmation's numbers, read when it opens: credits left against those it may use, the
+    // models that would stay "No download" for lack of them, and those lent a license.
+    'POST /api/download-window/plan': async (body) => {
+      const models = Array.isArray(body?.models) ? body.models.slice(0, 5000).map((m) => ({ name: String(m?.name ?? '').slice(0, 300), license: m?.license ? String(m.license).slice(0, 100) : null })) : [];
+      return { ...switchPlan(models, await readCredits(sketchfabClient())), disclosure: DISCLOSURE };
+    },
+    'GET /api/download-window/changes.csv': async () => null,
     'GET /api/migration': async () => (migrator ? migrator.snapshot() : null),
     'POST /api/migration': async (body) => {
       requireSession();
@@ -1243,6 +1320,7 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
         mapCollections: body.mapCollections !== false,
         quality: body.quality === 'optimized' ? 'optimized' : 'full',
         plan: session.plan,
+        temporarilyDownloadable: body.temporarilyDownloadable === true,
       });
     },
     'POST /api/migration/upgrade': async (body) => {
@@ -1619,6 +1697,11 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       if (!route) return json(res, 404, { error: { code: 'NOT_FOUND', message: 'No such route.' } });
       try {
         const body = req.method === 'POST' ? await readBody(req) : undefined;
+        if (url.pathname === '/api/download-window/changes.csv') {
+          await downloadWindow.load();
+          res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'no-store', 'content-disposition': 'attachment; filename="sketchfab-changes.csv"' });
+          return res.end(scrub(changesCsv(downloadWindow.changes())));
+        }
         if (url.pathname === '/api/manifest.csv' || url.pathname === '/api/transfer/records.csv') {
           const text = url.pathname === '/api/manifest.csv' ? (await route(body, url)).csv : await recordsCsv();
           const name = url.pathname === '/api/manifest.csv' ? 'modelmover-manifest.csv' : 'modelmover-transfers.csv';
@@ -1657,6 +1740,12 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
     connect,
     connectSide,
     loadSaved,
+    /** At start-up: what an earlier run left downloadable, switched back when a Sketchfab account is at hand. */
+    async recoverDownloads() {
+      await windowRead;
+      if (!windowState.pending.length) return { restored: [], failed: [], checked: 0 };
+      return restoreDownloads({ auto: true });
+    },
     async listen(port = 4949, host = '127.0.0.1') {
       for (let candidate = port; candidate < port + 20; candidate++) {
         // A request that fails outside its route's own error handling must not take the app down.

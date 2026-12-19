@@ -13,6 +13,7 @@ import { SKETCHFAB_FORMATS } from './sketchfab.js';
 import { buildDescription, defaultOutDir, fileNameFromUrl, formatBytes, safeName, shortHash, writeJsonAtomic } from './util.js';
 import { optimizeGlb } from './optimize.js';
 import { explainLimit } from './plans.js';
+import { DownloadWindow, WINDOW_NOTES, notDownloadable, seconds } from './download-window.js';
 
 export const FORMATS = {
   glb: { label: 'GLB', detail: 'One file with its textures inside.' },
@@ -87,6 +88,8 @@ export class Migrator extends EventEmitter {
     this.manifestLoaded = false;
     this.manifestWrite = Promise.resolve();
     this.autoResumeTimer = null;
+    this.window = null; // the download window, when the run makes models downloadable for a moment
+    this.windowController = new AbortController();
   }
 
   get busy() {
@@ -174,6 +177,7 @@ export class Migrator extends EventEmitter {
       startedAt: this.startedAt,
       finishedAt: this.finishedAt,
       collections: this.collectionsResult,
+      downloadWindow: this.window && this.options?.temporarilyDownloadable ? this.window.stats() : null,
     };
   }
 
@@ -203,14 +207,20 @@ export class Migrator extends EventEmitter {
 
   /**
    * Starts moving `models` (normalized Sketchfab models) into `libraryId`.
-   * options: { libraryId, format, keepFiles, includeTags, mapCollections, quality: 'full' | 'optimized', plan }
+   * options: { libraryId, format, keepFiles, includeTags, mapCollections, quality: 'full' | 'optimized', plan,
+   *   temporarilyDownloadable (Beta: make models Sketchfab won't let you download downloadable for a
+   *   moment each, then switch them back; see download-window.js) }
    */
   async start(models, options) {
     if (this.busy) throw new Error('A move is already running.');
     await this.loadManifest();
     this.clearAutoResume();
-    this.options = { task: 'move', format: 'glb', keepFiles: true, includeTags: true, mapCollections: true, quality: 'full', plan: null, ...options };
+    this.options = { task: 'move', format: 'glb', keepFiles: true, includeTags: true, mapCollections: true, quality: 'full', plan: null, ...options, temporarilyDownloadable: options?.temporarilyDownloadable === true };
     if (!this.options.libraryId) throw new Error('Choose a Lepoly library first.');
+    if (this.options.temporarilyDownloadable) {
+      this.window = DownloadWindow.for(this.outDir, { client: this.sketchfab });
+      this.window.beginRun();
+    }
     this.items.clear();
     this.models.clear();
     this.blocked = null;
@@ -221,7 +231,7 @@ export class Migrator extends EventEmitter {
       this.models.set(model.uid, model);
       const item = blankItem(model);
       item.sizeBytes = model.archives?.[this.options.format]?.size ?? model.archives?.glb?.size ?? null;
-      if (!model.available) {
+      if (!model.available && !this.options.temporarilyDownloadable) {
         Object.assign(item, { stage: 'failed', error: { stage: 'download', code: 'NO_ARCHIVE', message: 'Sketchfab has no downloadable file for this model.' } });
       }
       this.items.set(model.uid, item);
@@ -238,6 +248,7 @@ export class Migrator extends EventEmitter {
     if (this.status === 'running') return;
     this.clearAutoResume();
     this.blocked = null;
+    if (this.windowController.signal.aborted) this.windowController = new AbortController();
     this.setStatus('running');
     this.startWorkers();
   }
@@ -255,6 +266,8 @@ export class Migrator extends EventEmitter {
 
   pause() {
     this.clearAutoResume();
+    // No model is made downloadable after a pause; one being downloaded now is switched back once it lands.
+    this.windowController.abort(new ApiError('app', 0, 'STOPPED', 'Paused.'));
     if (this.status === 'blocked') return this.setStatus('paused');
     if (this.status !== 'running') return;
     this.setStatus(this.activeWorkers ? 'pausing' : 'paused');
@@ -265,7 +278,7 @@ export class Migrator extends EventEmitter {
     for (const uid of targets) {
       const item = this.items.get(uid);
       const model = this.models.get(uid);
-      if (!item || item.stage !== 'failed' || !model?.available) continue;
+      if (!item || item.stage !== 'failed' || !(model?.available || this.options?.temporarilyDownloadable)) continue;
       Object.assign(item, { stage: 'queued', progress: 0, error: null, downloadedBytes: 0, uploadedBytes: 0 });
       this.touch(item);
     }
@@ -340,21 +353,25 @@ export class Migrator extends EventEmitter {
       item.progress = 0;
       this.touch(item);
       const optimize = this.options.quality === 'optimized';
-      const links = await this.sketchfab.downloadLinks(item.uid);
-      const archive = chooseArchive(links, optimize ? 'glb' : this.options.format);
-      if (!archive) throw new ApiError('Sketchfab', 404, 'NO_ARCHIVE', 'Sketchfab has no downloadable file Lepoly accepts for this model.');
-      item.format = archive.format;
-      item.fileName = archive.fileName;
-      if (archive.fellBack) item.note = `No ${FORMATS[this.options.format]?.label ?? this.options.format} on Sketchfab, sent ${FORMATS[archive.format].label} instead.`;
       const maxUpload = this.options.plan?.maxUploadBytes;
-      if (maxUpload && archive.size > maxUpload && !(optimize && archive.format === 'glb')) {
-        throw this.tooLarge(archive.size); // no point downloading what Lepoly will refuse
-      }
       // An optimized model keeps its full-quality file here to send later, whatever keepFiles says.
       const keep = this.options.keepFiles || optimize;
       const dir = keep ? this.modelDir(model) : join(tmpdir(), 'modelmover', item.uid);
-      const filePath = join(dir, archive.fileName);
-      const downloadedBytes = await this.download(item, archive, filePath);
+      const fetchArchive = async (signal) => {
+        const links = await this.sketchfab.downloadLinks(item.uid, { signal });
+        const archive = chooseArchive(links, optimize ? 'glb' : this.options.format);
+        if (!archive) throw new ApiError('Sketchfab', 404, 'NO_ARCHIVE', 'Sketchfab has no downloadable file Lepoly accepts for this model.');
+        item.format = archive.format;
+        item.fileName = archive.fileName;
+        if (archive.fellBack) item.note = `No ${FORMATS[this.options.format]?.label ?? this.options.format} on Sketchfab, sent ${FORMATS[archive.format].label} instead.`;
+        if (maxUpload && archive.size > maxUpload && !(optimize && archive.format === 'glb')) {
+          throw this.tooLarge(archive.size); // no point downloading what Lepoly will refuse
+        }
+        const filePath = join(dir, archive.fileName);
+        const downloadedBytes = await this.download(item, archive, filePath);
+        return { archive, filePath, downloadedBytes };
+      };
+      const { archive, filePath, downloadedBytes } = await this.withWindow(item, model, fetchArchive);
       item.sizeBytes = downloadedBytes;
       if (keep) await this.saveSidecars(model, dir);
 
@@ -411,6 +428,35 @@ export class Migrator extends EventEmitter {
     } catch (error) {
       this.fail(item, error);
     }
+  }
+
+  /**
+   * Runs `fetchArchive` as the model is. When Sketchfab won't hand it over and the run allows it, runs
+   * it again inside the download window: made downloadable just before, switched back just after.
+   */
+  async withWindow(item, model, fetchArchive) {
+    try {
+      return await fetchArchive();
+    } catch (error) {
+      if (!this.options.temporarilyDownloadable || !this.window || !notDownloadable(error)) throw error;
+    }
+    const keepNote = item.note;
+    return this.window.open(model, () => fetchArchive(), {
+      signal: this.windowController.signal,
+      onStage: (stage, info = {}) => {
+        item.window = stage;
+        if (WINDOW_NOTES[stage]) item.note = WINDOW_NOTES[stage];
+        if (stage === 'closed') {
+          item.exposedMs = info.exposedMs ?? null;
+          item.note = [keepNote, `Made downloadable for ${seconds(info.exposedMs)}, then switched back.`, info.licenseNote].filter(Boolean).join(' ');
+        }
+        if (stage === 'left-open') {
+          item.leftDownloadable = { editUrl: info.editUrl, error: info.lastError, steps: info.steps };
+          item.note = `Still downloadable on Sketchfab: switching it back failed (${info.lastError}). ${info.steps}`;
+        }
+        this.touch(item);
+      },
+    });
   }
 
   async download(item, archive, filePath) {
@@ -508,6 +554,11 @@ export class Migrator extends EventEmitter {
   fail(item, error) {
     const stage = item.stage === 'uploading' ? 'upload' : item.stage === 'processing' ? 'process' : 'download';
     const apiError = error instanceof ApiError ? error : null;
+    if (apiError?.code === 'STOPPED') {
+      // Paused before its download window opened: back in the queue, as if it never started.
+      Object.assign(item, { stage: 'queued', progress: 0, downloadedBytes: 0, uploadedBytes: 0, note: null, window: null });
+      return this.touch(item);
+    }
     if (apiError?.code === 'RATE_LIMITED' && (item.rateLimited ?? 0) < 6) {
       // Asked to slow down, and the retries weren't enough: not this model's fault. Put it back
       // and let every worker rest, a little longer each time (2, 4, 8 … up to 15 minutes).

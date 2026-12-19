@@ -20,6 +20,7 @@ import { explainLimit } from './plans.js';
 import { formatBytes, shortHash, writeJsonAtomic } from './util.js';
 import { S3_BLOCKING } from './providers/s3.js';
 import { modelKey, packageBytes } from './providers/metadata.js';
+import { DownloadWindow, WINDOW_NOTES, notDownloadable, seconds } from './download-window.js';
 
 const STOPPING = new Set([...BLOCKING_CODES, ...S3_BLOCKING, 'UNAUTHORIZED', 'DISK_FULL', 'ENOSPC']);
 
@@ -72,7 +73,14 @@ export class Transfer extends EventEmitter {
     this.collectionsResult = null;
     this.cooldownUntil = 0;
     this.controller = new AbortController();
+    this.windowController = new AbortController();
     this.ending = false;
+    this.window = null;
+  }
+
+  /** Whether this run may make the source's models downloadable for a moment (Sketchfab only, opt-in). */
+  get windowed() {
+    return Boolean(this.options?.temporarilyDownloadable && this.source.id === 'sketchfab' && this.source.client);
   }
 
   get busy() {
@@ -187,6 +195,7 @@ export class Transfer extends EventEmitter {
       startedAt: this.startedAt ?? null,
       finishedAt: this.finishedAt ?? null,
       collections: this.collectionsResult,
+      downloadWindow: this.windowed && this.window ? this.window.stats() : null,
     };
   }
 
@@ -219,6 +228,7 @@ export class Transfer extends EventEmitter {
     const limit = this.destination.capabilities.maxFileBytes;
     const rows = [];
     const fields = {};
+    const canSwitch = options.temporarilyDownloadable === true && this.source.id === 'sketchfab';
     for (const model of models) {
       const { fields: mapping, warnings, payload } = this.destination.mapFields(model, options);
       const entry = this.entry(model);
@@ -227,6 +237,14 @@ export class Transfer extends EventEmitter {
       if (!this.owns(model)) [action, reason] = ['fail', 'Not your model (only your own models move).'];
       else if (entry && ['done', 'processing'].includes(entry.state)) [action, reason] = ['skip', `Already in ${this.destination.name} from an earlier run.`];
       else if (limit && model.sizeBytes > limit) [action, reason] = ['fail', `${formatBytes(model.sizeBytes)} is over the ${formatBytes(limit)} the destination takes per file.`];
+      // Practice runs never change anything: a model that would be switched is only counted.
+      let temporary = false;
+      if (action === 'transfer' && model.extra?.available === false) {
+        if (!canSwitch) [action, reason] = ['fail', `${this.source.name} has no file to download for this model.`];
+        else if (model.visibility === 'private') [action, reason] = ['fail', 'Private: Sketchfab won’t let you download it, and Model Mover never makes a private model downloadable.'];
+        else if (model.visibility === 'draft') [action, reason] = ['fail', 'A draft: Sketchfab only lets published models be downloaded.'];
+        else [temporary, reason] = [true, 'Not downloadable: it would be made downloadable for a moment, then switched back (unless Sketchfab already lets you, as the owner, download it).'];
+      }
       for (const r of mapping) {
         fields[r.field] ??= { kept: 0, changed: 0, moved: 0, sidecar: 0, dropped: 0, to: new Set() };
         fields[r.field][r.how] = (fields[r.field][r.how] ?? 0) + (r.value === null || r.value === undefined ? 0 : 1);
@@ -238,6 +256,7 @@ export class Transfer extends EventEmitter {
         sizeBytes: model.sizeBytes,
         action,
         reason,
+        temporary,
         destId: entry?.destId ?? null,
         fields: mapping,
         warnings,
@@ -253,6 +272,7 @@ export class Transfer extends EventEmitter {
         skip: rows.filter((r) => r.action === 'skip').length,
         fail: rows.filter((r) => r.action === 'fail').length,
         bytes: rows.filter((r) => r.action === 'transfer').reduce((sum, r) => sum + (r.sizeBytes ?? 0), 0),
+        ...(canSwitch ? { temporary: rows.filter((r) => r.temporary).length } : {}),
       },
       fields: Object.fromEntries(Object.entries(fields).map(([field, f]) => [field, { ...f, to: [...f.to] }])),
       dropped: Object.entries(fields).filter(([, f]) => f.dropped > 0).map(([field]) => field),
@@ -276,7 +296,11 @@ export class Transfer extends EventEmitter {
     this.manifestLoaded = false;
     await this.loadManifest();
     this.clearAutoResume();
-    this.options = { keepFiles: false, mapCollections: true, ...options };
+    this.options = { keepFiles: false, mapCollections: true, ...options, temporarilyDownloadable: options.temporarilyDownloadable === true };
+    if (this.windowed) {
+      this.window = DownloadWindow.for(this.stateDir, { client: this.source.client, ownerId: this.source.account?.id ?? null });
+      this.window.beginRun();
+    }
     this.items.clear();
     this.models.clear();
     this.blocked = null;
@@ -310,6 +334,7 @@ export class Transfer extends EventEmitter {
     this.clearAutoResume();
     this.blocked = null;
     if (this.controller.signal.aborted) this.controller = new AbortController();
+    if (this.windowController.signal.aborted) this.windowController = new AbortController();
     this.setStatus('running');
     this.spawnWorkers();
   }
@@ -322,6 +347,8 @@ export class Transfer extends EventEmitter {
 
   pause() {
     this.clearAutoResume();
+    // No model is made downloadable after a pause; one being downloaded now is switched back once it lands.
+    this.windowController.abort(new ApiError('app', 0, 'STOPPED', 'Paused.'));
     if (this.status === 'blocked') return this.setStatus('paused');
     if (this.status !== 'running') return;
     this.setStatus(this.activeWorkers ? 'pausing' : 'paused');
@@ -430,20 +457,22 @@ export class Transfer extends EventEmitter {
       // 1. Download.
       Object.assign(item, { stage: 'downloading', progress: 0, downloadedBytes: 0 });
       this.touch(item);
-      const pkg = await this.source.download(model, {
-        dir: join(workDir, 'files'),
-        format: this.options.format,
-        accept: this.destination.capabilities.formats.in,
-        signal,
-        onProgress: (done, total) => {
-          item.downloadedBytes = done;
-          if (total) item.sizeBytes = total;
-          item.progress = total ? Math.min(1, done / total) : 0;
-          this.touch(item);
-        },
-      });
+      const fetchPackage = () =>
+        this.source.download(model, {
+          dir: join(workDir, 'files'),
+          format: this.options.format,
+          accept: this.destination.capabilities.formats.in,
+          signal,
+          onProgress: (done, total) => {
+            item.downloadedBytes = done;
+            if (total) item.sizeBytes = total;
+            item.progress = total ? Math.min(1, done / total) : 0;
+            this.touch(item);
+          },
+        });
+      const pkg = await this.withWindow(item, model, fetchPackage, signal);
       const size = packageBytes(pkg);
-      Object.assign(item, { format: pkg.format, fileName: pkg.main, sizeBytes: size, downloadedBytes: size, progress: 1, note: pkg.note ?? null });
+      Object.assign(item, { format: pkg.format, fileName: pkg.main, sizeBytes: size, downloadedBytes: size, progress: 1, note: [pkg.note, item.windowNote].filter(Boolean).join(' ') || null });
       this.touch(item);
       if (limit && size > limit) throw this.tooLarge(size, limit);
 
@@ -497,6 +526,39 @@ export class Transfer extends EventEmitter {
       this.fail(item, error, signal);
       if (!this.options.keepFiles && !signal.aborted) await rm(workDir, { recursive: true, force: true }).catch(() => {});
     }
+  }
+
+  /**
+   * Downloads as the model is; when the source won't hand it over and the run allows it, again inside
+   * the download window (made downloadable just before, switched back just after; download-window.js).
+   */
+  async withWindow(item, model, fetchPackage, signal) {
+    item.windowNote = null;
+    try {
+      return await fetchPackage();
+    } catch (error) {
+      if (!this.windowed || !notDownloadable(error) || signal.aborted) throw error;
+    }
+    // Either signal ends the wait for the window: Stop (everything) or Pause (no new window).
+    const both = AbortSignal.any([signal, this.windowController.signal]);
+    return this.window.open(model, () => fetchPackage(), {
+      signal: both,
+      onStage: (stage, info = {}) => {
+        item.window = stage;
+        if (WINDOW_NOTES[stage]) item.note = WINDOW_NOTES[stage];
+        if (stage === 'closed') {
+          item.exposedMs = info.exposedMs ?? null;
+          item.windowNote = [`Made downloadable for ${seconds(info.exposedMs)}, then switched back.`, info.licenseNote].filter(Boolean).join(' ');
+          item.note = item.windowNote;
+        }
+        if (stage === 'left-open') {
+          item.leftDownloadable = { editUrl: info.editUrl, error: info.lastError, steps: info.steps };
+          item.windowNote = `Still downloadable on Sketchfab: switching it back failed (${info.lastError}). ${info.steps}`;
+          item.note = item.windowNote;
+        }
+        this.touch(item);
+      },
+    });
   }
 
   entryFor(item, model, result, state) {
@@ -567,8 +629,8 @@ export class Transfer extends EventEmitter {
     const stage = item.stage === 'uploading' ? 'upload' : item.stage === 'processing' ? 'process' : 'download';
     const apiError = error instanceof ApiError ? error : null;
     const code = apiError?.code ?? error?.code ?? 'ERROR';
-    if (signal.aborted) {
-      // Stopped by hand: back in the queue, as if it never started.
+    if (signal.aborted || (code === 'STOPPED' && this.windowController.signal.aborted)) {
+      // Stopped by hand (or paused before its download window opened): back in the queue, as if it never started.
       Object.assign(item, { stage: 'queued', progress: 0, downloadedBytes: 0, uploadedBytes: 0 });
       return this.touch(item);
     }

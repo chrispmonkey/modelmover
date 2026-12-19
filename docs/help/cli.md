@@ -15,6 +15,7 @@ npx github:chrispmonkey/modelmover <command> [options]
 | `migrate` | Copies models from the source to the destination |
 | `upgrade` | Sketchfab → Lepoly only: sends the held-back full-quality files |
 | `remove --models <ids> --yes` | Sketchfab → Lepoly only: deletes moved models from Lepoly |
+| `restore-downloads` | Switches back any Sketchfab model `--temporarily-downloadable` left downloadable (a crash, a refused switch back). Uses the record in `--out`. |
 | `mcp` | Runs as an MCP server on stdin/stdout, for AI assistants ([guide](/help/mcp)) |
 | `keys list` | The accounts saved in this computer's keychain: id, platform, name, who and when. Never a key. |
 | `keys rename <account> <name>` | Gives a saved account (its id, or its current name) another name |
@@ -98,6 +99,7 @@ Other variables: `MODELMOVER_TOKEN` fixes the app's session secret for automatio
 | `--models <id,id,…>` | Only these models (ids from `list`, or exact names). |
 | `--format <format>` | Which file to take from the source, when it has several: Sketchfab `glb` (default), `source`, `gltf`, `usdz`; Lepoly `original` (default) or `glb`; Polycam `glb` (default), `obj`, `fbx`, `usdz`, `stl`, `dae`, `ply`; echo3D `glb` (default), `original`, `usdz`; Meshy `glb` (default), `fbx`, `obj`, `usdz`, `stl`, `3mf` (those the task made). Cesium ion gives `glb`; the other sources give the files as they are. |
 | `--yes` | Don't ask before copying (any pair but Sketchfab → Lepoly asks first in a terminal) or before `remove`. |
+| `--temporarily-downloadable` | **Beta**, Sketchfab as the source only. Models whose downloads are off are made downloadable just before their own download and switched back right after, one at a time; anyone who can see one can download it meanwhile, and each switch back can use a view-only credit. Before asking (in a terminal, unless `--yes`) it prints what it changes on your Sketchfab account, the view-only credits it may use against those left (only that many are switched) and the models that would be lent CC BY-NC-ND; `--dry-run` prints the same and changes nothing. Afterwards it prints the path of `sketchfab-changes.csv`, the record of every change. Not remembered between runs. [How it works](/help/faq#can-it-copy-models-sketchfab-wont-let-me-download). |
 | `--wait` | At a daily limit, wait and carry on instead of stopping. |
 | `--concurrency <n>` | Models in flight at once. Default 3 for Sketchfab → Lepoly, 2 otherwise (at most 4). |
 | `--out <dir>` | Where local copies and the records go. Default `./modelmover-export` (or `./sketchfab-export`, if that's already there from 1.0). |
@@ -110,6 +112,11 @@ Other variables: `MODELMOVER_TOKEN` fixes the app's session secret for automatio
 ```sh
 # Sketchfab → Lepoly, as before
 modelmover migrate --from sketchfab --to lepoly --library my-assets
+
+# Sketchfab (Basic plan) → a folder, including models with downloads off: count, then copy
+modelmover migrate --from sketchfab --to local --to-dir ~/sketchfab-backup --temporarily-downloadable --dry-run
+modelmover migrate --from sketchfab --to local --to-dir ~/sketchfab-backup --temporarily-downloadable
+modelmover restore-downloads   # only if a run said a model was left downloadable
 
 # Back up everything in Lepoly to a folder
 modelmover migrate --from lepoly --to local --to-dir ~/lepoly-backup --yes

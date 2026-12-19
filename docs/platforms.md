@@ -364,6 +364,7 @@ Meshy, Tripo and Rodin are sources only. Meshy names a model after its prompt an
 | Publishing | Never automatic: models arrive as drafts unless you choose to publish |
 | Processing | Polled until Sketchfab reports it succeeded or failed |
 | Download links | Valid about 5 minutes; a new one is requested for each attempt |
+| Models with downloads off | Pro and higher download all their own models. On Basic, Sketchfab gives no file for a model with downloads off; the Beta option **Make them downloadable just for this copy, then switch back** (`--temporarily-downloadable`) switches each one on for its own download and back, and each switch back can use a view-only credit ([how](/help/faq#can-it-copy-models-sketchfab-wont-let-me-download)). Otherwise nothing on Sketchfab is changed. |
 | Retries | Uploads take no idempotency key, so a failed upload isn't resent blindly. If an answer was lost, the next run first looks for the model it may have made. |
 
 Sketchfab's API reference says Basic takes 50 MB per file, while the plans page says 100 MB. The app uses the plans page; Sketchfab's own answer always wins.

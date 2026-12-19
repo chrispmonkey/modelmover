@@ -1265,3 +1265,42 @@ button, .btn, .tab, .chip, .dd { white-space: nowrap; }
   .bar .brand > span:last-child { display: none; }
 }
 @media (max-width: 420px) { .acct-switch { max-width: 80px; } }
+
+/* ---- "Make them downloadable just for this copy, then switch back" (Beta) ---------------------- */
+.window-option .option .d b { color: var(--ink); font-weight: 500; }
+.tag-beta { color: var(--accent-text); }
+.window-status { color: var(--accent-text); font-weight: 500; }
+.window-line { margin: 12px 0 0; }
+.window-line p { margin: 0 0 6px; }
+.window-line .window-ok { color: var(--ready); }
+.window-line .window-open { color: var(--accent-text); }
+.card.is-left-open, .mrow.is-left-open { box-shadow: inset 0 0 0 2px var(--bad); }
+.window-confirm ul { max-height: 160px; overflow: auto; }
+.window-banner {
+  position: sticky; top: 0; z-index: 50;
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px;
+  padding: 12px 16px; background: var(--bad-fill); color: var(--ink);
+  border-bottom: 1px solid var(--bad);
+  background-color: color-mix(in oklch, var(--surface) 88%, var(--bad));
+}
+.window-banner p { margin: 0; flex: 1 1 320px; }
+.window-banner ul { margin: 0; padding-left: 18px; flex: 1 1 100%; }
+.window-banner .meta { color: var(--ink-2); }
+.window-banner.is-ok { background-color: color-mix(in oklch, var(--surface) 88%, var(--ready)); border-bottom-color: var(--ready); }
+.window-banner .notice-actions { margin-top: 0; }
+.window-disclosure { margin: 8px 0 0; padding: 10px 12px; border-radius: var(--r-control); background: var(--fill); color: var(--ink-2); font-size: var(--t-meta); }
+.window-disclosure summary { cursor: pointer; color: var(--ink); font-weight: 500; font-size: var(--t-body); }
+.window-disclosure ul { margin: 6px 0; padding-left: 18px; }
+.window-disclosure li { margin: 0 0 4px; }
+.window-disclosure b { color: var(--ink); font-weight: 500; }
+dialog.confirm .window-disclosure p, dialog.confirm .window-disclosure { font-size: var(--t-meta); }
+dialog.confirm:has(.window-confirm) { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+.window-numbers .window-credits { color: var(--ink); font-weight: 500; }
+.window-numbers .window-leftout, .window-numbers .window-unlicensed { color: var(--bad); }
+.steps { margin-top: 2px; color: var(--ink-2); font-size: var(--t-meta); }
+.window-changes { margin-top: 12px; }
+.window-changes ul { margin: 6px 0; padding-left: 18px; }
+.window-changes li { margin-bottom: 6px; }
+.window-changes li.is-left > a { color: var(--bad); }
+.window-changes .meta { color: var(--ink-2); font-size: var(--t-meta); }
+dialog.confirm:has(.window-confirm) .confirm-actions { position: sticky; bottom: -24px; margin: 0 -24px -24px; padding: 12px 24px; background: var(--surface); border-top: 1px solid var(--line); }

@@ -28,7 +28,7 @@ A few settings have no field in the app and are only on [the command line](/help
 
 ## It's a copy, not a move
 
-Nothing on the source is deleted, changed or unpublished. A model that has already arrived is skipped on the next run, so you can stop and start again at any time.
+Nothing on the source is deleted, changed or unpublished, unless you turn on the Beta option for Sketchfab models with downloads off, which makes each downloadable for a moment and switches it back ([how](/help/faq#can-it-copy-models-sketchfab-wont-let-me-download)). A model that has already arrived is skipped on the next run, so you can stop and start again at any time.
 
 ## Starting from the terminal
 

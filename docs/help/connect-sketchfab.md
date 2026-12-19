@@ -12,7 +12,7 @@ The token can read your models and upload new ones; there are no narrower tokens
 
 ## As a source
 
-The app reads **your own models**, drafts and private ones included, and your collections. Purchases and liked models are not yours to copy and aren't listed. A model whose upload failed processing on Sketchfab has no file to download; its card says "No download on Sketchfab".
+The app reads **your own models**, drafts and private ones included, and your collections. Purchases and liked models are not yours to copy and aren't listed. A model Sketchfab won't hand a file out for says "No download on Sketchfab": on a Basic plan, that is every model whose downloads are turned off (Pro plans and up can download all their own models), and on any plan a model whose upload failed processing. For the first kind, the Beta option **Make them downloadable just for this copy, then switch back** makes each selected model downloadable for a few seconds around its own download, then switches it back. While it is switched anyone who can see it can download it, and each switch back can use a view-only credit: read [how it works](/help/faq#can-it-copy-models-sketchfab-wont-let-me-download) before turning it on. On the command line it is `--temporarily-downloadable`.
 
 Choose the file to copy:
 

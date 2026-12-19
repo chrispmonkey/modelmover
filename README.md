@@ -4,7 +4,7 @@
 
 Move your 3D models between 3D platforms, marketplaces, AI generators, cloud drives and storage: [Sketchfab](https://sketchfab.com), [Lepoly](https://lepoly.com), [Scenario](https://www.scenario.com), [Polycam](https://poly.cam), [echo3D](https://www.echo3d.com), [Fab](https://www.fab.com), [CGTrader](https://www.cgtrader.com), [Autodesk Platform Services](https://aps.autodesk.com), [Hugging Face](https://huggingface.co), [Cesium ion](https://ion.cesium.com), [Meshy](https://www.meshy.ai), [Tripo](https://www.tripo3d.ai), [Hyper3D Rodin](https://hyper3d.ai), Google Drive, Dropbox, [Unity Asset Manager](https://unity.com/products/asset-manager), [Thingiverse](https://www.thingiverse.com), [MyMiniFactory](https://www.myminifactory.com), local folders and S3-compatible storage (AWS S3, Cloudflare R2, Backblaze B2, MinIO). The files go with their names, descriptions, tags, licenses and collections. Any source can go to any destination: a folder to Google Drive, Meshy generations to Lepoly, Thingiverse to a backup on your disk, Sketchfab to Lepoly. Sketchfab → Lepoly was the first pair and has a few extras of its own.
 
-Pick the models in a browser and watch each one travel: downloaded, uploaded, processed and ready. Everything is a copy: nothing on the source is ever deleted, changed or unpublished.
+Pick the models in a browser and watch each one travel: downloaded, uploaded, processed and ready. Everything is a copy: nothing on the source is ever deleted, changed or unpublished, unless you turn on the Beta option **Make them downloadable just for this copy, then switch back** for Sketchfab models with downloads off ([how it works](docs/help/faq.md#can-it-copy-models-sketchfab-wont-let-me-download)).
 
 ![Model Mover's first step: platforms grouped and searchable on each side, popular routes above, and Sketchfab → Lepoly summed up below](docs/start.png)
 
@@ -68,7 +68,7 @@ It offers eight tools:
 | `copy_status` | How a copy is going |
 | `stop_copy` | Stops a copy |
 
-Keys come only from the server's environment or accounts saved with **Remember on this computer** (the settings `source-account` and `destination-account` pick one when several are saved; one saved in the app later works without a restart), never from the conversation, and the same rules hold: nothing on the source is deleted or changed, and nothing is published unless you ask. Set-up for other assistants, keys from a password manager, and an example are in [the MCP guide](docs/help/mcp.md).
+Keys come only from the server's environment or accounts saved with **Remember on this computer** (the settings `source-account` and `destination-account` pick one when several are saved; one saved in the app later works without a restart), never from the conversation, and the same rules hold: nothing on the source is deleted or changed (unless `temporarily_downloadable` is set, Beta: Sketchfab models are made downloadable for a moment each, then switched back), and nothing is published unless you ask. Set-up for other assistants, keys from a password manager, and an example are in [the MCP guide](docs/help/mcp.md).
 
 ## Quick start
 

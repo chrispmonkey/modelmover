@@ -31,11 +31,13 @@ The page is served with a strict Content Security Policy: scripts, styles and co
 
 ## What is written to disk
 
-In the export folder you choose (`./modelmover-export` by default): copies of the models you moved, if you keep them; `transfers.json` and `manifest.json`, which record what moved where (ids and links, no keys); and temporary files while a model is in flight. Delete the folder whenever you like.
+In the export folder you choose (`./modelmover-export` by default): copies of the models you moved, if you keep them; `transfers.json` and `manifest.json`, which record what moved where (ids and links, no keys); `download-window.json`, if you used **Make them downloadable just for this copy**, which records which Sketchfab models were switched and their settings before (no keys); and temporary files while a model is in flight. Delete the folder whenever you like.
 
 ## Copy, not move
 
-Nothing at the source is deleted, changed or unpublished. Deletions at a destination are limited to:
+Nothing at the source is deleted, changed or unpublished, unless you turn on the Beta option **Make them downloadable just for this copy, then switch back**. It changes one setting, for a moment, on Sketchfab models you select that have downloads turned off: each is made downloadable just before its download and switched back right after, and while it is switched anyone who can see it can download it. A record of what was switched, with no key, is kept in `download-window.json` in the export folder until each is back. [How it works](/help/faq#can-it-copy-models-sketchfab-wont-let-me-download).
+
+Deletions at a destination are limited to:
 
 - ones you ask for in the Lepoly library tab, after a confirmation that names what goes;
 - files the app itself wrote, when it copies a model again into the same folder of a bucket, repo or drive (S3, Autodesk Platform Services, Hugging Face, Google Drive, Dropbox) and a file from the last copy is no longer part of the model. Google Drive moves them to the trash, and Dropbox keeps them in Deleted files;

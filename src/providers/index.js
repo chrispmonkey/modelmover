@@ -96,7 +96,7 @@ export const PROVIDERS = {
         { text: 'Under API token, copy the token.' },
         { text: 'Paste it below. It stays in the program running on this computer.' },
       ],
-      scope: 'The token can read your models and upload new ones. The app only reads unless Sketchfab is where models go, and never deletes or unpublishes anything there.',
+      scope: 'The token can read your models, change their settings and upload new ones. The app only reads unless Sketchfab is where models go, or you turn on the Beta “Make them downloadable just for this copy”, which switches a model’s downloads on for a moment and back. It never deletes or unpublishes anything there.',
       help: 'connect-sketchfab',
     },
     create: (config) => new SketchfabProvider(config),

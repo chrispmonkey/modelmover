@@ -305,7 +305,7 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
 
     frame(
       'route',
-      h('div', { class: 'onboard-head' }, h('h1', { tabindex: '-1', text: 'Where are your models going?' }), h('p', { class: 'lede', text: 'Pick where they are now and where the copies go. Nothing on the source is deleted or changed: this app copies, it never moves anything away.' })),
+      h('div', { class: 'onboard-head' }, h('h1', { tabindex: '-1', text: 'Where are your models going?' }), h('p', { class: 'lede', text: 'Pick where they are now and where the copies go. Nothing on the source is deleted, and nothing is changed unless you turn on a Beta option for it: this app copies, it never moves anything away.' })),
       h('div', { class: 'route-popular' }, h('span', { class: 'route-k', text: 'Popular' }), popular),
       h('div', { class: 'route-cols' }, column('from'), h('span', { class: 'route-arrow', 'aria-hidden': 'true', text: '→' }), column('to')),
       summary,
@@ -602,7 +602,7 @@ export async function startOnboarding(root, { session, start = 'from', onDone, o
         'div',
         { class: 'onboard-head' },
         h('h1', { tabindex: '-1', text: 'Before anything moves' }),
-        h('p', { class: 'lede' }, `${from.name} → ${to.name}. A copy, not a move: nothing on ${from.name} is deleted, changed or unpublished. `, helpLink('limits-and-plans', 'About limits')),
+        h('p', { class: 'lede' }, `${from.name} → ${to.name}. A copy, not a move: nothing on ${from.name} is deleted, changed or unpublished${from.id === 'sketchfab' ? ', unless you turn on “Make them downloadable just for this copy”' : ''}. `, helpLink('limits-and-plans', 'About limits')),
       ),
       h('div', { class: 'check' }, body, h('aside', { class: 'check-side' }, practice, h('p', { class: 'hint', text: 'Lists what would be copied, skipped or refused, for every model. Nothing is downloaded or uploaded.' }), next)),
       practiceOut,

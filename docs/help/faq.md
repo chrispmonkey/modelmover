@@ -2,7 +2,41 @@
 
 ## Does it delete anything from the source?
 
-No. Every pair is a copy. Nothing at the source is deleted, changed or unpublished.
+No. Every pair is a copy. Nothing at the source is deleted, changed or unpublished, unless you turn on the Beta option **Make them downloadable just for this copy, then switch back** for Sketchfab models: it makes each one downloadable for a moment and switches it back (see [below](#can-it-copy-models-sketchfab-wont-let-me-download)).
+
+## Can it copy models Sketchfab won't let me download?
+
+Yes, with a **Beta** option you turn on for one copy: **Make them downloadable just for this copy, then switch back** (command line `--temporarily-downloadable`, MCP `temporarily_downloadable: true`). It is the one exception to "nothing on the source is changed", and it is off unless you turn it on.
+
+**Who needs it.** Sketchfab lets owners on **Pro plans and up** download all their own models without making them downloadable ([Sketchfab help](https://help.sketchfab.com/en/articles/16152219-downloading-your-own-3d-models)), and the app always tries that first, so on those plans the option changes nothing. On a free **Basic** plan, Sketchfab only hands out a file for a model that is set to downloadable, so models with downloads turned off show **No download on Sketchfab**.
+
+**What it does, for each selected model with no download, one at a time:**
+
+1. Just before that model's download, checks it is yours, published, public, not for sale in the Store and not already downloadable, and that your account has a view-only credit left (see below). Anything else is never touched.
+2. Writes down in `download-window.json`, in the export folder, what the model's settings were (no key is written), then turns **Downloadable** on.
+3. Waits for Sketchfab to prepare the file, downloads it, and **switches the model back** straight away, whether the download worked or not. It then reads the model again to check it really is back.
+
+Only one model is downloadable at any moment, usually for a few seconds (longer for a large file). The app shows how long each one was, and the run ends with "N switched back, 0 left downloadable".
+
+**What to know first:**
+
+- **While a model is switched, anyone who can see it on Sketchfab can download it**, under its license. A Creative Commons license can't be taken back from someone who downloaded in that moment.
+- Sketchfab needs a license for a downloadable model. A model with none is lent the most restrictive one, CC Attribution-NonCommercial-NoDerivs, for the moment and given its own back after.
+- Sketchfab counts turning downloads off as converting a model to view-only, which uses one of your monthly **view-only credits** (Basic 10, Pro 50, Premium 200; [Sketchfab help](https://help.sketchfab.com/en/articles/16152582)). Each switch back can use one. The confirmation reads your credits and says "Switching back uses up to N view-only credits; this account has M left (renews DATE)". With fewer credits than models, only the first M (in copy order) are switched and the rest stay **No download**, because the app couldn't promise to switch them back.
+- The model's **visibility is never changed**: it stays public, as it already is. Private, password-protected, draft and Store models are never touched.
+- It adds a few seconds per model, and Sketchfab's API doesn't document the downloadable setting as one you can change ([Data API](https://docs.sketchfab.com/data-api/v3/index.html)): if Sketchfab changes it, the option stops working, and the app says so without changing anything.
+- Pausing, stopping, Ctrl+C or closing the app switches back whatever is switched. If the computer crashes, the app switches it back the next time it starts with your Sketchfab account (the page, the terminal and an assistant all say so), or run `modelmover restore-downloads`. A model Sketchfab refuses to switch back is shown in red with a link to its edit page.
+
+The option isn't remembered between copies, so it is never on by accident. A practice run counts the models it would switch and changes nothing.
+
+**Afterwards**, the run's summary lists **Changes made to Sketchfab**: each model with its link, what was changed (Download No → Free → No, and any license lent) and when it was switched back. The same record is kept in `sketchfab-changes.csv` and `sketchfab-changes.json` in the export folder (no keys); the command line prints its path and MCP returns it.
+
+**If anything fails**, the message says what state the model is in now and gives the steps to do it yourself on Sketchfab, with the model's link:
+
+- to switch one back: open its page → **Edit Properties** → **Download**: change **Free** to **No** → **Save Changes** (Sketchfab's [Making your models downloadable](https://help.sketchfab.com/en/articles/16152220));
+- to download one yourself: on Pro and up, **Download 3D Model** on its page; on Basic, **Edit Properties** → **Download: Free** → **Save Changes**, download, then set it back to **No**.
+
+All the cases are in [Troubleshooting: Sketchfab, doing it yourself](/help/troubleshooting#sketchfab-doing-it-yourself).
 
 ## Can I copy models I bought or liked on Sketchfab?
 
@@ -56,7 +90,7 @@ The program in the terminal does the work; the page only shows it. Open the page
 
 ## What if I stop the program?
 
-Run it again: models that arrived are skipped after checking they are still there, and the rest carry on. Where the destination supports it (Lepoly's uploads use idempotency keys), a retry can't create a duplicate.
+If a Sketchfab model was made downloadable for the copy, it is switched back first (or at the next start, if the program couldn't: see [above](#can-it-copy-models-sketchfab-wont-let-me-download)). Run it again: models that arrived are skipped after checking they are still there, and the rest carry on. Where the destination supports it (Lepoly's uploads use idempotency keys), a retry can't create a duplicate.
 
 ## Can I run two copies at once?
 

@@ -111,6 +111,7 @@ export async function startFakes() {
     }
     if (p === '/store/rock.stl') return res.end(brotliCompressSync(files.rockStl)); // stored brotli, no header
     if (p === '/store/thumb.png') return res.end(files.thumb);
+    if (p.startsWith('/store/win/') && windowFile(state.sketchfab.window, p, res)) return;
     if (p === '/store/sf_model.glb') {
       res.writeHead(200, { 'content-length': files.sfGlb.length });
       return res.end(files.sfGlb);
@@ -194,6 +195,10 @@ export async function startFakes() {
       const S = state.sketchfab;
       if (req.headers.authorization !== 'Token sf-token') return json(401, { detail: 'Invalid token.' });
       if (sf === '/me') return json(200, { uid: 'me1', username: 'ann', displayName: 'Ann', account: S.account ?? 'basic', profileUrl: 'https://sketchfab.com/ann' });
+      if (S.window) {
+        const handled = windowRoute(S.window, sf, req, body, url, json, res);
+        if (handled !== false) return handled;
+      }
       if (sf === '/me/models') {
         const user = { uid: 'me1', username: 'ann', displayName: 'Ann', profileUrl: 'https://sketchfab.com/ann' };
         if (url.searchParams.get('sort_by')) return json(200, { results: S.uploads.map((u) => ({ uid: u.uid, name: u.fields.name[0], source: u.fields.source[0], createdAt: u.createdAt })) });
@@ -202,6 +207,7 @@ export async function startFakes() {
         }
         return json(200, {
           results: [
+            ...(S.window ? [...S.window.models.values()].map((m) => windowListing(m, base)) : []),
             { uid: 'm1', name: 'Boat', description: 'A boat', tags: [{ name: 'sea' }, { name: 'NoAI' }], categories: [{ name: 'Cars & Vehicles' }], license: { slug: 'by-nc', label: 'CC Attribution-NonCommercial' }, user, archives: { glb: { size: files.sfGlb.length } }, thumbnails: { images: [{ url: `${base}/store/thumb.png`, width: 1920 }] }, createdAt: '2025-05-05T00:00:00Z', publishedAt: '2025-05-06T00:00:00Z' },
           ],
           next: `${base}/sf/me/models?page=2`,
@@ -422,4 +428,140 @@ export function fakeKeychainSpawn(platform, { behave = () => null } = {}) {
     return child;
   };
   return { spawn, store, calls };
+}
+
+// ---- a Sketchfab that tracks downloadability, for the download window (download-window.js) -------
+
+/**
+ * Turns on the download-window fake: models the owner can't download until they are switched.
+ * models: [{ uid, name, isDownloadable = false, license = 'by' (slug or null), price, isPrivate,
+ *            publishedAt, processing, readyAfter = 0 (polls of /download before the file is there),
+ *            bytes, owner = 'me1', downloadMs = 0 }]
+ * Returns the state the tests read and tune:
+ *   log: every GET, PATCH and download, in order ({ op, uid, body, open }).
+ *   maxOpen: the most models ever downloadable-by-switch at once.
+ *   failOpen: uids whose PATCH to downloadable answers 403.
+ *   failRevert: uid → how many PATCHes back answer 403 before one works (Infinity: never).
+ *   stuck: uids that stay downloadable whatever is PATCHed.
+ *   noLicenseRefused: true → making a model with no license downloadable without one answers 400.
+ *   credits: { remaining, renews_at } (null: the account has no viewOnlyLimit).
+ */
+export function windowFake(sketchfabState, models, options = {}) {
+  const W = {
+    models: new Map(),
+    original: new Map(),
+    log: [],
+    open: new Set(),
+    maxOpen: 0,
+    failOpen: new Set(),
+    failRevert: new Map(),
+    stuck: new Set(),
+    noLicenseRefused: true,
+    credits: { remaining: 10, renews_at: '2027-01-05' },
+    ...options,
+  };
+  for (const m of models) {
+    const model = { isDownloadable: false, license: 'by', price: 0, isPrivate: false, publishedAt: '2025-01-01T00:00:00Z', processing: 'SUCCEEDED', readyAfter: 0, owner: 'me1', downloadMs: 0, ...m, bytes: m.bytes ?? Buffer.from(`glTF-${m.uid}-` + 'w'.repeat(64)), polls: 0 };
+    W.models.set(model.uid, model);
+    W.original.set(model.uid, { isDownloadable: model.isDownloadable, license: model.license });
+  }
+  sketchfabState.window = W;
+  return W;
+}
+
+const LICENSES = { by: 'CC Attribution', 'by-nc': 'CC Attribution-NonCommercial', 'by-nc-nd': 'CC Attribution-NonCommercial-NoDerivs', st: 'Standard', cc0: 'CC0 Public Domain' };
+const licenseObject = (slug) => (slug ? { slug, label: LICENSES[slug] ?? slug } : null);
+
+function windowListing(m, base) {
+  return {
+    uid: m.uid,
+    name: m.name,
+    user: { uid: m.owner, username: m.owner === 'me1' ? 'ann' : 'someone' },
+    isDownloadable: m.isDownloadable,
+    // /me/models gives archive sizes only for what can be downloaded, like the real one appears to.
+    archives: m.isDownloadable ? { glb: { size: m.bytes.length } } : {},
+    license: licenseObject(m.license),
+    isPrivate: m.isPrivate,
+    price: m.price || null,
+    publishedAt: m.publishedAt,
+    createdAt: '2025-01-01T00:00:00Z',
+    thumbnails: { images: [{ url: `${base}/store/thumb.png`, width: 480 }] },
+  };
+}
+
+function windowRoute(W, sf, req, body, url, json, res) {
+  let m;
+  if (sf === '/me/account' && W.accountFails) return json(403, { detail: 'Account details are unavailable.' });
+  if (sf === '/me/account') return json(200, { account: 'basic', ...(W.credits ? { viewOnlyLimit: { type: 'view_only', ...W.credits } } : {}) });
+  if ((m = sf.match(/^\/models\/([\w-]+)$/)) && W.models.has(m[1])) {
+    const model = W.models.get(m[1]);
+    if (req.method === 'GET') {
+      W.log.push({ op: 'get', uid: model.uid });
+      return json(200, {
+        uid: model.uid,
+        name: model.name,
+        user: { uid: model.owner },
+        isDownloadable: model.isDownloadable,
+        license: licenseObject(model.license),
+        price: model.price,
+        isPrivate: model.isPrivate,
+        isProtected: false,
+        publishedAt: model.publishedAt,
+        viewerUrl: `https://sketchfab.com/3d-models/${model.uid}`,
+        status: { processing: model.processing },
+      });
+    }
+    if (req.method === 'PATCH') {
+      if (!String(req.headers['content-type']).startsWith('application/json')) return json(415, { detail: 'JSON only in this fake.' });
+      const fields = JSON.parse(body.toString() || '{}');
+      W.log.push({ op: 'patch', uid: model.uid, body: fields, open: W.open.size });
+      if (fields.isDownloadable === true) {
+        if (W.failOpen.has(model.uid)) return json(403, { detail: 'You do not have permission to perform this action.' });
+        if (W.noLicenseRefused && !model.license && !fields.license) return json(400, { license: ['A license is required for downloadable models.'] });
+      }
+      if (fields.isDownloadable === false && W.failRevert.get(model.uid) > 0) {
+        W.failRevert.set(model.uid, W.failRevert.get(model.uid) - 1);
+        return json(403, { detail: 'Upload limit reached: no view-only credits left.' });
+      }
+      if ('license' in fields) model.license = fields.license;
+      if (typeof fields.isDownloadable === 'boolean' && !(W.stuck.has(model.uid) && fields.isDownloadable === false)) {
+        model.isDownloadable = fields.isDownloadable;
+        if (fields.isDownloadable === false && W.credits && W.creditsCharged !== false) W.credits.remaining--;
+      }
+      const switched = model.isDownloadable && !W.original.get(model.uid).isDownloadable;
+      if (switched) W.open.add(model.uid);
+      else W.open.delete(model.uid);
+      W.maxOpen = Math.max(W.maxOpen, W.open.size);
+      res.writeHead(204);
+      return res.end();
+    }
+  }
+  if ((m = sf.match(/^\/models\/([\w-]+)\/download$/)) && W.models.has(m[1])) {
+    const model = W.models.get(m[1]);
+    W.log.push({ op: 'links', uid: model.uid, downloadable: model.isDownloadable });
+    if (!model.isDownloadable) return json(400, { detail: 'Model is not downloadable.' });
+    if (model.polls++ < model.readyAfter) return json(400, { detail: 'Model is not downloadable.' });
+    const base = `http://${req.headers.host}`;
+    return json(200, { glb: { url: `${base}/store/win/${model.uid}.glb`, size: model.bytes.length, expires: 300 } });
+  }
+  return false;
+}
+
+/** The window fake's file links (/store/win/<uid>.glb): served while the model is downloadable. */
+export function windowFile(W, path, res) {
+  const m = path.match(/^\/store\/win\/([\w-]+)\.glb$/);
+  if (!m || !W?.models.has(m[1])) return false;
+  const model = W.models.get(m[1]);
+  W.log.push({ op: 'file', uid: model.uid, downloadable: model.isDownloadable });
+  const send = () => {
+    if (model.failDownload) {
+      res.writeHead(500);
+      return res.end('boom');
+    }
+    res.writeHead(200, { 'content-length': model.bytes.length });
+    res.end(model.bytes);
+  };
+  if (model.downloadMs) setTimeout(send, model.downloadMs);
+  else send();
+  return true;
 }

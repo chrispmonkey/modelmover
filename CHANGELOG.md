@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- **Beta: Make them downloadable just for this copy, then switch back.** Copies from Sketchfab can include your models whose downloads are off (on a Basic plan, Sketchfab won't hand out their files otherwise). Each selected model is made downloadable just before its own download and switched back right after, one at a time, then read again to check. The app shows how long each was downloadable and ends with "N switched back, 0 left downloadable". Off by default and asked for each copy, with a confirmation that names the count: the app's checkbox, `--temporarily-downloadable` on the command line, `temporarily_downloadable` for `plan_copy` and `start_copy` (MCP). Only published, public, unpriced models you own are switched, while a view-only credit is left; models with no license are lent CC BY-NC-ND for the moment. A record with no key (`download-window.json`) lets pause, stop, Ctrl+C, closing the app and a crash all end with the model switched back, at the latest the next time the app, the command line or the MCP server starts with your Sketchfab account; `modelmover restore-downloads` and the MCP tool `restore_downloads` do it on request. "A copy, not a move" now says "unless you turn on …" wherever it is promised.
+
 ### Security
 - The app now needs a session secret, as Jupyter and code-server do: a new random one each start, printed only inside the link the terminal shows and opens (`http://localhost:4949/?token=…`). Opening it sets an `HttpOnly`, `SameSite=Strict` cookie (one per port) and takes the token out of the address bar. Every `/api/` route answers 401 `NO_SESSION` without it (or a Bearer token, for scripts), and the page says to open the terminal's link. `MODELMOVER_TOKEN` fixes the secret for automation. Restart the app after updating; old tabs and bookmarks then ask for the new link.
 

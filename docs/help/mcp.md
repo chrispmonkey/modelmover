@@ -1,6 +1,6 @@
 # Using Model Mover from an AI assistant (MCP)
 
-Model Mover can run as an [MCP](https://modelcontextprotocol.io) server, so an assistant such as Claude, Cursor or VS Code's Copilot can list your models, plan a copy and run it for you. It is the same engine as the app and the command line: copies never delete or change anything on the source, and new models arrive as drafts, unpublished or private unless you ask otherwise.
+Model Mover can run as an [MCP](https://modelcontextprotocol.io) server, so an assistant such as Claude, Cursor or VS Code's Copilot can list your models, plan a copy and run it for you. It is the same engine as the app and the command line: copies never delete or change anything on the source (unless you ask for the Beta `temporarily_downloadable`, which switches Sketchfab models' downloads on for a moment each, then back), and new models arrive as drafts, unpublished or private unless you ask otherwise.
 
 ## What the assistant can do
 
@@ -11,9 +11,10 @@ Model Mover can run as an [MCP](https://modelcontextprotocol.io) server, so an a
 | `list_models` | The models on one platform, in pages | No |
 | `get_sketchfab_scene` | A Sketchfab model's 3D settings (camera, background, lights, effects, materials) in Model Mover's scene format, `modelmover/scene@1` | No |
 | `plan_copy` | The practice run: what would be copied, skipped or refused, and what each field becomes | No |
-| `start_copy` | Starts a copy in the background and returns a job id, or waits for it with progress (`wait_seconds`) | Yes: adds models to the destination |
+| `start_copy` | Starts a copy in the background and returns a job id, or waits for it with progress (`wait_seconds`) | Yes: adds models to the destination. With `temporarily_downloadable: true` (Beta, off by default), also switches Sketchfab models' downloads on for a moment each, then back |
 | `copy_status` | How a copy is going, with each failure and what to do about it | No |
 | `stop_copy` | Stops a copy after the models on their way. Run it again later to carry on | No |
+| `restore_downloads` | Switches back any Sketchfab model a copy left downloadable, and says which it couldn't | Yes: switches Sketchfab models back to not downloadable |
 
 The server tells the assistant to run `plan_copy` and show you the result before calling `start_copy`. Most assistants also ask you before running a tool that changes something.
 
@@ -81,6 +82,10 @@ An account saved in the app after the server started works without a restart: wh
 Cancelling a call (most assistants have a stop button) is the same as `stop_copy` for a `start_copy` that is waiting: the models on their way finish or are left before anything is written for them, what arrived stays, and nothing is deleted. Cancelling a `copy_status` wait only stops waiting; the copy carries on. A cancelled call gets no answer, as MCP says.
 
 Each tool declares the shape of what it returns (`outputSchema`), and returns it as structured content with the same JSON as text for older assistants. MCP's experimental *tasks* aren't offered: `start_copy` and `copy_status` already work that way.
+
+## Sketchfab models with downloads off (Beta)
+
+`plan_copy` and `start_copy` take `temporarily_downloadable` (a boolean, off by default). With it, `plan_copy` counts the models it would switch (`totals.temporary`) and changes nothing, and `start_copy` makes each one downloadable just before its download and switches it back right after, as the app does ([how it works](/help/faq#can-it-copy-models-sketchfab-wont-let-me-download)). The tool's description tells the assistant to say how many models and that anyone could download each one while it is switched before using it. `plan_copy` also returns `downloadWindow`: what it changes on the Sketchfab account (`disclosure`), the credits left against those it may use, the models that would stay "No download" for lack of credits and those that would be lent CC BY-NC-ND. `copy_status` has `downloadWindow` too: how many switched back, any left downloadable with the steps to switch each back by hand, how long each was open, and `changes`, the record kept in `sketchfab-changes.csv` (`record` is its path). Anything an earlier run left switched is switched back before the next copy, and when the server starts or closes it says so on stderr; `restore_downloads` does it on request.
 
 ## Records and starting again
 

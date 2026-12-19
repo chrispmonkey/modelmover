@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline/promises';
 import { PROVIDERS, createProvider } from './providers/index.js';
 import { Transfer } from './transfer.js';
 import { formatBytes } from './util.js';
+import { DISCLOSURE, DownloadWindow, guardSignals, readCredits, seconds, switchBackSteps, switchPlan } from './download-window.js';
 
 /** A mistake in the command: exit code 2, and the message says what to change. */
 export class UsageError extends Error {
@@ -320,6 +321,67 @@ export function concurrencyOf(value, fallback) {
   return Math.min(n, 4);
 }
 
+// ---- the download window (Beta: --temporarily-downloadable) -------------------------------------
+
+/** What the flag does, said before anything is copied (Beta): the same words as the app and MCP. */
+export const WINDOW_WARNING = DISCLOSURE;
+
+/**
+ * Before the y/N: what it changes on Sketchfab, then the credits it may use against those left and
+ * the models that would be lent a license. models: [{ name, license }] in copy order.
+ * Resolves with { lines, plan }.
+ */
+export async function windowDisclosure(models, client) {
+  const plan = switchPlan(models, await readCredits(client));
+  return { plan, lines: ['Beta: ' + DISCLOSURE[0], ...DISCLOSURE.slice(1).map((l) => `  ${l}`), '', ...plan.lines] };
+}
+
+/**
+ * Before a run from Sketchfab: switches back what an earlier run left downloadable (a crash, Ctrl+C,
+ * a failed switch back), and says so on stderr. Resolves with the result, or null when nothing was left.
+ */
+export async function recoverWindow(stateDir, client, { log = (text) => process.stderr.write(`${text}\n`) } = {}) {
+  const win = DownloadWindow.for(stateDir, { client });
+  const pending = await win.pending();
+  if (!pending.length) return null;
+  log(`An earlier run left ${pending.length === 1 ? '1 Sketchfab model' : `${pending.length} Sketchfab models`} downloadable. Switching ${pending.length === 1 ? 'it' : 'them'} back…`);
+  const result = await win.restoreAll();
+  const back = result.restored.length;
+  if (back) log(`Switched back ${back === 1 ? '1 model' : `${back} models`}: ${result.restored.map((r) => r.name).join(', ')}.`);
+  for (const f of result.failed) log(`! ${f.name} is still downloadable on Sketchfab (${f.error}). ${f.steps}`);
+  return result;
+}
+
+/** One line for the end of a run: how many were switched and switched back, and any left. */
+export function windowSummary(stats) {
+  if (!stats || (!stats.switched && !stats.leftDownloadable)) return [];
+  const lines = [`${stats.restored} switched back, ${stats.leftDownloadable} left downloadable.${stats.longestMs !== null ? ` Each was downloadable for ${seconds(stats.averageMs)} on average (longest ${seconds(stats.longestMs)}).` : ''}`];
+  for (const u of stats.unrestored ?? []) lines.push(`! ${u.name} is still downloadable on Sketchfab (${u.error}). ${u.steps ?? switchBackSteps({ uid: u.uid, url: u.editUrl })}`);
+  if (stats.switched && stats.record) lines.push(`Record of every change made to Sketchfab: ${stats.record}`);
+  return lines;
+}
+
+/** A progress line for a model's download window, or null for the quiet stages. */
+export function windowLine(item) {
+  if (item.window === 'opening') return `  ↺ ${item.name}: opening download…`;
+  if (item.window === 'closing') return `  ↺ ${item.name}: switching back…`;
+  if (item.window === 'closed') return `  ↺ ${item.name}: switched back after ${seconds(item.exposedMs)}`;
+  if (item.window === 'left-open') return `  ! ${item.name}: still downloadable on Sketchfab. ${item.leftDownloadable?.steps ?? `Switch it back at ${item.leftDownloadable?.editUrl}`}`;
+  return null;
+}
+
+/** `modelmover restore-downloads`: switches back every model the journal in --out says is left. */
+export async function runRestoreDownloads(stateDir, client) {
+  const win = DownloadWindow.for(stateDir, { client });
+  const pending = await win.pending();
+  if (!pending.length) {
+    console.log(`Nothing to switch back: no model made downloadable by Model Mover is left (${win.path}).`);
+    return 0;
+  }
+  const result = await recoverWindow(stateDir, client, { log: (text) => console.log(text) });
+  return result.failed.length ? 1 : 0;
+}
+
 // ---- commands --------------------------------------------------------------------------------
 
 const tty = () => process.stdout.isTTY;
@@ -404,6 +466,7 @@ function printDryRun(report) {
   if (report.dropped?.length) console.log(dim(`\nStays behind (no place for it): ${report.dropped.join(', ')}`));
   const t = report.totals;
   console.log(`\n${t.transfer} would be copied${t.bytes ? ` (${formatBytes(t.bytes)})` : ''}, ${t.skip} already there, ${t.fail} can’t go. Nothing was downloaded or uploaded.`);
+  if (t.temporary) console.log(`${t.temporary} of them would be made downloadable on Sketchfab for a moment each, then switched back. A practice run changes nothing.`);
 }
 
 /**
@@ -431,7 +494,14 @@ export async function prepareTransfer(pair, args, { env = process.env, log } = {
   let models = await source.listModels();
   models = chooseModels(models, args.models);
   const transfer = new Transfer({ source, destination, stateDir: args.out, concurrency });
-  const options = { format, mapCollections: args['no-collections'] !== true, includeTags: args['no-tags'] !== true, ...(pair.to === 'sketchfab' ? { publish: args.publish === true, private: args.private === true } : {}) };
+  if (args['temporarily-downloadable'] === true && pair.from !== 'sketchfab') throw new UsageError('--temporarily-downloadable is for copies from Sketchfab.');
+  const options = {
+    format,
+    mapCollections: args['no-collections'] !== true,
+    includeTags: args['no-tags'] !== true,
+    ...(pair.to === 'sketchfab' ? { publish: args.publish === true, private: args.private === true } : {}),
+    ...(args['temporarily-downloadable'] === true ? { temporarilyDownloadable: true } : {}),
+  };
   return { source, destination, library, models, transfer, options, dryRun };
 }
 
@@ -439,19 +509,40 @@ export async function prepareTransfer(pair, args, { env = process.env, log } = {
 export async function runTransfer(pair, args, env = process.env) {
   const { source, destination, library, models, transfer, options, dryRun } = await prepareTransfer(pair, args, { env });
 
+  if (source.id === 'sketchfab') await recoverWindow(args.out, source.client);
+  if (options.temporarilyDownloadable && !dryRun) guardSignals();
   console.log(`\n${bold(where(source))} → ${bold(library ? `${library.name} in ${destination.name}` : where(destination))}`);
   if (destination.plan?.name) console.log(dim(`${destination.name} ${destination.plan.name} plan.`));
   const report = await transfer.dryRun(models, options);
   const todo = report.models.filter((m) => m.action === 'transfer');
+  const byId = new Map(models.map((m) => [String(m.sourceId), m]));
+  const toSwitch = options.temporarilyDownloadable ? report.models.filter((r) => r.temporary).map((r) => ({ name: r.name, license: byId.get(String(r.sourceId))?.license ?? null })) : [];
   if (dryRun) {
     console.log('');
     printDryRun(report);
+    if (toSwitch.length) {
+      console.log('');
+      for (const line of (await windowDisclosure(toSwitch, source.client)).lines) console.log(line);
+    }
     return 0;
   }
   console.log(`${models.length} models, ${todo.length} to copy${report.totals.bytes ? ` (${formatBytes(report.totals.bytes)})` : ''}, ${report.totals.skip} already there, ${report.totals.fail} can’t go.`);
-  console.log(dim(`A copy, not a move: nothing on ${source.name} is deleted, changed or unpublished.`));
+  let plan = null;
+  if (options.temporarilyDownloadable) {
+    console.log(dim(`Nothing on ${source.name} is deleted or unpublished. ${report.totals.temporary ? `Up to ${report.totals.temporary} models will be made downloadable for a moment each.` : 'No selected model needs to be made downloadable.'}`));
+    if (report.totals.temporary) {
+      const disclosure = await windowDisclosure(toSwitch, source.client);
+      plan = disclosure.plan;
+      console.log('');
+      for (const line of disclosure.lines) console.log(line);
+      console.log('');
+    }
+  } else {
+    console.log(dim(`A copy, not a move: nothing on ${source.name} is deleted, changed or unpublished${report.totals.fail ? ' (add --temporarily-downloadable to copy models Sketchfab won’t let you download)' : ''}.`));
+  }
   if (!todo.length) return report.totals.fail ? 1 : 0;
-  if (!args.yes && process.stdin.isTTY && !(await confirm(`Copy ${todo.length} models? [y/N] `))) {
+  const switching = plan?.switching ? `, making up to ${plan.switching} downloadable for a moment each` : '';
+  if (!args.yes && process.stdin.isTTY && !(await confirm(`Copy ${todo.length} models${switching}? [y/N] `))) {
     console.log('Nothing copied.');
     return 1;
   }
@@ -460,8 +551,14 @@ export async function runTransfer(pair, args, env = process.env) {
   const width = String(models.length).length;
   let finished = 0;
   const seen = new Map();
+  const windowSeen = new Map();
   transfer.on('items', (items) => {
     for (const item of items) {
+      if (item.window && windowSeen.get(item.key) !== item.window) {
+        windowSeen.set(item.key, item.window);
+        const line = windowLine(item);
+        if (line) console.log(dim(line));
+      }
       if (seen.get(item.key) === item.stage) continue;
       seen.set(item.key, item.stage);
       if (!['done', 'skipped', 'failed'].includes(item.stage)) continue;
@@ -504,6 +601,7 @@ export async function runTransfer(pair, args, env = process.env) {
     if (e?.waits && !args.wait) console.log(dim('Add --wait to keep going by itself, or run the same command again later.'));
   }
   if (run.collections?.made?.length) console.log(dim(`Collections: ${run.collections.made.map((m) => (Number.isFinite(m.models) ? `${m.name} (${m.models})` : m.name)).join(', ')}`));
+  for (const line of windowSummary(run.downloadWindow)) console.log(line);
   console.log(dim(`Records: ${resolve(args.out, 'transfers.json')}`));
-  return c.failed || run.blocked ? 1 : 0;
+  return c.failed || run.blocked || run.downloadWindow?.leftDownloadable ? 1 : 0;
 }

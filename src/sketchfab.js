@@ -48,6 +48,11 @@ export function normalizeModel(model) {
     thumbnailLarge: pickThumbnail(model.thumbnails, 1920),
     archives,
     available: Object.keys(archives).length > 0,
+    // Whether Sketchfab lets anyone download it (its "Download" setting). Not the same as `available`:
+    // on Pro plans and up the owner can download their own models either way.
+    isDownloadable: model.isDownloadable === true,
+    // Listed for sale in the Store: never made downloadable by the Beta option.
+    forSale: Number(model.price) > 0 || ['st', 'ed'].includes(model.license?.slug),
   };
 }
 
@@ -114,9 +119,46 @@ export class Sketchfab {
     return models;
   }
 
+  /**
+   * Sends JSON (PATCH /v3/models/{uid} takes it, as Sketchfab's own Python example does:
+   * https://sketchfab.com/developers/data-api/v3/python). Resolves with the parsed body, or null.
+   */
+  async send(method, path, body, { signal } = {}) {
+    const response = await fetchWithRetry(
+      'Sketchfab',
+      this.base + path,
+      { method, headers: { authorization: `Token ${this.token}`, accept: 'application/json', 'content-type': 'application/json' }, body: JSON.stringify(body) },
+      { parseError, signal },
+    );
+    const text = await response.text();
+    return text ? JSON.parse(text) : null;
+  }
+
+  /** One model's details (GET /v3/models/{uid}), read with the token so nothing cached is seen. */
+  model(uid, { signal } = {}) {
+    return this.get(`/models/${encodeURIComponent(uid)}`, { signal });
+  }
+
+  /** The plan's limits (GET /v3/me/account), among them viewOnlyLimit: { remaining, renews_at }. */
+  account({ signal } = {}) {
+    return this.get('/me/account', { signal });
+  }
+
+  /** Changes a model's fields (PATCH /v3/models/{uid}, JSON). Only the download window calls it. */
+  patchModel(uid, fields, { signal } = {}) {
+    return this.send('PATCH', `/models/${encodeURIComponent(uid)}`, fields, { signal });
+  }
+
   /** Signed URLs (valid about 5 minutes) for every archive of a model the owner can download. */
   async downloadLinks(uid, { signal } = {}) {
-    const links = await this.get(`/models/${uid}/download`, { signal });
+    let links;
+    try {
+      links = await this.get(`/models/${uid}/download`, { signal });
+    } catch (error) {
+      // "400 Bad Request. Model is not downloadable." (the Data API reference)
+      if (error.status === 400) error.code = 'NOT_DOWNLOADABLE';
+      throw error;
+    }
     const result = {};
     for (const [format, value] of Object.entries(links)) {
       if (value && typeof value === 'object' && value.url) result[format] = { url: value.url, size: value.size ?? null };

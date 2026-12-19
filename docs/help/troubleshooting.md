@@ -25,11 +25,51 @@ Sketchfab's download links last about five minutes, and Lepoly's fifteen. The ap
 
 | You see | What it means |
 | --- | --- |
-| "No download on Sketchfab" | Sketchfab has no processed file for that model, often because its upload failed processing. Re-upload it on Sketchfab, or upload the original by hand. |
+| "No download on Sketchfab" | Sketchfab won't hand out a file for that model: its downloads are turned off and your plan is Basic (Pro plans and up can download their own models), or its upload failed processing. Turn on the Beta option **Make them downloadable just for this copy, then switch back** ([how](/help/faq#can-it-copy-models-sketchfab-wont-let-me-download)), make it downloadable yourself, or re-upload it. |
+| "No view-only credits left" | Switching a model back uses a Sketchfab view-only credit, and none is left this month, so the app didn't switch it. | Wait for the date given, when Sketchfab renews them, and retry. |
+| "Can't make it downloadable: …" (Store, private, draft, still processing) | The Beta option only switches your published, public models that aren't for sale. Nothing was changed. | Download it on Sketchfab yourself, if you can. |
+| "Sketchfab is still preparing the file" | The model was switched and back, but Sketchfab hadn't made the file within two minutes. | Retry later: it is switched again just for its download. |
 | `ingest.*` failures from Lepoly | Lepoly couldn't read the file. Try another format for that model; GLB is the most reliable. |
 | Sketchfab processing failed | Sketchfab couldn't read the file. Try another format from the source. |
 | "Lepoly is processing" for a long time | Large models take a while. The next run picks it up where it is. |
 | A model is skipped | It is already at the destination. Delete it there to copy it again. |
+
+## A Sketchfab model is still downloadable
+
+When the Beta option **Make them downloadable just for this copy** can't switch a model back (Sketchfab refused five times, the network went, the computer crashed), the app says so in red at the top of the page, in the terminal and to an assistant, with a link to the model's edit page. It keeps a record in `download-window.json` in the export folder, and switches the model back by itself the next time it starts with your Sketchfab account.
+
+To switch it back now: press **Switch them back now** in the app, run `modelmover restore-downloads` (with the same `--out`), or do it on Sketchfab: see [doing it yourself](#sketchfab-doing-it-yourself) below.
+
+## Sketchfab: doing it yourself
+
+Every message about **Make them downloadable just for this copy** says what state the model is in now and links here. These are the steps on Sketchfab itself; the menu names come from Sketchfab's help, [Making your models downloadable](https://help.sketchfab.com/en/articles/16152220). The message gives each model's own page, `https://sketchfab.com/3d-models/<id>`.
+
+**To switch a model back (Download: No):**
+
+1. Open the model's page on Sketchfab.
+2. Click **Edit Properties**.
+3. Under **Download**, change **Free** back to **No**.
+4. If the change record says its license was **lent** (it had none), set **License** back to none if Sketchfab lets you. If it doesn't, leave it: once Download is No, the license grants nothing.
+5. Click **Save Changes**.
+
+Setting Download back to No uses one view-only credit ([Sketchfab's credit system](https://help.sketchfab.com/en/articles/16152582)). With none left, Sketchfab won't take the change until your credits renew; the model stays downloadable until then. Or press **Switch them back now** in the app, or run `modelmover restore-downloads`; both read the model first and change only what differs.
+
+**To download a model yourself** (one Model Mover left as it was):
+
+- **Pro and up:** open the model's page and use **Download 3D Model**. Sketchfab lets owners on these plans download all their own models ([Downloading your own 3D models](https://help.sketchfab.com/en/articles/16152219)).
+- **Basic:** open the model's page → **Edit Properties** → **Download: Free** (choose a license) → **Save Changes**, download it, then **Edit Properties** → **Download: No** → **Save Changes** (that uses a view-only credit).
+- **Private or password-protected** models can be downloaded only on Pro and up. **Drafts** must be published first. **Store** models: as the seller you can download your own.
+
+**What each message means:**
+
+| The message says | Now | What to do |
+| --- | --- | --- |
+| "No view-only credits left" or "already switched N models, one per view-only credit" | Unchanged, not downloadable | Wait for the renewal date it gives and retry, or download it yourself (above) |
+| "Couldn't read how many view-only credits" | Unchanged, not downloadable | Retry; check you're online and the token works |
+| "Private", "Password-protected", "draft", "for sale on the Sketchfab Store" | Unchanged: Model Mover never changes visibility or Store models | Download it yourself as above |
+| "Sketchfab wouldn't…" / "didn't have the file ready" … "Now: switched back" | Switched back, as before | Retry later, or download it yourself |
+| "Now: STILL DOWNLOADABLE" | Downloadable by anyone signed in who can see it | Switch it back now: steps above |
+
 
 ## Connecting
 

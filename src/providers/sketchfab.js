@@ -134,7 +134,7 @@ export class SketchfabProvider {
           attribution: user.displayName || user.username ? `${user.displayName || user.username}${user.profileUrl ? ` (${user.profileUrl})` : ''}` : this.account.name,
           visibility: model.isPrivate ? 'private' : model.publishedAt ? 'public' : 'draft',
           ownerId,
-          extra: { faceCount: model.faceCount, vertexCount: model.vertexCount, animationCount: model.animationCount, available: model.available, thumbnailSmall: model.thumbnail },
+          extra: { faceCount: model.faceCount, vertexCount: model.vertexCount, animationCount: model.animationCount, available: model.available, forSale: model.forSale, thumbnailSmall: model.thumbnail },
         }),
       );
       this.ownUids.add(model.uid);

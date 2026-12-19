@@ -32,7 +32,8 @@ import { randomUUID } from 'node:crypto';
 import { PROVIDERS } from './providers/index.js';
 import { ENV_CREDENTIALS, ENV_KEY_NAMES } from './server.js';
 import { withSavedKeys } from './keychain.js';
-import { UsageError, connectSource, pickPair, prepareTransfer, useSavedAccounts } from './cli.js';
+import { UsageError, connectSource, pickPair, prepareTransfer, recoverWindow, useSavedAccounts } from './cli.js';
+import { DISCLOSURE, DownloadWindow, FIX_HELP, guardSignals, readCredits, switchBackSteps, switchPlan } from './download-window.js';
 import { Sketchfab } from './sketchfab.js';
 import { formatBytes } from './util.js';
 import { SCENE_FORMAT, fromSketchfabOptions } from '../web/sketchfab-scene.js';
@@ -94,6 +95,12 @@ const sourceIds = platformIds.filter((id) => PROVIDERS[id].capabilities.source);
 const destinationIds = platformIds.filter((id) => PROVIDERS[id].capabilities.destination);
 const SKETCHFAB_UID = /^[a-f0-9]{32}$/i;
 const accountSetting = (side) => ({ type: 'string', description: SETTINGS[`${side}-account`][1] });
+const temporarilySchema = {
+  type: 'boolean',
+  default: false,
+  description:
+    'Beta, Sketchfab source only. Changes the source for a moment: each selected model Sketchfab won\'t let the owner download is made downloadable just before its own download and switched back right after (one at a time, usually seconds each). While switched, anyone who can see the model on Sketchfab can download it. Never touches store, private, password-protected or draft models, or ones already downloadable; each switch back uses a Sketchfab view-only credit on plans that count them. Off unless the user explicitly asks for it after being told this. ' + DISCLOSURE.join(' '),
+};
 const modelsSchema = { type: 'array', items: { type: 'string' }, description: 'Only these models, by id or exact name (from list_models). All of them when left out.', maxItems: 1000 };
 
 // ---- what each tool returns (outputSchema) ------------------------------------------------------
@@ -123,12 +130,17 @@ const copySchema = (more = {}, optionalMore = []) =>
       startedAt: T.strOrNull,
       finishedAt: T.strOrNull,
       blocked: { type: 'string', description: 'Why the copy stopped at a limit, and what to do.' },
+      downloadWindow: {
+        type: 'object',
+        description: 'With temporarily_downloadable: how many models were made downloadable for a moment and switched back, how long they were downloadable, and any left downloadable (with the Sketchfab page to switch each back; restore_downloads retries).',
+      },
+      recovered: { type: 'object', description: 'Models an earlier run left downloadable on Sketchfab, switched back before this copy started: { restored, failed }.' },
       failed: { type: 'array', items: shape({ name: T.str, error: T.str }), description: 'Up to 50 failed models, each with what to do about it.' },
       error: T.str,
       stoppedBy: { type: 'string', description: '"cancelled" when the request that waited for it was cancelled.' },
       records: { type: 'string', description: 'The file that records what went where.' },
     },
-    ['blocked', 'failed', 'error', 'stoppedBy', ...optionalMore],
+    ['blocked', 'failed', 'error', 'stoppedBy', 'downloadWindow', 'recovered', ...optionalMore],
   );
 
 export const OUTPUT_SCHEMAS = {
@@ -191,14 +203,28 @@ export const OUTPUT_SCHEMAS = {
     {
       from: sideSchema,
       to: { ...sideSchema, properties: { ...sideSchema.properties, library: T.str } },
-      totals: shape({ models: T.int, transfer: T.int, skip: T.int, fail: T.int, bytes: T.num }, ['bytes']),
+      totals: shape({ models: T.int, transfer: T.int, skip: T.int, fail: T.int, bytes: T.num, temporary: { type: 'integer', description: 'With temporarily_downloadable: how many would be made downloadable for a moment. A practice run changes nothing.' } }, ['bytes', 'temporary']),
       fields: { type: 'object', description: 'For each field: how many are kept, changed, moved, put in model.json or left behind, and what it becomes.', additionalProperties: { type: 'object' } },
       staysBehind: T.strings,
       models: { type: 'array', items: shape({ id: T.str, name: T.str, sizeBytes: { type: ['number', 'null'] }, action: { type: 'string', enum: ['copy', 'skip', 'refuse'] }, reason: T.strOrNull, warnings: T.strings }) },
       more: { type: 'integer', description: 'How many models past the first 200 are not listed.' },
+      leftDownloadable: { type: 'array', items: { type: 'object' }, description: 'Models an earlier run left downloadable on Sketchfab: call restore_downloads.' },
+      downloadWindow: shape(
+        {
+          disclosure: { ...T.strings, description: 'What temporarily_downloadable changes on the Sketchfab account. Tell the user all of it before using it.' },
+          count: T.int,
+          credits: { type: ['object', 'null'], description: 'The account\'s view-only credits: { remaining, renewsAt }, or null when unknown.' },
+          creditsError: T.strOrNull,
+          switching: { type: 'integer', description: 'How many would be switched: at most one per credit left, the first in copy order.' },
+          leftOut: { ...T.strings, description: 'Models that would stay "No download" for lack of credits.' },
+          unlicensed: { ...T.strings, description: 'Models with no license: each is lent CC BY-NC-ND for its moment, which anyone who downloads it then keeps.' },
+          lines: { ...T.strings, description: 'The same, in sentences to show the user.' },
+        },
+        [],
+      ),
       note: T.str,
     },
-    ['more'],
+    ['more', 'leftDownloadable', 'downloadWindow'],
   ),
   start_copy: copySchema({ job_id: T.str, next: T.str }),
   copy_status: {
@@ -208,6 +234,11 @@ export const OUTPUT_SCHEMAS = {
     ],
   },
   stop_copy: copySchema({ job_id: T.str, note: T.str }),
+  restore_downloads: shape({
+    restored: { type: 'array', items: shape({ uid: T.str, name: T.str }) },
+    failed: { type: 'array', items: shape({ uid: T.str, name: T.str, editUrl: T.str, error: T.strOrNull, steps: { type: 'string', description: 'How the user can switch it back by hand on Sketchfab.' } }, ['error', 'steps']) },
+    note: T.str,
+  }),
 };
 // outputSchema's root must be an object schema: copy_status's two shapes go under it.
 OUTPUT_SCHEMAS.copy_status = { type: 'object', ...OUTPUT_SCHEMAS.copy_status };
@@ -279,6 +310,7 @@ export const TOOLS = [
         to: { type: 'string', enum: destinationIds, description: 'Where the copies go.' },
         models: modelsSchema,
         settings: settingsSchema,
+        temporarily_downloadable: { ...temporarilySchema, description: 'Count the models start_copy with temporarily_downloadable would make downloadable for a moment. The practice run itself changes nothing.' },
       },
       required: ['from', 'to'],
       additionalProperties: false,
@@ -288,7 +320,7 @@ export const TOOLS = [
   {
     name: 'start_copy',
     title: 'Copy models',
-    description: 'Starts copying models from one platform to another, in the background, and returns a job id; follow it with copy_status. With wait_seconds, it answers when the copy is over or that time is up, sending progress if the call has a progressToken; cancelling that call stops the copy as stop_copy does. A copy, never a move: nothing on the source is deleted or changed. Models already copied by an earlier run are skipped, so running it again is safe. New models arrive as drafts, unpublished or private unless settings.publish is true. Only one copy runs at a time. Ask the user before calling this.',
+    description: 'Starts copying models from one platform to another, in the background, and returns a job id; follow it with copy_status. With wait_seconds, it answers when the copy is over or that time is up, sending progress if the call has a progressToken; cancelling that call stops the copy as stop_copy does. A copy, never a move: nothing on the source is deleted or unpublished, and nothing is changed unless temporarily_downloadable is true, which changes Sketchfab models for a moment (see it). Models already copied by an earlier run are skipped, so running it again is safe. New models arrive as drafts, unpublished or private unless settings.publish is true. Only one copy runs at a time. Ask the user before calling this, and before setting temporarily_downloadable tell them how many models it would switch, the credits it uses and the licenses it lends (plan_copy’s downloadWindow says), and what it changes on their Sketchfab account: ' + DISCLOSURE.join(' '),
     inputSchema: {
       type: 'object',
       properties: {
@@ -296,6 +328,7 @@ export const TOOLS = [
         to: { type: 'string', enum: destinationIds, description: 'Where the copies go.' },
         models: modelsSchema,
         settings: settingsSchema,
+        temporarily_downloadable: temporarilySchema,
         wait_seconds: { type: 'integer', minimum: 0, maximum: 3600, default: 0, description: 'Wait up to this long for the copy to finish before answering (0: answer at once).' },
       },
       required: ['from', 'to'],
@@ -328,6 +361,17 @@ export const TOOLS = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'restore_downloads',
+    title: 'Switch back downloadable models',
+    description: 'Switches back Sketchfab models that a copy with temporarily_downloadable made downloadable and could not switch back (a crash, a stop, Sketchfab refusing at the time), as the journal in the records folder lists them. Each is put back exactly as it was (not downloadable, its license) and checked. Safe to call any number of times; start_copy from Sketchfab does it first by itself.',
+    inputSchema: {
+      type: 'object',
+      properties: { settings: { type: 'object', description: 'Which saved Sketchfab account to use, when several are saved.', properties: { 'source-account': accountSetting('source') }, additionalProperties: false } },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
 ].map((tool) => ({ ...tool, outputSchema: OUTPUT_SCHEMAS[tool.name] }));
 
@@ -653,8 +697,8 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
     }
   }
 
-  const argsFor = ({ from, to, settings = {} }) => {
-    const args = { ...settings, out: outDir };
+  const argsFor = ({ from, to, settings = {}, temporarily_downloadable = false }) => {
+    const args = { ...settings, out: outDir, 'temporarily-downloadable': temporarily_downloadable === true };
     if (from) args.from = from;
     if (to) args.to = to;
     for (const [name, [type]] of Object.entries(SETTINGS)) if (type === 'boolean' && args[name] === undefined) args[name] = false;
@@ -779,16 +823,24 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
       return { uid: id, format: SCENE_FORMAT, scene: fromSketchfabOptions(options) };
     },
 
-    async plan_copy({ from, to, models, settings }, ctx) {
+    async plan_copy({ from, to, models, settings, temporarily_downloadable = false }, ctx) {
       const pair = pickPair({ from, to });
       await ensureAccounts(sidesOf(pair, settings));
-      const keyed = savedFor(pair, { ...argsFor({ from, to, settings }), 'dry-run': true });
+      const keyed = savedFor(pair, { ...argsFor({ from, to, settings, temporarily_downloadable }), 'dry-run': true });
       const stop = heartbeat(ctx, `Planning ${PROVIDERS[from].name} → ${PROVIDERS[to].name}`);
       try {
         const prepared = await prepare(pair, keyed.args, { env: keyed.env, log });
         checkCancelled(ctx);
         const chosen = pickModels(prepared.models, models);
         const report = await prepared.transfer.dryRun(chosen, prepared.options);
+        const left = prepared.source.id === 'sketchfab' ? (await DownloadWindow.for(outDir).report()).pending : [];
+        let windowPlan = null;
+        if (report.totals.temporary) {
+          const byId = new Map(chosen.map((m) => [String(m.sourceId), m]));
+          const toSwitch = report.models.filter((r) => r.temporary).map((r) => ({ name: String(r.name ?? ''), license: byId.get(String(r.sourceId))?.license ?? null }));
+          const plan = switchPlan(toSwitch, await readCredits(prepared.source.client));
+          windowPlan = { disclosure: DISCLOSURE, count: plan.count, credits: plan.credits, creditsError: plan.creditsError, switching: plan.switching, leftOut: plan.leftOut, unlicensed: plan.unlicensed, lines: plan.lines };
+        }
         const rows = report.models.slice(0, 200).map((m) => ({ id: String(m.sourceId), name: String(m.name ?? ''), sizeBytes: Number.isFinite(m.sizeBytes) ? m.sizeBytes : null, action: { transfer: 'copy', skip: 'skip', fail: 'refuse' }[m.action], reason: m.reason ?? null, warnings: (m.warnings ?? []).map((w) => String(w.text)) }));
         return {
           from: report.source,
@@ -798,28 +850,33 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
           staysBehind: report.dropped,
           models: rows,
           ...(report.models.length > rows.length ? { more: report.models.length - rows.length } : {}),
-          note: 'Nothing was downloaded or uploaded.',
+          ...(left.length ? { leftDownloadable: left } : {}),
+          ...(windowPlan ? { downloadWindow: windowPlan } : {}),
+          note: `Nothing was downloaded, uploaded or changed.${windowPlan ? ` With temporarily_downloadable, start_copy would make up to ${windowPlan.switching} of these downloadable on Sketchfab for a moment each, then switch them back. ${windowPlan.lines.join(' ')} Before using it, tell the user everything in downloadWindow.disclosure.` : ''}${left.length ? ` ${left.length} Sketchfab models an earlier run left downloadable are listed in leftDownloadable: call restore_downloads.` : ''}`,
         };
       } finally {
         stop();
       }
     },
 
-    async start_copy({ from, to, models, settings, wait_seconds = 0 }, ctx) {
+    async start_copy({ from, to, models, settings, temporarily_downloadable = false, wait_seconds = 0 }, ctx) {
       const running = [...jobs.values()].find((j) => j.transfer?.busy);
       if (running) throw new UsageError(`A copy is already running (${running.id}). Wait for it with copy_status, or stop it with stop_copy.`);
       const pair = pickPair({ from, to });
       await ensureAccounts(sidesOf(pair, settings));
-      const keyed = savedFor(pair, argsFor({ from, to, settings }));
+      const keyed = savedFor(pair, argsFor({ from, to, settings, temporarily_downloadable }));
       const prepared = await prepare(pair, keyed.args, { env: keyed.env, log });
       const chosen = pickModels(prepared.models, models);
+      // What an earlier run left downloadable is switched back before anything else.
+      const recovered = prepared.source.id === 'sketchfab' && prepared.source.client ? await recoverWindow(outDir, prepared.source.client, { log }) : null;
+      if (prepared.options.temporarilyDownloadable) guardSignals({ log });
       // Cancelled while connecting: nothing starts.
       checkCancelled(ctx);
       // A copy stopped at a limit would carry on by itself later, and its models processing are still
       // followed: stop it, so two copies never write the same records (this one carries on its work).
       for (const j of jobs.values()) if (j.transfer.status === 'blocked') j.transfer.stop();
       const id = randomUUID();
-      const job = { id, from: prepared.source.name, to: prepared.destination.name, transfer: prepared.transfer, startedAt: new Date().toISOString() };
+      const job = { id, from: prepared.source.name, to: prepared.destination.name, transfer: prepared.transfer, startedAt: new Date().toISOString(), recovered };
       jobs.set(id, job);
       prepared.transfer.on('error', (error) => (job.error = error.message));
       await prepared.transfer.start(chosen, prepared.options);
@@ -842,6 +899,24 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
       // Cancelling a wait only stops waiting: the copy carries on (stop_copy stops it).
       if ((await waitForCopy(job, wait_seconds, ctx)) === 'cancelled') throw new Cancelled();
       return { job_id, ...status(job) };
+    },
+
+    async restore_downloads({ settings = {} } = {}) {
+      const win = DownloadWindow.for(outDir);
+      const pending = await win.pending();
+      if (!pending.length) return { restored: [], failed: [], note: 'Nothing to switch back: no model made downloadable by Model Mover is left.' };
+      await ensureAccounts([['sketchfab', settings['source-account']]]);
+      const keyed = savedFor({ from: 'sketchfab', to: null }, { ...settings });
+      const token = keyed.env.SKETCHFAB_API_TOKEN || keyed.env.SKETCHFAB_TOKEN;
+      if (!token) throw new UsageError('Set SKETCHFAB_API_TOKEN (or save the Sketchfab account in the app) to switch these models back.');
+      win.client = sketchfab(token);
+      const result = await win.restoreAll();
+      const failed = result.failed.map((f) => ({ uid: f.uid, name: String(f.name), editUrl: f.editUrl, error: f.error ?? null, ...(f.steps ? { steps: f.steps } : {}) }));
+      return {
+        restored: result.restored.map((r) => ({ uid: r.uid, name: String(r.name) })),
+        failed,
+        note: failed.length ? `${failed.length} still downloadable: tell the user, and give each model's steps to switch it back by hand on Sketchfab (${FIX_HELP.doc}), or call this again later.` : 'Every model is back as it was.',
+      };
     },
 
     async stop_copy({ job_id }) {
@@ -872,6 +947,8 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
       ...(failed.length ? { failed } : {}),
       ...(job.error ? { error: job.error } : {}),
       ...(job.stoppedBy ? { stoppedBy: job.stoppedBy } : {}),
+      ...(s.downloadWindow ? { downloadWindow: s.downloadWindow } : {}),
+      ...(job.recovered ? { recovered: { restored: job.recovered.restored, failed: job.recovered.failed } } : {}),
       records: join(resolve(outDir), 'transfers.json'),
     };
   }
@@ -980,6 +1057,12 @@ export async function runMcpServer({ env = process.env, keychain = null } = {}) 
     return saved;
   };
   const server = createMcpServer({ env, loadKeys, keychain, send: write });
+  // Said at start-up: Sketchfab models an earlier copy left downloadable (switched back by
+  // restore_downloads, or by the next start_copy from Sketchfab).
+  DownloadWindow.for(env.MODELMOVER_OUT || join(homedir(), 'modelmover-export'))
+    .pending()
+    .then((left) => left.length && toStderr(`${left.length} Sketchfab model(s) an earlier copy made downloadable are not switched back yet: ${left.map((e) => e.name).join(', ')}. Call restore_downloads, or by hand: ${left.map((e) => `${e.name}: ${switchBackSteps(e)}`).join(' ')}`))
+    .catch(() => {});
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const pending = new Set();
   for await (const line of lines) {
@@ -1002,4 +1085,6 @@ export async function runMcpServer({ env = process.env, keychain = null } = {}) 
   // what arrived stays, and start_copy with the same pair carries on next time.
   for (const job of server.jobs.values()) if (job.transfer.busy) job.transfer.stop();
   await Promise.allSettled(pending);
+  // Anything a copy made downloadable is switched back before the server goes.
+  await Promise.allSettled(DownloadWindow.all().map((win) => win.restoreAll()));
 }

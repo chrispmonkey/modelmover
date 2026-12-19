@@ -56,6 +56,12 @@ const src = () => ({ local: 'the source folder', s3: 'the source bucket', fab: '
 const dst = () => SHORT[state.session?.destination?.provider] ?? state.session?.destination?.name ?? 'the destination';
 const cap = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const destIs = (id) => state.session?.destination?.provider === id;
+const fromSketchfab = () => state.session?.source?.provider === 'sketchfab';
+/**
+ * Whether a model can be picked: Sketchfab lets it be downloaded, or (Beta, opt-in) it is one of the
+ * owner's published, public models that can be made downloadable for a moment.
+ */
+const pickable = (model) => Boolean(model.available || (state.options.temporarilyDownloadable && model.switchable));
 const baseName = (path) => String(path ?? '').split(/[\\/]/).filter(Boolean).pop() ?? '';
 
 /** One side, briefly: whose account or which folder or bucket. */
@@ -92,6 +98,8 @@ const asCatalogModel = (m) => ({
   createdAt: m.createdAt,
   faceCount: m.faceCount,
   available: m.available,
+  switchable: m.switchable,
+  license: m.license ?? null,
   sizeBytes: m.sizeBytes,
   format: m.format,
   url: m.url,
@@ -377,6 +385,7 @@ async function chooseOtherModels(button) {
     state.items.clear();
     state.page = 1;
     state.models = await fetchModels();
+    state.options.temporarilyDownloadable = false; // asked again for every copy, never remembered
     state.selected = new Set(state.models.filter((m) => m.available && !m.migrated).map((m) => m.uid));
     buildCards();
     renderAll();
@@ -645,7 +654,7 @@ function renderHead() {
     const size = models.reduce((sum, model) => sum + formatSize(model), 0);
     els.h1.textContent = size > 0 ? `${plural(models.length, 'model')}, ${bytes(size)}` : plural(models.length, 'model');
     const migrated = models.filter((model) => model.migrated).length;
-    const missing = models.filter((model) => !model.available).length;
+    const missing = models.filter((model) => !pickable(model)).length;
     const where = isTransfer() ? `On ${sideLabel('source')}.` : `On ${state.session.sketchfab.username}’s Sketchfab.`;
     const parts = [migrated ? `${where} Everything not yet copied is selected; uncheck what should stay behind.` : `${where} Everything is selected; uncheck what should stay behind.`];
     if (migrated) parts.push(migrated === 1 ? `1 is already in ${dst()} and starts unchecked.` : `${migrated} are already in ${dst()} and start unchecked.`);
@@ -686,7 +695,9 @@ function renderHead() {
           ? `1 model is in ${dst()}`
           : `${landed.toLocaleString()} models are in ${dst()}`;
     const kept = [`names`, `descriptions`, run.options?.includeTags && 'tags', run.collections?.made?.length && 'collections'].filter(Boolean);
-    els.sub.textContent = `In ${libraryName}, with their ${kept.slice(0, -1).join(', ')} and ${kept.at(-1)}.${!isTransfer() && run.options?.keepFiles ? ' A copy of every file is on this computer.' : ''} Nothing on ${src()} was changed. Verify checks that everything is there.`;
+    const switched = run.downloadWindow?.switched ?? 0;
+    const unchanged = switched ? ` ${plural(switched, 'model')} on ${src()} ${switched === 1 ? 'was' : 'were'} made downloadable for a moment and switched back${run.downloadWindow.leftDownloadable ? `, ${run.downloadWindow.leftDownloadable} of them not yet` : ''}; nothing else was changed.` : ` Nothing on ${src()} was changed.`;
+    els.sub.textContent = `In ${libraryName}, with their ${kept.slice(0, -1).join(', ')} and ${kept.at(-1)}.${!isTransfer() && run.options?.keepFiles ? ' A copy of every file is on this computer.' : ''}${unchanged} Verify checks that everything is there.`;
   } else {
     els.h1.replaceChildren(h('span', { class: 'num', text: landed.toLocaleString() }), h('span', { class: 'of', text: ` of ${run.total.toLocaleString()} ${isTransfer() ? 'copied' : 'moved'}` }));
     if (m === 'done') els.sub.textContent = `${plural(c.failed, 'model', 'models')} didn’t make it. Each card says where it stopped and why; Retry failed only sends just those again.`;
@@ -833,7 +844,7 @@ function renderToolbar(rebuild = false) {
     });
     els.sizeSelect.setOption('over', state.plan?.maxUploadBytes ? { hidden: false, label: `Over ${bytes(state.plan.maxUploadBytes)} (plan limit)` } : { hidden: true, label: SIZE_BUCKETS.over.label });
     const all = shownModels();
-    const shown = all.filter((model) => model.available).length;
+    const shown = all.filter(pickable).length;
     const hidden = hiddenSelected(state.selected, all);
     const filtered = Boolean(state.query || state.have !== 'all' || state.size !== 'any');
     // Select all / none act on everything the filters let through, on every page.
@@ -895,7 +906,7 @@ function setSort(sort) {
 function setAll(on, everything = false) {
   if (everything && !on) state.selected.clear();
   for (const model of everything ? [] : shownModels()) {
-    if (!model.available) continue;
+    if (!pickable(model)) continue;
     on ? state.selected.add(model.uid) : state.selected.delete(model.uid); // acts on what the filters let through, every page
   }
   afterSelection();
@@ -904,7 +915,7 @@ function setAll(on, everything = false) {
 /** Selects (or unselects) just the models on the page in view. */
 function selectPage(on) {
   for (const { model } of cards.values()) {
-    if (!model.available) continue;
+    if (!pickable(model)) continue;
     on ? state.selected.add(model.uid) : state.selected.delete(model.uid);
   }
   afterSelection();
@@ -1070,7 +1081,7 @@ function updatePageCheckbox() {
   let on = 0;
   let can = 0;
   for (const { model } of cards.values()) {
-    if (!model.available) continue;
+    if (!pickable(model)) continue;
     can++;
     if (state.selected.has(model.uid)) on++;
   }
@@ -1082,7 +1093,7 @@ function updatePageCheckbox() {
 // What a click on a card's or row's checkbox does: picks it, and with Shift everything on the page between.
 const picks = picker({
   order: () => state.pageOrder,
-  pickable: (uid) => Boolean(cards.get(uid)?.model.available),
+  pickable: (uid) => Boolean(cards.get(uid) && pickable(cards.get(uid).model)),
   set: (uid, on) => (on ? state.selected.add(uid) : state.selected.delete(uid)),
   after: (changed) => afterSelection(changed),
 });
@@ -1185,11 +1196,13 @@ function updateCard(uid) {
     view3d[1].hidden = !canCompare(model, item);
   }
 
-  el.classList.toggle('selectable', selecting && model.available);
-  el.classList.toggle('is-unavailable', selecting && !model.available);
+  const canPick = pickable(model);
+  el.classList.toggle('selectable', selecting && canPick);
+  el.classList.toggle('is-unavailable', selecting && !canPick);
   el.classList.toggle('is-picked', selecting && state.selected.has(uid));
   el.classList.toggle('is-failed', !selecting && item?.stage === 'failed');
-  input.disabled = !selecting || !model.available;
+  el.classList.toggle('is-left-open', Boolean(item?.leftDownloadable));
+  input.disabled = !selecting || !canPick;
   input.checked = selecting && state.selected.has(uid);
 
   // Meta line: what it is. In the list, size and faces have their own columns (and, on a phone, a line
@@ -1213,7 +1226,11 @@ function updateCard(uid) {
     meta.append(sep(), h('span', { class: 'tag tag-warn', title: `The ${state.plan.name} plan takes files up to ${bytes(state.plan.maxUploadBytes)}.`, text: 'Over plan limit' }));
   }
   if (row && selecting && !model.migrated && model.available) meta.prepend(h('span', { class: 'tag-quiet', text: isTransfer() ? 'Not copied' : 'Not moved' }));
-  if (!model.available) meta.replaceChildren(h('span', { text: `No download on ${src()}` }));
+  if (!model.available) {
+    // With the Beta option on, what will happen to it instead of what can't.
+    const switching = selecting && canPick;
+    meta.replaceChildren(h('span', { class: switching ? 'tag tag-beta' : null, title: switching ? 'Made downloadable just before its own download, switched back right after.' : null, text: switching ? 'Downloadable for a moment' : `No download on ${src()}` }));
+  }
   if (row) meta.hidden = !selecting;
 
   relay.hidden = selecting;
@@ -1227,6 +1244,15 @@ function updateCard(uid) {
 
   const formatTag = item.format ? h('span', { class: 'mono', text: FORMAT_LABEL[item.format] ?? item.format }) : null;
   status.title = item.note ?? '';
+  // Its download window (Beta): what is happening on Sketchfab right now says more than the stage.
+  if (item.stage === 'downloading' && WINDOW_STATUS[item.window]) {
+    status.replaceChildren(h('span', { class: 'window-status', text: WINDOW_STATUS[item.window] }));
+    return;
+  }
+  if (item.leftDownloadable) {
+    status.replaceChildren(h('span', { class: 'tag tag-warn', text: 'Still downloadable on Sketchfab' }), ' ', h('a', { href: item.leftDownloadable.editUrl, target: '_blank', rel: 'noreferrer', text: 'Switch it back' }));
+    return;
+  }
   switch (item.stage) {
     case 'queued':
       status.replaceChildren(h('span', { text: state.run?.status === 'running' ? 'Waiting its turn' : 'Waiting' }));
@@ -1471,14 +1497,191 @@ function buildSelectSlip() {
     h('section', { class: 'collapsible', role: 'radiogroup', 'aria-label': 'Quality' }, h('p', { class: 'label-caps', text: 'Quality' }), h('div', { class: 'options' }, qualityOptions)),
     els.formatSection,
     h('section', { class: 'collapsible' }, h('p', { class: 'label-caps', text: 'Also' }), h('div', { class: 'options' }, also)),
+    ...[windowOption()].filter(Boolean),
     h('div', {}, els.notes, h('div', { class: 'summary' }, els.summaryCount, els.summarySize), h('div', { style: { 'margin-top': '12px' } }, els.go), els.reason, copyNote(), els.moreToggle),
     els.manage,
   );
 }
 
-/** Said next to every Move and Copy button: the source is never touched. */
+/** Said next to every Move and Copy button: the source is never touched, unless the Beta option says otherwise. */
 const FAQ_NOTHING_DELETED = 'does-it-delete-anything-from-the-source';
-const copyNote = () => h('p', { class: 'copy-note' }, `A copy, not a move: nothing on ${src()} is deleted, changed or unpublished. `, helpLink('faq', 'Why?', FAQ_NOTHING_DELETED));
+const copyNote = () => {
+  const el = h('p', { class: 'copy-note' });
+  els.copyNote = el;
+  updateCopyNote();
+  return el;
+};
+function updateCopyNote() {
+  const el = els.copyNote;
+  if (!el) return;
+  const n = switchingCount();
+  if (state.options.temporarilyDownloadable && n) {
+    el.replaceChildren(`Nothing on ${src()} is deleted or unpublished. ${plural(n, 'model')} will be made downloadable for a moment each, then switched back. `, helpLink('faq', 'How?', FAQ_SWITCH));
+  } else {
+    el.replaceChildren(`A copy, not a move: nothing on ${src()} is deleted, changed or unpublished${fromSketchfab() && hasSwitchable() ? ', unless you turn on “Make them downloadable just for this copy”' : ''}. `, helpLink('faq', 'Why?', FAQ_NOTHING_DELETED));
+  }
+}
+
+// ---- "Make them downloadable just for this copy, then switch back" (Beta) ----------------------
+
+const FAQ_SWITCH = 'can-it-copy-models-sketchfab-wont-let-me-download';
+const WINDOW_STATUS = {
+  waiting: 'Waiting to open its download',
+  checking: 'Checking it can be switched',
+  opening: 'Opening download…',
+  preparing: 'Sketchfab is preparing the file…',
+  downloading: null,
+  closing: 'Switching back…',
+};
+const hasSwitchable = () => (state.models ?? []).some((m) => !m.available && m.switchable && !m.migrated);
+/** Selected models that would be made downloadable for a moment. */
+const switchingModels = () => (state.models ?? []).filter((m) => state.selected.has(m.uid) && !m.available && m.switchable && !m.migrated);
+const switchingCount = () => switchingModels().length;
+
+/** The option itself, shown only when the source is Sketchfab and some models have no download. */
+function windowOption() {
+  if (!fromSketchfab() || !hasSwitchable()) return null;
+  const count = (state.models ?? []).filter((m) => !m.available && m.switchable && !m.migrated).length;
+  return h(
+    'section',
+    { class: 'collapsible window-option' },
+    h('p', { class: 'label-caps', text: 'Models with no download' }),
+    h(
+      'div',
+      { class: 'options' },
+      option({
+        type: 'checkbox',
+        checked: Boolean(state.options.temporarilyDownloadable),
+        title: 'Make them downloadable just for this copy, then switch back',
+        badge: 'Beta',
+        detail: [
+          `${plural(count, 'model')} on Sketchfab ${count === 1 ? 'has' : 'have'} downloads turned off. With this on, each one you select is made downloadable just before its own download and switched back right after, one at a time, usually for a few seconds. `,
+          h('b', { text: 'While it is switched, anyone who can see the model on Sketchfab can download it' }),
+          ' under its license. It adds a little time per model, and on plans with view-only credits each switch back uses one. Store, private and draft models are never switched. ',
+          helpLink('faq', 'More', FAQ_SWITCH),
+        ],
+        onchange: (event) => setTemporarilyDownloadable(event.target.checked),
+      }),
+      disclosurePanel({ open: !state.options.temporarilyDownloadable }),
+    ),
+  );
+}
+
+/** The fallback when the session doesn't carry it: the same words as src/download-window.js DISCLOSURE. */
+const DISCLOSURE_FALLBACK = [
+  'What this changes on your Sketchfab account, for each selected model with downloads off:',
+  '- Download: No → Free, then back to No. Only that setting, and only while that model’s own file downloads.',
+  '- License: a model with no license is lent CC BY-NC-ND (Attribution-NonCommercial-NoDerivs) for that moment, then set back to none. Anyone who downloads it in that moment keeps that license.',
+  '- Credits: each switch back uses one monthly view-only credit. Only as many models as you have credits are switched.',
+  '- Visibility: never changed. Private, password-protected, draft and Store models are never touched and stay “No download”.',
+  '- How long: one model at a time, usually a few seconds each.',
+  '- Who could download it meanwhile: anyone signed in to Sketchfab who can see the model.',
+  '- Pro plans and up: the app tries the normal download first and switches nothing when it works.',
+];
+
+/** "What this changes on your Sketchfab account", in full: under the option, and in the confirmation. */
+function disclosurePanel({ open = false } = {}) {
+  const [title, ...items] = state.session?.downloadWindow?.disclosure ?? DISCLOSURE_FALLBACK;
+  return h(
+    'details',
+    { class: 'window-disclosure', ...(open ? { open: true } : {}) },
+    h('summary', { text: 'What this changes on your Sketchfab account' }),
+    h('p', { text: title.replace(/^What this changes on your Sketchfab account, f/, 'F') }),
+    h(
+      'ul',
+      {},
+      items.map((line) => {
+        const text = line.replace(/^- /, '');
+        const [head, ...rest] = text.split(': ');
+        return h('li', {}, h('b', { text: `${head}: ` }), rest.join(': '));
+      }),
+    ),
+    h('p', { class: 'hint' }, 'If anything goes wrong, each message says what state the model is in and how to fix it yourself. ', helpLink('troubleshooting', 'Doing it yourself', FIX_ANCHOR)),
+  );
+}
+const FIX_ANCHOR = 'sketchfab-doing-it-yourself';
+
+function setTemporarilyDownloadable(on) {
+  state.options.temporarilyDownloadable = on;
+  // Off again: the models it made pickable leave the selection.
+  if (!on) for (const m of state.models ?? []) if (!m.available) state.selected.delete(m.uid);
+  for (const uid of cards.keys()) updateCard(uid);
+  renderHead();
+  renderToolbar();
+  renderSlip();
+}
+
+/** Before a copy that switches models: what will happen, with the count, and a clear choice. */
+function confirmSwitching() {
+  const models = switchingModels();
+  if (!state.options.temporarilyDownloadable || !models.length) return Promise.resolve(true);
+  // Credits and licenses, read as it opens: what it may cost, what can't be switched, what is lent.
+  const numbers = h('div', { class: 'window-numbers', role: 'status', 'aria-live': 'polite' }, h('p', { text: 'Reading this account’s view-only credits…' }));
+  api('/api/download-window/plan', { models: models.map((m) => ({ name: m.name, license: m.license ?? null })) })
+    .then((plan) => numbers.replaceChildren(...plan.lines.map((line, i) => h('p', { class: i === 0 ? 'window-credits' : /no license/.test(line) ? 'window-unlicensed' : 'window-leftout' }, line))))
+    .catch((error) => numbers.replaceChildren(h('p', { class: 'window-credits', text: `Couldn’t read this account’s view-only credits (${error.message}). Switching back uses up to ${plural(models.length, 'credit')}; each model is switched only if Sketchfab then says one is left.` })));
+  return confirmDialog({
+    title: `Make up to ${plural(models.length, 'model')} downloadable for a moment?`,
+    tone: 'primary',
+    action: `Copy, switching ${models.length === 1 ? 'it' : 'them'} back after`,
+    body: h(
+      'div',
+      { class: 'window-confirm' },
+      h('p', { text: `Each of these Sketchfab models is made downloadable just before its own download and switched back to not downloadable right after, whether the download works or not. Only one is downloadable at a time, usually for a few seconds.` }),
+      h('p', {}, h('b', { text: 'While a model is switched, anyone who can see it on Sketchfab can download it' }), ', under its license. If you stop or pause, or the app closes, what is open is switched back; if Sketchfab refuses, the app says so and keeps trying.'),
+      h('ul', { class: 'confirm-list' }, models.slice(0, 6).map((m) => h('li', { text: m.name })), models.length > 6 ? h('li', { text: `and ${models.length - 6} more` }) : null),
+      numbers,
+      disclosurePanel(),
+      h('p', { class: 'hint' }, 'Beta. Every change is recorded in sketchfab-changes.csv in the export folder. ', helpLink('faq', 'How it works', FAQ_SWITCH)),
+    ),
+  });
+}
+
+/** The models an earlier copy left downloadable (a crash, a refused switch back): said on every page. */
+function renderWindowBanner(win = state.session?.downloadWindow) {
+  let banner = document.getElementById('window-banner');
+  const pending = win?.pending ?? [];
+  const recovered = win?.lastRecovery;
+  const showRecovered = recovered?.auto && recovered.restored?.length && !pending.length && !state.recoveryDismissed;
+  if (!pending.length && !showRecovered) return banner?.remove();
+  if (!banner) {
+    banner = h('div', { id: 'window-banner', class: 'window-banner', role: 'alert' });
+    document.body.prepend(banner);
+  }
+  if (!pending.length) {
+    banner.className = 'window-banner is-ok';
+    banner.setAttribute('role', 'status');
+    banner.replaceChildren(
+      h('p', {}, h('b', { text: `Switched back ${plural(recovered.restored.length, 'Sketchfab model')}` }), ` that an earlier copy had left downloadable: ${recovered.restored.map((r) => r.name).join(', ')}. They are not downloadable again.`),
+      h('button', { class: 'btn btn-text', type: 'button', text: 'OK', onclick: () => ((state.recoveryDismissed = true), banner.remove()) }),
+    );
+    return;
+  }
+  banner.className = 'window-banner';
+  banner.setAttribute('role', 'alert');
+  const failedWhy = new Map((recovered?.failed ?? []).map((f) => [f.uid, f.error]));
+  const button = h('button', {
+    class: 'btn btn-primary',
+    type: 'button',
+    text: win.restoring ? 'Switching back…' : 'Switch them back now',
+    disabled: Boolean(win.restoring),
+    onclick: async (event) => {
+      try {
+        const result = await withPending(event.currentTarget, 'Switching back…', () => api('/api/download-window/restore', {}));
+        state.session.downloadWindow = result.state;
+        renderWindowBanner(result.state);
+        refreshRunWindow();
+      } catch (error) {
+        alertInline(error.message);
+      }
+    },
+  });
+  banner.replaceChildren(
+    h('p', {}, h('b', { text: `${plural(pending.length, 'Sketchfab model is', 'Sketchfab models are')} still downloadable.` }), ` Model Mover made ${pending.length === 1 ? 'it' : 'them'} downloadable for a copy and couldn’t switch ${pending.length === 1 ? 'it' : 'them'} back yet. Anyone who can see ${pending.length === 1 ? 'it' : 'them'} can download ${pending.length === 1 ? 'it' : 'them'} until then.`),
+    h('ul', {}, pending.slice(0, 8).map((e) => h('li', {}, h('a', { href: e.editUrl, target: '_blank', rel: 'noreferrer', text: e.name }), failedWhy.get(e.uid) || e.lastError ? h('span', { class: 'meta', text: ` · ${failedWhy.get(e.uid) ?? e.lastError}` }) : null, e.steps ? h('div', { class: 'steps', text: e.steps }) : null))),
+    h('div', { class: 'notice-actions' }, button, helpLink('troubleshooting', 'Doing it yourself', FIX_ANCHOR)),
+  );
+}
 
 const FORMAT_INFO = {
   glb: ['GLB', 'One file, textures inside.', 'Recommended'],
@@ -1552,6 +1755,7 @@ function buildTransferSlip() {
     h('section', { class: 'collapsible' }, h('p', { class: 'label-caps', text: 'Destination' }), destination, change),
     els.formatSection,
     also.length ? h('section', { class: 'collapsible' }, h('p', { class: 'label-caps', text: 'Also' }), h('div', { class: 'options' }, also)) : null,
+    windowOption(),
     h('div', {}, els.notes, h('div', { class: 'summary' }, els.summaryCount, els.summarySize), h('div', { class: 'go-row' }, els.go), els.reason, copyNote(), h('p', { class: 'practice-line' }, els.practice, ' · nothing is uploaded'), els.moreToggle),
     els.manage,
   ].filter(Boolean));
@@ -1568,7 +1772,8 @@ async function practiceRun(button) {
       h(
         'div',
         { class: `note note-${refused.length ? 'warn' : 'info'}` },
-        h('p', {}, h('b', { text: 'Practice run. ' }), `${plural(report.totals.transfer, 'model')} would be copied (${bytes(report.totals.bytes)}), ${report.totals.skip} skipped, ${report.totals.fail} refused. Nothing was downloaded or uploaded.`),
+        h('p', {}, h('b', { text: 'Practice run. ' }), `${plural(report.totals.transfer, 'model')} would be copied (${bytes(report.totals.bytes)}), ${report.totals.skip} skipped, ${report.totals.fail} refused. Nothing was downloaded, uploaded or changed.`),
+        report.totals.temporary ? h('p', { text: `${plural(report.totals.temporary, 'model')} would be made downloadable on Sketchfab for a moment each, then switched back.` }) : null,
         refused.length ? h('ul', {}, refused.slice(0, 5).map((r) => h('li', { text: `${r.name}: ${r.reason}` }))) : null,
         warned.length ? h('p', { class: 'hint', text: warned[0].warnings[0].text }) : null,
       ),
@@ -1584,6 +1789,7 @@ const transferOptions = () => ({
   mapCollections: state.options.mapCollections,
   ...(destIs('sketchfab') ? { publish: Boolean(state.options.publish), private: Boolean(state.options.private) } : {}),
   ...(destIs('lepoly') ? { libraryId: state.options.libraryId } : {}),
+  ...(fromSketchfab() && state.options.temporarilyDownloadable ? { temporarilyDownloadable: true } : {}),
 });
 
 function setQuality(quality) {
@@ -1718,6 +1924,7 @@ function updateSelectSlip() {
     el.textContent = count && total > 0 ? bytes(total) : count ? 'size known once read' : '';
   }
   els.summaryCount.textContent = `${plural(count, 'model')} to ${isTransfer() ? 'copy' : 'move'}`;
+  updateCopyNote();
   els.summarySize.textContent = state.options.quality === 'optimized' ? `${bytes(size)} before optimizing` : bytes(size);
   els.go.textContent = isTransfer() ? (count ? `Copy ${plural(count, 'model')} to ${dst()}` : `Copy to ${dst()}`) : count ? `Move ${plural(count, 'model')} to Lepoly` : 'Move to Lepoly';
   const reason = !state.models?.length
@@ -1738,11 +1945,13 @@ function updateSelectSlip() {
 
 async function startRun(event) {
   const uids = [...state.selected];
+  const button = event.currentTarget; // gone from the event once the confirmation has been awaited
+  if (!(await confirmSwitching())) return;
   state.pending = true;
   try {
     const uidsToMove = uids.filter((uid) => !state.models.find((model) => model.uid === uid)?.migrated);
-    const snapshot = await withPending(event.currentTarget, 'Starting…', () =>
-      isTransfer() ? api('/api/transfer', { ids: uidsToMove, options: transferOptions() }) : api('/api/migration', { ...state.options, uids: uidsToMove }),
+    const snapshot = await withPending(button, 'Starting…', () =>
+      isTransfer() ? api('/api/transfer', { ids: uidsToMove, options: transferOptions() }) : api('/api/migration', { ...state.options, temporarilyDownloadable: Boolean(state.options.temporarilyDownloadable), uids: uidsToMove }),
     );
     state.filter = 'all';
     state.page = 1;
@@ -1826,14 +2035,92 @@ function buildRunSlip() {
         run.options?.keepFiles ? ['Files and manifest: ', h('span', { class: 'mono', text: run.outDir }), '. '] : ['Manifest: ', h('span', { class: 'mono', text: run.outDir }), '. '],
         h('a', { href: '/api/manifest.csv', download: 'modelmover-manifest.csv', text: 'Download as CSV' }),
       );
+  els.windowLine = h('div', { class: 'window-line', 'aria-live': 'polite', hidden: !run.downloadWindow });
   els.slip.replaceChildren(
     h('div', { class: 'statline', role: 'status' }, els.statDot, els.statText),
     h('div', { class: 'actions' }, actions),
+    els.windowLine,
     ...(collections ? [collections] : []),
     ...(run.status === 'done' ? [verifySection()] : []),
     where,
-    h('p', { class: 'copy-note' }, `Nothing on ${src()} is deleted, changed or unpublished.`),
+    h('p', { class: 'copy-note' }, run.options?.temporarilyDownloadable ? `Nothing on ${src()} is deleted or unpublished. Models with no download are made downloadable for a moment each, then switched back.` : `Nothing on ${src()} is deleted, changed or unpublished.`),
   );
+}
+
+/** The run's download windows: how many switched back, any left downloadable, how long each was open. */
+function updateWindowLine() {
+  const w = state.run?.downloadWindow;
+  const el = els.windowLine;
+  if (!el) return;
+  el.hidden = !w;
+  if (!w) return;
+  const parts = [];
+  if (w.open) parts.push(h('p', { class: 'window-open' }, h('b', { text: 'Downloadable now: ' }), `${w.open.name}, until its download ends.`));
+  const timing = w.longestMs !== null ? ` Each was downloadable for ${seconds(w.averageMs)} on average, ${seconds(w.longestMs)} at most.` : '';
+  parts.push(h('p', { class: w.leftDownloadable ? 'verify-warn' : 'window-ok' }, h('b', { text: `${w.restored} switched back, ${w.leftDownloadable} left downloadable.` }), timing));
+  if (w.leftDownloadable) {
+    parts.push(
+      h('ul', { class: 'verify-list' }, w.unrestored.map((u) => h('li', {}, h('a', { href: u.editUrl, target: '_blank', rel: 'noreferrer', text: u.name }), ` · ${u.error ?? 'Sketchfab refused'}`, u.steps ? h('div', { class: 'steps', text: u.steps }) : null))),
+      h('button', {
+        class: 'btn btn-primary',
+        type: 'button',
+        text: 'Switch them back now',
+        onclick: (event) =>
+          withPending(event.currentTarget, 'Switching back…', () => api('/api/download-window/restore', {}))
+            .then((r) => {
+              if (state.session) state.session.downloadWindow = r.state;
+              renderWindowBanner(r.state);
+              refreshRunWindow();
+            })
+            .catch((error) => alertInline(error.message)),
+      }),
+    );
+  }
+  if (w.changes?.length) parts.push(changesList(w));
+  el.replaceChildren(...parts);
+}
+
+/** "Changes made to Sketchfab": each model, what was changed, and when it was switched back. */
+function changesList(w) {
+  const time = (iso) => (iso ? new Date(iso).toLocaleTimeString() : '');
+  return h(
+    'section',
+    { class: 'window-changes' },
+    h('p', { class: 'label-caps', text: 'Changes made to Sketchfab' }),
+    h(
+      'ul',
+      {},
+      w.changes.map((c) =>
+        h(
+          'li',
+          { class: c.now === 'Still downloadable' ? 'is-left' : null },
+          h('a', { href: c.link, target: '_blank', rel: 'noreferrer', text: c.model }),
+          h('div', { class: 'meta', text: `Download ${c.download}. License ${c.license}.` }),
+          h('div', { class: 'meta', text: c.switchedBack ? `Switched on ${time(c.switchedOn)}, back ${time(c.switchedBack)}${c.downloadableSeconds !== null ? ` (${c.downloadableSeconds} s)` : ''}.` : `Now: ${c.now}.` }),
+          c.whatToDo ? h('div', { class: 'steps', text: c.whatToDo }) : null,
+        ),
+      ),
+    ),
+    h('p', { class: 'hint' }, 'Kept in ', h('span', { class: 'mono', text: w.record ?? 'sketchfab-changes.csv' }), '. ', h('a', { href: '/api/download-window/changes.csv', download: 'sketchfab-changes.csv', text: 'Download as CSV' })),
+  );
+}
+
+/** After a switch back on request: the run's own count, read again. */
+async function refreshRunWindow() {
+  if (!state.run) return;
+  const snapshot = await api(isTransfer() ? '/api/transfer' : '/api/migration').catch(() => null);
+  if (snapshot?.run?.downloadWindow && state.run) {
+    state.run.downloadWindow = snapshot.run.downloadWindow;
+    updateWindowLine();
+    renderHead();
+  }
+}
+
+/** "4.2 s", "1 min 5 s". */
+function seconds(ms) {
+  if (!Number.isFinite(ms)) return 'a moment';
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
+  return `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`;
 }
 
 /** Verify: counts match, failures listed with "retry failed only", a sample in 3D. Reads only. */
@@ -1915,6 +2202,7 @@ function updateRunSlip() {
   els.statDot.className = `dot ${run.status === 'running' || run.status === 'organizing' ? 'is-live' : run.status === 'blocked' || (run.status === 'done' && c.failed) ? 'is-bad' : run.status === 'done' ? 'is-done' : ''}`;
   els.retry.hidden = !c.failed;
   els.retry.textContent = `Retry failed only (${c.failed.toLocaleString()})`;
+  updateWindowLine();
   if (run.status === 'done' && c.failed) els.retry.className = 'btn btn-primary btn-wide';
 }
 
@@ -1923,7 +2211,8 @@ function updateRunSlip() {
 function applySnapshot(snapshot) {
   state.run = snapshot?.run ?? null;
   state.items = new Map((snapshot?.items ?? []).map((item) => [item.uid, item]));
-  if (state.run?.options) Object.assign(state.options, state.run.options);
+  // A run's settings carry over to the next selection, but not switching models: that is asked each time.
+  if (state.run?.options) Object.assign(state.options, { ...state.run.options, temporarilyDownloadable: false });
 }
 
 let events;
@@ -1958,6 +2247,11 @@ function connectEvents() {
     }
     scheduleRender();
   });
+  events.addEventListener('download-window', (event) => {
+    if (!state.session) return;
+    state.session.downloadWindow = JSON.parse(event.data);
+    renderWindowBanner();
+  });
   events.addEventListener('run', (event) => {
     const before = mode();
     state.run = JSON.parse(event.data);
@@ -1989,6 +2283,7 @@ document.addEventListener('keydown', (event) => {
   }
   resetCatalog();
   renderAccounts();
+  renderWindowBanner();
   const s = state.session;
   // With both sides connected (from the environment, say), straight to the models; else the setup.
   if (s.pair) return enterCatalog();
