@@ -1747,6 +1747,8 @@ export function createApp({ outDir, concurrency, env = process.env, bases = {}, 
       return restoreDownloads({ auto: true });
     },
     async listen(port = 4949, host = '127.0.0.1') {
+      // What an earlier run left downloadable is known before the first request, so no page misses it.
+      await windowRead;
       for (let candidate = port; candidate < port + 20; candidate++) {
         // A request that fails outside its route's own error handling must not take the app down.
         const server = createServer((req, res) =>
