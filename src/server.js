@@ -15,7 +15,7 @@ import { Transfer } from './transfer.js';
 import { ApiError } from './http.js';
 import { explainLimit, preflight, PRICING_URL } from './plans.js';
 import { optimizerAvailable } from './optimize.js';
-import { confined, createViewerRoutes, findThree, serveVendor } from './viewer.js';
+import { confined, createViewerRoutes, findThree, lepolyLink, localOriginal, serveVendor } from './viewer.js';
 import { PROVIDERS, createProvider, listProviders, supportedPairs, SketchfabProvider, LepolyProvider } from './providers/index.js';
 import { helpArticle, helpIndex } from './help.js';
 import { newAccountId } from './keychain.js';
@@ -1912,6 +1912,250 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
   // The CSV route is answered by recordsCsv(); it is listed so unknown-route checks find it.
   routes['GET /api/transfer/records.csv'] = async () => null;
 
+  // ---- a model's details and files, for the phone remote (read only) ------------------------------
+  // What the Move tab shows of a model (its card, its 3D sources, its copy's status), with the source's
+  // own metadata. Files are picked as web/view3d.js and web/app.js pick them; nothing here starts a
+  // download from a platform: the Sketchfab original is offered once it is on this computer.
+
+  /** The source model with this catalog id, or null. */
+  async function remoteSourceModel(id) {
+    requirePair();
+    if (pairKind() === 'migrator') {
+      requireSession();
+      return (await models(false)).find((m) => m.uid === id) ?? null;
+    }
+    return (await sourceList()).find((m) => String(m.sourceId) === id) ?? null;
+  }
+
+  const viewFormat = (name) => MODEL_TYPES[extname(String(name ?? '')).toLowerCase()] ? extname(name).slice(1).toLowerCase() : null;
+  const lepolyVersion = async (client, assetId) => {
+    try {
+      const n = (await client.asset(assetId))?.currentVersion?.number;
+      return Number.isInteger(n) ? n : null;
+    } catch {
+      return null;
+    }
+  };
+  const onLepoly = (n) => (n ? `On lepoly v${n}` : 'On lepoly');
+  const runItemOf = (id) => (activeSnapshot()?.items ?? []).find((i) => String(i.uid ?? i.sourceId) === id) ?? null;
+
+  /** The copy's status at the destination: the current run's item if it has one, else the records. */
+  function copyStatus(item, record) {
+    const at = (s) => (s === 'done' || s === 'skipped' ? 'copied' : s);
+    if (item) {
+      return {
+        status: at(item.stage),
+        url: httpUrl(item.viewerUrl ?? record?.url) ?? null,
+        copiedAt: record?.at ?? null,
+        quality: item.quality ?? record?.quality ?? null,
+        markedByHand: Boolean(record?.markedByHand),
+        error: item.stage === 'failed' && item.error ? { code: item.error.code ?? 'ERROR', message: item.error.explained?.title ?? item.error.message ?? '' } : null,
+      };
+    }
+    if (record) return { status: record.state === 'processing' ? 'processing' : 'copied', url: httpUrl(record.url) ?? null, copiedAt: record.at ?? null, quality: record.quality ?? null, markedByHand: Boolean(record.markedByHand), error: null };
+    return { status: 'not-copied', url: null, copiedAt: null, quality: null, markedByHand: false, error: null };
+  }
+
+  /**
+   * Everything the phone shows of one model, or null. Internal shape (remote.js projects it):
+   * viewable files carry no path; modelFile() resolves them.
+   */
+  async function remoteModel(id) {
+    const m = await remoteSourceModel(id);
+    if (!m) return null;
+    const side = (k) => ({ provider: sides[k].id, name: PROVIDERS[sides[k].id].name });
+    const item = runItemOf(id);
+    if (pairKind() === 'migrator') {
+      await migrator.loadManifest();
+      const ids = await session.lepoly.libraries().then((list) => new Set(list.map((l) => l.id)), () => null);
+      const entry = migrator.recordIn(m.uid, ids?.size ? ids : null);
+      const why = m.available ? null : cannotSwitch({ forSale: m.forSale, isPrivate: m.isPrivate, published: Boolean(m.publishedAt) });
+      const viewable = [];
+      const original = await localOriginal(migrator, m.uid);
+      if (original || m.available || entry) viewable.push({ id: 'original', label: 'Sketchfab original', detail: original ? 'On this computer' : 'Not on this computer yet: open it once in the app on the computer', format: 'glb', sizeBytes: original?.size ?? m.archives?.glb?.size ?? null, onComputer: Boolean(original), version: null });
+      if (entry?.heldBack?.file && viewFormat(entry.heldBack.file) && (await confined(migrator.outDir, entry.heldBack.file))) {
+        const f = await confined(migrator.outDir, entry.heldBack.file);
+        viewable.push({ id: 'held-back', label: 'Full quality', detail: 'Kept on this computer', format: viewFormat(f.path), sizeBytes: f.size, onComputer: true, version: null });
+      }
+      if (entry?.quality === 'optimized' && entry.localFile && viewFormat(entry.localFile)) {
+        const f = await confined(migrator.outDir, entry.localFile);
+        if (f) viewable.push({ id: 'optimized', label: 'Optimized', detail: 'The copy sent to lepoly', format: viewFormat(f.path), sizeBytes: f.size, onComputer: true, version: null });
+      }
+      const assetId = (item && (item.stage === 'done' || item.stage === 'skipped') && item.assetId) || entry?.assetId;
+      if (assetId) {
+        const n = await lepolyVersion(session.lepoly, assetId);
+        viewable.push({ id: 'lepoly', label: onLepoly(n), detail: entry?.quality === 'optimized' && !entry?.upgradedAt ? 'Optimized, the current version' : 'The current version', format: 'glb', sizeBytes: null, onComputer: false, version: n });
+      }
+      return {
+        kind: 'migrator',
+        name: m.name,
+        source: side('source'),
+        destination: side('destination'),
+        description: m.description ?? '',
+        author: null,
+        url: httpUrl(m.viewerUrl),
+        createdAt: m.createdAt ?? null,
+        publishedAt: m.publishedAt ?? null,
+        visibility: m.isPrivate ? 'private' : m.publishedAt ? 'public' : 'draft',
+        faceCount: m.faceCount ?? null,
+        vertexCount: m.vertexCount ?? null,
+        license: m.license ? { label: m.license, url: null } : null,
+        tags: m.tags ?? [],
+        categories: m.categories ?? [],
+        collections: [],
+        available: m.available,
+        sizeBytes: m.archives?.glb?.size ?? null,
+        format: 'glb',
+        files: Object.entries(m.archives ?? {}).map(([format, a]) => ({ format, sizeBytes: a?.size ?? null, name: null })),
+        thumbnails: [m.thumbnail && 'small', m.thumbnailLarge && 'large'].filter(Boolean),
+        switchable: !m.available && !why,
+        noSwitch: why ?? null,
+        copy: copyStatus(item, entry ? { url: entry.viewerUrl, at: entry.migratedAt ?? null, quality: entry.quality ?? 'full', markedByHand: entry.markedByHand, state: 'done' } : null),
+        viewable,
+      };
+    }
+    const t = bindTransfer();
+    await t.loadManifest();
+    const entry = t.entry(m);
+    const s = sides.source;
+    const d = sides.destination;
+    const local = FOLDER_SOURCES.has(s.id) ? s.provider.index.get(m.sourceId) : null;
+    const files = [];
+    if (local) {
+      for (const f of local.files.slice(0, 200)) {
+        const found = await confined(s.provider.root, f.path);
+        files.push({ format: extname(f.name).slice(1).toLowerCase() || null, sizeBytes: found?.size ?? null, name: f.name });
+      }
+    } else for (const [format, info] of Object.entries(m.formats ?? {})) files.push({ format, sizeBytes: info?.sizeBytes ?? null, name: null });
+    const viewable = [];
+    const main = local?.files.find((f) => f.name === local.main);
+    if (main && viewFormat(main.name)) {
+      const f = await confined(s.provider.root, main.path);
+      if (f) viewable.push({ id: 'original', label: 'Original', detail: 'In the source folder', format: viewFormat(main.name), sizeBytes: f.size, onComputer: true, version: null });
+    }
+    if (s.id === 'lepoly') {
+      const n = await lepolyVersion(s.provider.client, m.sourceId);
+      viewable.push({ id: 'original', label: onLepoly(n), detail: 'The original, its current version', format: 'glb', sizeBytes: null, onComputer: false, version: n });
+    }
+    const landed = item && (item.stage === 'done' || item.stage === 'skipped') ? item.destId ?? item.assetId : entry && ['done', 'processing'].includes(entry.state) ? entry.destId : null;
+    if (landed && d.id === 'local') {
+      const f = await transferCopyFile(m.sourceId);
+      if (f && viewFormat(f.path)) viewable.push({ id: 'copy', label: 'The copy', detail: 'In the destination folder', format: viewFormat(f.path), sizeBytes: f.size, onComputer: true, version: null });
+    }
+    if (landed && d.id === 'lepoly') {
+      const n = await lepolyVersion(d.provider.client, landed);
+      viewable.push({ id: 'copy', label: onLepoly(n), detail: 'The copy, its current version', format: 'glb', sizeBytes: null, onComputer: false, version: n });
+    }
+    const why = s.id === 'sketchfab' && m.extra?.available === false ? cannotSwitch({ forSale: m.extra?.forSale, isPrivate: m.visibility === 'private', published: m.visibility !== 'draft' }) : null;
+    return {
+      kind: 'transfer',
+      name: m.name,
+      source: side('source'),
+      destination: side('destination'),
+      description: m.description ?? '',
+      author: m.attribution ?? null,
+      url: httpUrl(m.url),
+      createdAt: m.createdAt ?? null,
+      publishedAt: null,
+      visibility: m.visibility ?? null,
+      faceCount: m.extra?.faceCount ?? null,
+      vertexCount: m.extra?.vertexCount ?? null,
+      license: m.license?.label ? { label: m.license.label, url: httpUrl(m.license.url) } : null,
+      tags: m.tags ?? [],
+      categories: m.categories ?? [],
+      collections: m.collections ?? [],
+      available: m.extra?.available !== false,
+      sizeBytes: m.sizeBytes ?? null,
+      format: Object.keys(m.formats ?? {})[0] ?? null,
+      files,
+      thumbnails: m.thumbnail && (httpUrl(m.thumbnail) || local?.thumbnail) ? ['small'] : [],
+      switchable: s.id === 'sketchfab' && m.extra?.available === false && !why,
+      noSwitch: why ?? null,
+      copy: copyStatus(item, entry ? { url: entry.url, at: entry.transferredAt ?? null, quality: null, markedByHand: entry.markedByHand, state: entry.state === 'processing' ? 'processing' : entry.state === 'done' ? 'done' : null } : null),
+      viewable,
+    };
+  }
+
+  /** The copy of a model in a local destination folder: { path, size }, or null. */
+  async function transferCopyFile(id) {
+    const d = sides.destination;
+    if (d?.id !== 'local' || pairKind() !== 'transfer') return null;
+    const t = bindTransfer();
+    await t.loadManifest();
+    const entry = t.entry({ sourceId: id });
+    if (!entry?.destId || /[\\/]|\.\./.test(entry.destId)) return null;
+    const folder = join(d.provider.path, entry.destId);
+    const sidecar = JSON.parse(await readFile(join(folder, 'model.json'), 'utf8').catch(() => '{}'));
+    return sidecar.main ? confined(folder, sidecar.main) : null;
+  }
+
+  /**
+   * One viewable file of a model, as the 3D viewer would show it: { kind: 'local', path, size, type }
+   * (inside the export, source or destination folder) or { kind: 'lepoly', url, sizeBytes, type, tag }
+   * (a lepoly version's GLB, or its original when that is a plain GLB / glTF). Throws ApiError.
+   */
+  async function remoteModelFile(id, fileId) {
+    const detail = await remoteModel(id);
+    if (!detail) throw new ApiError('app', 404, 'NOT_FOUND', 'No model of the source has that id.');
+    const wanted = detail.viewable.find((v) => v.id === fileId);
+    if (!wanted) throw new ApiError('app', 404, 'NOT_FOUND', 'This model has no such viewable file.');
+    const local = (f) => (f ? { kind: 'local', path: f.path, size: f.size, type: MODEL_TYPES[extname(f.path).toLowerCase()] } : null);
+    const lepoly = async (client, assetId) => {
+      const { link, kind, versionId } = await lepolyLink(client, assetId, 'current');
+      const name = link?.fileName ?? link?.url ?? '';
+      if (!link?.url) throw new ApiError('lepoly', 502, 'NO_DOWNLOAD', 'lepoly gave no download link for this version.');
+      if (kind === 'original' && !viewFormat(String(name).replace(/[?#].*$/, ''))) throw new ApiError('lepoly', 409, 'EXPORT_NOT_READY', 'lepoly hasn’t made a GLB of this version yet. On the computer, open the model in the lepoly tab and use Get GLB on this version.');
+      return { kind: 'lepoly', url: link.url, sizeBytes: Number(link.sizeBytes) || null, type: MODEL_TYPES[`.${viewFormat(String(name).replace(/[?#].*$/, '')) ?? 'glb'}`], tag: `lepoly-${versionId}-${kind}` };
+    };
+    let found = null;
+    if (detail.kind === 'migrator') {
+      const entry = migrator.manifest.items[id] ?? migrator.recordIn(id);
+      if (fileId === 'original') {
+        found = local(await localOriginal(migrator, id));
+        if (!found) throw new ApiError('app', 409, 'NOT_ON_COMPUTER', 'The Sketchfab original isn’t on the computer yet. Open it once in 3D in the app on the computer, or copy the model; then it opens here.');
+      } else if (fileId === 'held-back') found = local(await confined(migrator.outDir, entry?.heldBack?.file));
+      else if (fileId === 'optimized') found = local(await confined(migrator.outDir, entry?.localFile));
+      else if (fileId === 'lepoly') {
+        const item = runItemOf(id);
+        found = await lepoly(session.lepoly, (item && item.assetId) || entry?.assetId);
+      }
+    } else {
+      const s = sides.source;
+      if (fileId === 'original' && FOLDER_SOURCES.has(s.id)) {
+        const entry = s.provider.index.get(id);
+        const main = entry?.files.find((f) => f.name === entry.main);
+        found = local(main ? await confined(s.provider.root, main.path) : null);
+      } else if (fileId === 'original' && s.id === 'lepoly') found = await lepoly(s.provider.client, id);
+      else if (fileId === 'copy' && sides.destination.id === 'local') found = local(await transferCopyFile(id));
+      else if (fileId === 'copy' && sides.destination.id === 'lepoly') {
+        const item = runItemOf(id);
+        const t = bindTransfer();
+        found = await lepoly(sides.destination.provider.client, (item && (item.destId ?? item.assetId)) || t.entry({ sourceId: id })?.destId);
+      }
+    }
+    if (!found) throw new ApiError('app', 404, 'FILE_MISSING', 'The model’s file isn’t there any more.');
+    if (!found.type) throw new ApiError('app', 415, 'NOT_VIEWABLE', 'The viewer opens GLB and glTF only.');
+    return found;
+  }
+
+  /** A model's thumbnail: { kind: 'local', path, size, type } or { kind: 'url', url }. Throws when it has none. */
+  async function remoteModelThumbnail(id, size = 'small') {
+    const m = await remoteSourceModel(id);
+    const none = new ApiError('app', 404, 'NOT_FOUND', 'This model has no thumbnail.');
+    if (!m) throw new ApiError('app', 404, 'NOT_FOUND', 'No model of the source has that id.');
+    if (pairKind() === 'migrator') {
+      const url = httpUrl(size === 'large' ? m.thumbnailLarge ?? m.thumbnail : m.thumbnail);
+      if (!url) throw none;
+      return { kind: 'url', url };
+    }
+    if (httpUrl(m.thumbnail)) return { kind: 'url', url: m.thumbnail };
+    const entry = FOLDER_SOURCES.has(sides.source.id) ? sides.source.provider.index.get(String(m.sourceId)) : null;
+    const type = IMAGE_TYPES[extname(entry?.thumbnail ?? '').toLowerCase()];
+    const file = type ? await confined(sides.source.provider.root, entry.thumbnail) : null;
+    if (!file) throw none;
+    return { kind: 'local', path: file.path, size: file.size, type };
+  }
+
   // ---- the phone remote (./remote.js): what it may reach of the app, and nothing else ---------------
   // A fixed set of functions, never the routes table: status by platform name, the source's models,
   // start / pause / resume / stop, progress. No account, key, setting or folder is reachable from here.
@@ -1962,6 +2206,10 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
       return startTransfer({ ids: chosenIds, options: { ...chosen, temporarilyDownloadable: false } });
     },
     control: (action) => routes[`POST /api/transfer/${action === 'stop' ? 'stop' : action === 'resume' ? 'resume' : 'pause'}`](),
+    model: (id) => remoteModel(id),
+    modelFile: (id, fileId) => remoteModelFile(id, fileId),
+    modelThumbnail: (id, size) => remoteModelThumbnail(id, size),
+    verify: () => verify(),
   };
   const remote = remoteOptions?.dir ? createRemote({ ...remoteOptions, bridge: remoteBridge }) : null;
   Object.assign(routes, remote ? remoteRoutes(remote) : unavailableRoutes());

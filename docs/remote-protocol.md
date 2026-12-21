@@ -46,6 +46,7 @@ progress, and can start, pause, resume and stop a copy.
 - Limits: request bodies 16 KiB (`413 TOO_LARGE`), headers 8 KiB, the request within 30 s, the
   headers within 10 s, 64 connections, 3 event streams per phone (a fourth closes the oldest), 32 in all.
 - Every JSON answer has `content-type: application/json; charset=utf-8` and `cache-control: no-store`.
+  The model file and thumbnail endpoints (§4) answer bytes instead, with the headers they list.
 
 ## 3. Pairing
 
@@ -177,6 +178,10 @@ with another method is `405 METHOD_NOT_ALLOWED` with an `Allow` header. Request 
 | `POST /v1/copy/resume` | yes | `emptyRequest` (or no body) | `200 controlResponse` |
 | `POST /v1/copy/stop` | yes | `emptyRequest` (or no body) | `200 controlResponse` |
 | `GET /v1/runs` | yes | — | `200 runsResponse` |
+| `POST /v1/copy/verify` | yes | `emptyRequest` (or no body) | `200 verifyResponse` |
+| `GET /v1/model?id=` | yes | — | `200 modelDetailResponse` |
+| `GET /v1/model/file?id=&file=` | yes | — | `200` / `206` / `304` model bytes |
+| `GET /v1/model/thumbnail?id=&size=` | yes | — | `200` / `304` image bytes |
 | `GET /v1/events` | yes | — | `200 text/event-stream` (§5) |
 | `POST /v1/unpair` | yes | `emptyRequest` (or no body) | `200 unpairResponse` |
 
@@ -250,6 +255,139 @@ arrived stays; starting again later skips it). Each answers `{ "run": … }`.
 `/v1/copy`: the current run and its items (`copyResponse`). `/v1/runs`: the last 20 runs, newest
 first, each as the `run` schema (kept on the computer in the remote's `runs.json`).
 
+### `POST /v1/copy/verify`
+
+The app's **Verify** (the run panel on the computer): checks that every model of the current or last
+run that landed is still at the destination. It only reads; it may take a while for a large run (it
+asks the destination about each one, four at a time).
+
+```json
+{ "total": 12, "landed": 11, "present": 10, "waiting": 0,
+  "missing": [ { "id": "…", "name": "Chair" } ],
+  "unchecked": [],
+  "failed": [ { "id": "…", "name": "Lamp", "code": "FILE_TOO_LARGE", "message": "File too large for your plan" } ],
+  "checkedAt": "2026-12-21T10:00:00.000Z" }
+```
+
+`missing`: landed but no longer there. `unchecked`: the destination couldn't be asked (`message`
+says why). `failed`: the run's failed items. Lists hold 500 at most. `409 NOT_CONNECTED` without a
+pair; a run must exist on the computer (else `ERROR` with the app's message).
+
+Per-item outcomes of the current or last run are `GET /v1/copy`'s `items` (stage, error, and `url`
+once copied). Older runs keep their totals only (`GET /v1/runs`).
+
+### `GET /v1/model?id=<catalog id>`
+
+One model's page: everything the computer's Move tab shows of it (its card, its copy's status, the
+files its 3D viewer can open) plus the source's own metadata. `id` is a catalog item's `id`
+(`GET /v1/catalog` → `models[].id`), sent URL-encoded; it is looked up among the source's models,
+never used as a path. `404 NOT_FOUND` when no model has it (list the catalog again), `400
+BAD_REQUEST` when it is missing, empty, over 256 characters or has control characters, `409
+NOT_CONNECTED` without a pair. The source's list is the one `GET /v1/catalog` last read
+(`refresh=1` there reads it again).
+
+```json
+{ "model": {
+  "id": "table", "kind": "transfer", "name": "Table",
+  "source": { "provider": "local", "name": "Local folder" },
+  "destination": { "provider": "lepoly", "name": "lepoly" },
+  "description": "…", "author": "Ana (https://example.com/ana)", "url": null,
+  "createdAt": "2025-05-05T00:00:00Z", "publishedAt": null, "visibility": "public",
+  "faceCount": 12000, "vertexCount": 6400,
+  "license": { "label": "CC Attribution", "url": "https://creativecommons.org/licenses/by/4.0/" },
+  "tags": ["wood"], "categories": [], "collections": ["Kitchen"],
+  "available": true, "sizeBytes": 80, "format": "glb",
+  "files": [ { "format": "glb", "sizeBytes": 80, "name": "table.glb" } ],
+  "thumbnails": [ { "size": "small", "url": "/v1/model/thumbnail?id=table" } ],
+  "switchable": false, "noSwitch": null,
+  "copy": { "status": "copied", "url": "https://lepoly.com/…", "copiedAt": "2026-12-21T09:58:00.000Z", "quality": null, "markedByHand": false, "error": null },
+  "viewable": [
+    { "id": "original", "label": "Original", "detail": "In the source folder", "format": "glb", "sizeBytes": 80, "onComputer": true, "version": null, "url": "/v1/model/file?id=table&file=original" },
+    { "id": "copy", "label": "On lepoly v3", "detail": "The copy, its current version", "format": "glb", "sizeBytes": null, "onComputer": false, "version": 3, "url": "/v1/model/file?id=table&file=copy" }
+  ] } }
+```
+
+- `kind`: `migrator` (Sketchfab → lepoly) or `transfer`, as in `status.pair.kind`.
+- `author` is the credit the model's own metadata carries, never an account of the computer. `url`
+  is the model on its platform (`https://` only; a local folder has none).
+- `files`: what the source holds or can hand over: a Sketchfab model's archives (`glb`, `gltf`,
+  `source`, `usdz`, with sizes), or a folder model's files (`name` is a name inside the model's
+  folder, never a path on the computer).
+- `thumbnails`: paths on this remote (relative: prefix `https://<host>:<port>`). The catalog's
+  `thumbnail` stays an `https://` platform link; these work for local thumbnails too.
+- `switchable` / `noSwitch`: Sketchfab sources only: not downloadable now but the Beta option could
+  make it downloadable for its own copy, or why it can't (the app's words).
+- `copy`: the model at the connected destination. `status`: `not-copied`, `queued`, `downloading`,
+  `uploading`, `processing`, `copied` (also "already there") or `failed` (with `error`). `url`: the
+  copy's page there (its lepoly page, for lepoly; `https://` only), to open in a browser. `quality`:
+  `optimized` or `full` for Sketchfab → lepoly. `markedByHand`: someone marked it as already copied.
+- `viewable`: the files the computer's 3D viewer can show, in its order. `id`:
+
+  | id | label | When |
+  |---|---|---|
+  | `original` | `Sketchfab original` | Sketchfab → lepoly. `onComputer: false` until the GLB is on the computer (it was copied, or opened once in 3D on the computer): asking for it then answers `409 NOT_ON_COMPUTER`. |
+  | `held-back` | `Full quality` | Sketchfab → lepoly, optimized copies: the full file kept on the computer. |
+  | `optimized` | `Optimized` | Sketchfab → lepoly: the optimized file that was sent. |
+  | `lepoly` | `On lepoly v<n>` | Sketchfab → lepoly, once copied: lepoly's current version. |
+  | `original` | `Original` / `On lepoly v<n>` | Other pairs: a GLB/glTF in a local (or Fab) source folder; a lepoly source's current version. |
+  | `copy` | `The copy` / `On lepoly v<n>` | Other pairs, once copied: the copy in a local destination folder; lepoly's current version of it. |
+
+  `version` is the lepoly version number when lepoly says it (the label is `On lepoly` without one).
+  `sizeBytes` is `null` when only lepoly knows it. `url` is the file's path on this remote.
+
+### `GET /v1/model/file?id=<catalog id>&file=<viewable id>`
+
+The file, for the phone's 3D viewer: GLB (`model/gltf-binary`) or glTF (`model/gltf+json`) only,
+picked exactly as the computer's viewer picks it, streamed (never read whole). Headers:
+
+| Header | Value |
+|---|---|
+| `Content-Type` | `model/gltf-binary` or `model/gltf+json`, from the file's extension (never sniffed) |
+| `Content-Length` | the bytes in this answer (absent for a lepoly file stored compressed, below) |
+| `Accept-Ranges` | `bytes` (or `none` when ranges can't be served) |
+| `Content-Range` | with 206: `bytes <first>-<last>/<size>`; with 416: `bytes */<size>` |
+| `ETag` | files on the computer: `"<size base36>-<mtime base36>"`; lepoly: `"lepoly-<version id>-<glb\|original>"` |
+| `Last-Modified` | files on the computer |
+| `Cache-Control` | `private, no-cache` (keep it, but ask again with `If-None-Match`) |
+| `X-Content-Type-Options` | `nosniff`; and `Content-Security-Policy: default-src 'none'; sandbox` |
+
+- **Ranges.** One range (`Range: bytes=0-1048575`, `bytes=1048576-`, `bytes=-1024`) answers `206`.
+  Several ranges, or a malformed header, are ignored (`200`, the whole file), as HTTP allows. A range
+  starting at or past the end answers `416 RANGE_NOT_SATISFIABLE` (`Content-Range: bytes */<size>`,
+  `error.sizeBytes`). `If-Range` with another validator than the current `ETag` sends the whole file.
+- **Conditional.** `If-None-Match: <ETag>` answers `304` with no body when unchanged.
+- **Cap: 200 MB.** A file over it answers `413 TOO_LARGE` with `error.sizeBytes` (the file's size)
+  and `error.maxBytes` (209715200), ranges or not: the phone says "This model is 340 MB; open it on
+  the computer." `viewable[].sizeBytes` lets it say so before asking. A lepoly file whose size is
+  only known as it arrives is cut off at the cap.
+- **lepoly files** come through the computer (the phone never gets a storage link or a key). A
+  `Range` is passed on to lepoly's storage and its `206` passed back. A file lepoly stored compressed
+  arrives decoded: it is sent whole (`200`), without `Content-Length`, with `Accept-Ranges: none`.
+  When lepoly has no GLB of the version yet and its original isn't a plain GLB/glTF:
+  `409 EXPORT_NOT_READY`.
+- **No platform downloads from the phone.** The computer's viewer downloads a Sketchfab original
+  the first time it is opened (spending one of Sketchfab's download links) and keeps it. The phone
+  can't start that: it would spend the owner's Sketchfab downloads from a phone, and the download
+  can't honour ranges, a size check before sending, or an `ETag`. Until the GLB is on the computer,
+  `original` answers `409 NOT_ON_COMPUTER` ("open it once in 3D on the computer, or copy it").
+- Errors: `400 BAD_REQUEST` (no or bad `id` / `file`: ids are `[a-z-]`, 32 at most), `404
+  NOT_FOUND` (no such model, or the model has no such viewable file), `404 FILE_MISSING` (the file
+  was moved away), `409 NOT_ON_COMPUTER`, `409 EXPORT_NOT_READY`, `413 TOO_LARGE`, `415
+  NOT_VIEWABLE`, `416 RANGE_NOT_SATISFIABLE`, `502 BAD_GATEWAY` (lepoly or its storage failed).
+  Error answers are JSON (`errorResponse`).
+
+### `GET /v1/model/thumbnail?id=<catalog id>&size=small|large`
+
+The image the computer shows for the model. `size` defaults to `small` (Sketchfab's ~480 px);
+`large` is Sketchfab's ~1920 px (other sources have one size: `large` gives the same). A thumbnail
+in a local source folder is streamed from the computer (PNG, JPEG, WebP or GIF by extension); a
+platform's (`https://` only) is fetched by the computer and passed on when the platform says it is
+`image/png`, `image/jpeg`, `image/webp` or `image/gif` (else `502 BAD_GATEWAY`; never sniffed).
+Headers: `Content-Type`, `Content-Length` (when known), `X-Content-Type-Options: nosniff`, `ETag`
+and `Last-Modified` for local ones, `Cache-Control: private, max-age=3600` for platform ones. **Cap:
+10 MB** (`413 TOO_LARGE` with `sizeBytes` / `maxBytes`). No ranges. `404 NOT_FOUND` when the model
+has no thumbnail.
+
 ### Shared shapes
 
 - `run`: `id` (the run's start time; stable for a run), `status` (`idle`, `running`, `pausing`,
@@ -258,9 +396,11 @@ first, each as the `run` schema (kept on the computer in the remote's `runs.json
   `downloadedBytes`, `uploadedBytes`, `startedAt`, `finishedAt`, `blocked` (`{ code, message }` when a
   platform's limit stopped it), `source`, `destination`.
 - `item`: `id`, `name`, `stage` (as the counts), `progress` (0–1 within the stage), `sizeBytes`,
-  `error` (`{ code, message }`).
+  `error` (`{ code, message }`), `url` (the copy's page at the destination, such as its lepoly
+  page, once it landed; `https://` only, else `null`).
 - `error`: `{ "error": { "code": "…", "message": "…", "retryAfter": 30 } }`. `message` is plain
-  words for a person. Unknown codes are handled by their HTTP status.
+  words for a person. Unknown codes are handled by their HTTP status. `retryAfter` comes with
+  `RATE_LIMITED`; `sizeBytes` with `TOO_LARGE` and `RANGE_NOT_SATISFIABLE`; `maxBytes` with `TOO_LARGE`.
 
 ### Error codes
 
@@ -273,15 +413,21 @@ first, each as the `run` schema (kept on the computer in the remote's `runs.json
 | `UNAUTHORIZED` | 401 | No token, or one that isn't (or is no longer) paired. |
 | `PAIRING_FAILED` | 403 | No offer has that id and code. |
 | `FORBIDDEN` | 403 | From a browser (`Origin` / `Sec-Fetch-*`). |
-| `NOT_FOUND` | 404 | Not an endpoint of this protocol. |
+| `NOT_FOUND` | 404 | Not an endpoint of this protocol; or no such model, viewable file or thumbnail. |
+| `FILE_MISSING` | 404 | The model's file is no longer where the computer kept it. |
 | `METHOD_NOT_ALLOWED` | 405 | The endpoint takes another method (`Allow` says which). |
 | `NOT_CONNECTED` | 409 | No source and destination are connected on the computer. |
 | `BUSY` | 409 | A copy is already running; or, when pairing, 20 phones are paired already. |
+| `NOT_ON_COMPUTER` | 409 | The Sketchfab original isn't on the computer yet; the phone never starts that download. |
+| `EXPORT_NOT_READY` | 409 | lepoly has no GLB of the version yet, and its original can't be shown. |
 | `PAIRING_EXPIRED`, `PAIRING_USED` | 410 | The code is right but expired / cancelled, or used. |
-| `TOO_LARGE` | 413 | The body is over 16 KiB. |
+| `TOO_LARGE` | 413 | The body is over 16 KiB; or a model file over 200 MB, a thumbnail over 10 MB (`sizeBytes`, `maxBytes`). |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | A body that isn't `application/json`. |
+| `NOT_VIEWABLE` | 415 | The file is not GLB or glTF. |
+| `RANGE_NOT_SATISFIABLE` | 416 | The `Range` starts at or past the end; `Content-Range: bytes */<size>`. |
 | `RATE_LIMITED` | 429 | Too many tries; wait `retryAfter` seconds. |
 | `ERROR` | 500 | Anything else; the message says what. |
+| `BAD_GATEWAY` | 502 | A platform (lepoly, its storage, a thumbnail host) failed or refused. |
 | `UNAVAILABLE` | 503 | Too many event streams are open, or the remote is turning off. |
 
 A platform's own refusal (a key that stopped working, a full plan) never comes back as 401 or 403:
@@ -368,7 +514,7 @@ What it defends against, and how:
 | Guessing tokens | 256-bit secrets; 20 wrong tries per minute per address, then a wait. |
 | A web page in a browser on the LAN, or DNS rebinding to the computer's address | Requests with `Origin` or `Sec-Fetch-*` are refused; the certificate isn't trusted by browsers anyway; the app's own server stays on 127.0.0.1 with its session secret and is not reachable from the remote. |
 | The internet | Listens on private LAN addresses only; peers outside the local network are disconnected before TLS. |
-| A phone (or its app) that turns hostile | It can only do what the endpoints allow: see platform names, model names and progress; start, pause, resume, stop copies with checked options. It can't read, add or change keys or accounts, connect platforms, change settings or the export folder, enable wider access, make models temporarily downloadable, delete anything, or reach any other route. Bodies are size-limited and schema-checked. |
+| A phone (or its app) that turns hostile | It can only do what the endpoints allow: see platform names, the source's models (their metadata, thumbnails, and the GLB/glTF files the computer's 3D viewer shows, up to 200 MB) and progress; start, pause, resume, stop and verify copies with checked options. It can't read, add or change keys or accounts, connect platforms, change settings or the export folder, enable wider access, make models temporarily downloadable, delete anything, or reach any other route. Bodies are size-limited and schema-checked. |
 | A relay (future) | Sees only sealed envelopes; keys come from X25519 at pairing, bound to the pairing code. |
 | Leaking keys through error text | Every answer and event passes the app's key scrubber (every key value the app holds is replaced by `[hidden]`), on top of the field-level filtering. |
 
@@ -387,8 +533,13 @@ These are fixed by the list of endpoints, not by settings:
   (turn it on or off, pair, list or revoke devices, change its port or addresses).
 - Delete anything, anywhere (no remove, no "forget", no lepoly deletes).
 - Use the Beta "temporarily downloadable" option.
-- Reach the app's `/api/...` routes, its web pages, the 3D viewer, files on the computer, or the
-  lepoly API passthrough.
+- Reach the app's `/api/...` routes, its web pages or the lepoly API passthrough. Of the files on
+  the computer it reaches only what the app's own 3D viewer and thumbnails show: a source model's
+  GLB/glTF and thumbnail, the copy in a local destination, the files a Sketchfab → lepoly move kept
+  in the export folder. They are found by the model's id among the source's models, resolved through
+  links and must stay inside their folder; a path is never taken from the phone.
+- Start a download from a platform (Sketchfab's limited download links): it streams only what is on
+  the computer, or a lepoly version's file.
 
 ## 10. Files on the computer
 

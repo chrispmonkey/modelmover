@@ -35,10 +35,12 @@
 
 import { EventEmitter } from 'node:events';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unwatchFile, watchFile, writeFileSync, appendFileSync } from 'node:fs';
+import { chmodSync, createReadStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unwatchFile, watchFile, writeFileSync, appendFileSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import { createServer } from 'node:https';
 import { hostname, networkInterfaces } from 'node:os';
-import { join, resolve } from 'node:path';
+import { extname, join, resolve } from 'node:path';
 import { X509Certificate } from 'node:crypto';
 import { selfSignedCertificate, pinOfPem } from './x509.js';
 import { deriveKeys, isPublicKey, newKeyPair } from './remote-envelope.js';
@@ -396,6 +398,7 @@ export const projectItem = (item) => ({
   progress: Math.min(1, Math.max(0, Number(item.progress) || 0)),
   sizeBytes: intOrNull(item.sizeBytes),
   error: item.error ? { code: text(item.error.code ?? 'ERROR', 64), message: text(item.error.explained?.title ?? item.error.message, 500) } : null,
+  url: typeof item.viewerUrl === 'string' && /^https:\/\//i.test(item.viewerUrl) && item.viewerUrl.length <= 2048 ? item.viewerUrl : null,
 });
 
 export const projectModel = (m) => ({
@@ -407,6 +410,110 @@ export const projectModel = (m) => ({
   available: m.available !== false,
   copied: Boolean(m.copied),
 });
+
+// ---- a model's details, files and thumbnail ---------------------------------------------------------
+
+/** Largest model file the phone is sent (GET /v1/model/file): 200 MB. A bigger one answers TOO_LARGE. */
+export const MAX_MODEL_FILE_BYTES = 200 * 1024 * 1024;
+/** Largest thumbnail the phone is sent (GET /v1/model/thumbnail): 10 MB. */
+export const MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024;
+// A catalog id is looked up among the source's models, never used as a path; it only has to be text.
+const MODEL_ID = /^[^\u0000-\u001f\u007f]{1,256}$/;
+const FILE_ID = /^[a-z-]{1,32}$/;
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const IMAGE_EXT = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
+const MODEL_EXT = { '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json' };
+
+const https = (u) => (typeof u === 'string' && /^https:\/\//i.test(u) && u.length <= 2048 ? u : null);
+const strings = (list, max, each) => (Array.isArray(list) ? list : []).filter((s) => typeof s === 'string' && s).slice(0, max).map((s) => text(s, each));
+const q = (id) => encodeURIComponent(id);
+
+/** A model as GET /v1/model shows it (SCHEMAS.modelDetailResponse), from the app's bridge.model(). */
+export function projectDetail(d, id) {
+  const viewable = (d.viewable ?? []).slice(0, 8).map((v) => ({
+    id: v.id,
+    label: text(v.label, 64),
+    detail: v.detail ? text(v.detail, 200) : null,
+    format: v.format === 'gltf' ? 'gltf' : 'glb',
+    sizeBytes: intOrNull(v.sizeBytes),
+    onComputer: Boolean(v.onComputer),
+    version: Number.isInteger(v.version) && v.version > 0 ? v.version : null,
+    url: `/v1/model/file?id=${q(id)}&file=${q(v.id)}`,
+  }));
+  const copy = d.copy ?? {};
+  return {
+    model: {
+      id: text(id, 256),
+      kind: d.kind === 'migrator' ? 'migrator' : 'transfer',
+      name: text(d.name, 300),
+      source: platformOf(d.source),
+      destination: platformOf(d.destination),
+      description: text(d.description, 10_000),
+      author: d.author ? text(d.author, 300) : null,
+      url: https(d.url),
+      createdAt: typeof d.createdAt === 'string' ? text(d.createdAt, 40) : null,
+      publishedAt: typeof d.publishedAt === 'string' ? text(d.publishedAt, 40) : null,
+      visibility: ['public', 'private', 'draft', 'unlisted'].includes(d.visibility) ? d.visibility : null,
+      faceCount: intOrNull(d.faceCount),
+      vertexCount: intOrNull(d.vertexCount),
+      license: d.license?.label ? { label: text(d.license.label, 200), url: https(d.license.url) } : null,
+      tags: strings(d.tags, 100, 100),
+      categories: strings(d.categories, 50, 100),
+      collections: strings(d.collections, 100, 200),
+      available: d.available !== false,
+      sizeBytes: intOrNull(d.sizeBytes),
+      format: d.format ? text(d.format, 32) : null,
+      files: (d.files ?? []).slice(0, 200).map((f) => ({ format: f.format ? text(f.format, 32) : null, sizeBytes: intOrNull(f.sizeBytes), name: f.name ? text(f.name, 300) : null })),
+      thumbnails: (d.thumbnails ?? []).filter((s) => s === 'small' || s === 'large').map((size) => ({ size, url: `/v1/model/thumbnail?id=${q(id)}${size === 'large' ? '&size=large' : ''}` })),
+      switchable: Boolean(d.switchable),
+      noSwitch: d.noSwitch ? text(d.noSwitch, 500) : null,
+      copy: {
+        status: /^[a-z-]{1,32}$/.test(copy.status ?? '') ? copy.status : 'not-copied',
+        url: https(copy.url),
+        copiedAt: typeof copy.copiedAt === 'string' ? text(copy.copiedAt, 40) : null,
+        quality: copy.quality === 'optimized' || copy.quality === 'full' ? copy.quality : null,
+        markedByHand: Boolean(copy.markedByHand),
+        error: copy.error ? { code: text(copy.error.code ?? 'ERROR', 64), message: text(copy.error.message, 500) } : null,
+      },
+      viewable,
+    },
+  };
+}
+
+/**
+ * The byte range a Range header asks for within `size`: null (send it all: no header, a malformed
+ * one or several ranges, which HTTP lets a server ignore), 'unsatisfiable', or { start, end } inclusive.
+ */
+export function parseRange(header, size) {
+  if (header === undefined || header === null) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(header).trim());
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  if (m[1] === '') {
+    const n = Number(m[2]);
+    if (n === 0 || size === 0) return 'unsatisfiable';
+    return { start: Math.max(0, size - n), end: size - 1 };
+  }
+  const start = Number(m[1]);
+  const end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+  if (m[2] !== '' && Number(m[2]) < start) return null;
+  if (start >= size) return 'unsatisfiable';
+  return { start, end };
+}
+
+/** What POST /v1/copy/verify answers (SCHEMAS.verifyResponse), from the app's verify(). */
+export function projectVerify(v) {
+  const one = (m) => ({ id: text(m.id, 256), name: text(m.name, 300) });
+  return {
+    total: int(v.total),
+    landed: int(v.landed),
+    present: int(v.present),
+    waiting: int(v.waiting),
+    missing: (v.missing ?? []).slice(0, 500).map(one),
+    unchecked: (v.unchecked ?? []).slice(0, 500).map((m) => ({ ...one(m), message: text(m.message, 500) })),
+    failed: (v.failed ?? []).slice(0, 500).map((m) => ({ ...one(m), code: m.code ? text(m.code, 64) : null, message: m.message ? text(m.message, 500) : null })),
+    checkedAt: text(v.checkedAt, 40),
+  };
+}
 
 // ---- the service --------------------------------------------------------------------------------
 
@@ -428,9 +535,13 @@ class RemoteError extends Error {
  *   control('pause' | 'resume' | 'stop') → run summary
  *   subscribe((event, data) => …) → unsubscribe
  *   scrub(text) → text with every key the app holds hidden
+ *   model(id) → a model's details (see projectDetail), or null
+ *   modelFile(id, fileId) → { kind: 'local', path, size } | { kind: 'lepoly', url, sizeBytes, tag }
+ *   modelThumbnail(id, 'small' | 'large') → { kind: 'local', path } | { kind: 'url', url }
+ *   verify() → what the app's Verify finds
  * `hosts` fixes the addresses to listen on (the tests: ['127.0.0.1']); by default, the LAN ones.
  */
-export function createRemote({ dir, bridge, hosts = null, port = null, now = () => Date.now(), name = computerName(), interfaces = () => networkInterfaces(), watch = true } = {}) {
+export function createRemote({ dir, bridge, hosts = null, port = null, now = () => Date.now(), name = computerName(), interfaces = () => networkInterfaces(), watch = true, maxFileBytes = MAX_MODEL_FILE_BYTES, fetch: fetchImpl = globalThis.fetch, allowHttpImages = false } = {}) {
   const store = new RemoteStore(dir);
   const events = new EventEmitter();
   const limiter = new RateLimiter(now);
@@ -679,7 +790,10 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
   }
 
   const fail = (res, error) => {
-    if (error instanceof RemoteError) return send(res, error.status, errorBody(error.code, error.message, error.retryAfter ? { retryAfter: error.retryAfter } : {}), error.retryAfter ? { 'retry-after': String(error.retryAfter) } : {});
+    if (error instanceof RemoteError) {
+      const extra = Object.fromEntries(['retryAfter', 'sizeBytes', 'maxBytes'].filter((k) => Number.isInteger(error[k])).map((k) => [k, error[k]]));
+      return send(res, error.status, errorBody(error.code, error.message, extra), { ...(error.retryAfter ? { 'retry-after': String(error.retryAfter) } : {}), ...(error.headers ?? {}) });
+    }
     // An error from the app: its code if the protocol knows it, else by its kind. Never a 401 or
     // 403 from a platform: to the phone, those mean its own token.
     const code = String(error?.code ?? '');
@@ -763,6 +877,7 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
       if (endpoint.request && endpoint.path !== '/v1/pair') check(endpoint.request, body ?? {});
       const key = `${endpoint.method} ${endpoint.path}`;
       if (key === 'GET /v1/events') return openStream(req, res, device);
+      if (STREAMS[key]) return await STREAMS[key]({ url, device, ip, req, res });
       const [status, answer] = await HANDLERS[key]({ body, url, device, ip, req });
       return send(res, status, answer);
     } catch (error) {
@@ -819,6 +934,18 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
     'POST /v1/copy/pause': async (ctx) => control('pause', ctx),
     'POST /v1/copy/resume': async (ctx) => control('resume', ctx),
     'POST /v1/copy/stop': async (ctx) => control('stop', ctx),
+    'GET /v1/model': async ({ url }) => {
+      const id = modelId(url);
+      const detail = await fromApp(() => bridge.model(id));
+      if (!detail) throw new RemoteError('NOT_FOUND', 'No model of the source has that id. List them again with GET /v1/catalog.');
+      return [200, projectDetail(detail, id)];
+    },
+    'POST /v1/copy/verify': async ({ device, ip }) => {
+      if (!bridge?.status?.()?.pair) throw new RemoteError('NOT_CONNECTED', 'Nothing is connected on the computer.');
+      const result = projectVerify(await bridge.verify());
+      audit('copy-verify', device, { ip });
+      return [200, result];
+    },
     'GET /v1/runs': async () => [200, { runs: store.runs().slice(0, 20) }],
     'POST /v1/unpair': async ({ device, ip }) => {
       revokeDevice(store, device.id, { by: 'phone' });
@@ -828,6 +955,177 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
         changed();
       });
       return [200, { ok: true }];
+    },
+  };
+
+
+  // ---- a model's file and thumbnail: streamed, never read whole --------------------------------------
+
+  /** The catalog id in ?id=, checked; and that a pair is connected. */
+  function modelId(url) {
+    if (!bridge?.status?.()?.pair) throw new RemoteError('NOT_CONNECTED', 'Connect where models come from and where they go on the computer first.');
+    const id = url.searchParams.get('id');
+    if (id === null || !MODEL_ID.test(id)) throw new RemoteError('BAD_REQUEST', 'Send a model’s id from GET /v1/catalog: ?id=<id>.');
+    return id;
+  }
+
+  /** Runs an app call; a platform's own failure (lepoly, Sketchfab) becomes BAD_GATEWAY. */
+  async function fromApp(work) {
+    try {
+      return await work();
+    } catch (error) {
+      if (error?.service && error.service !== 'app' && !ERRORS[error.code]) throw new RemoteError('BAD_GATEWAY', error.message);
+      throw error;
+    }
+  }
+
+  const tooLarge = (size, cap, what) => new RemoteError('TOO_LARGE', `${what} is ${(size / 1024 / 1024).toFixed(1)} MB; the phone is sent files up to ${Math.round(cap / 1024 / 1024)} MB. Open it on the computer.`, { sizeBytes: size, maxBytes: cap });
+  const binaryHeaders = (type) => ({ 'content-type': type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-cache', 'content-security-policy': "default-src 'none'; sandbox" });
+  const fresh = (req, tag) => String(req.headers['if-none-match'] ?? '').split(/\s*,\s*/).includes(tag);
+
+  /** A file on this computer: 200, 206 for one byte range, 304 when the phone has it, 416 outside it. */
+  async function sendLocal(req, res, { path, type, cap, ranges, what }) {
+    let info;
+    try {
+      info = await stat(path);
+    } catch {
+      throw new RemoteError('FILE_MISSING', 'The file isn’t there any more.');
+    }
+    if (!info.isFile()) throw new RemoteError('FILE_MISSING', 'The file isn’t there any more.');
+    if (info.size > cap) throw tooLarge(info.size, cap, what);
+    const tag = `"${info.size.toString(36)}-${Math.round(info.mtimeMs).toString(36)}"`;
+    const headers = { ...binaryHeaders(type), etag: tag, 'last-modified': new Date(info.mtimeMs).toUTCString(), 'accept-ranges': ranges ? 'bytes' : 'none' };
+    if (fresh(req, tag)) {
+      res.writeHead(304, headers);
+      return res.end();
+    }
+    let range = ranges ? parseRange(req.headers.range, info.size) : null;
+    if (range && req.headers['if-range'] !== undefined && req.headers['if-range'] !== tag) range = null;
+    if (range === 'unsatisfiable') throw Object.assign(new RemoteError('RANGE_NOT_SATISFIABLE', `The file has ${info.size} bytes.`, { sizeBytes: info.size }), { headers: { 'content-range': `bytes */${info.size}`, 'accept-ranges': 'bytes' } });
+    const { start, end } = range ?? { start: 0, end: info.size - 1 };
+    res.writeHead(range ? 206 : 200, { ...headers, 'content-length': String(Math.max(0, end - start + 1)), ...(range ? { 'content-range': `bytes ${start}-${end}/${info.size}` } : {}) });
+    if (info.size === 0) return res.end();
+    const stream = createReadStream(path, { start, end });
+    stream.on('error', () => res.destroy());
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  }
+
+  /** Streams a platform's response through, counting: never more than `cap` bytes. */
+  function pipeCapped(body, res, cap) {
+    let sent = 0;
+    const stream = Readable.fromWeb(body);
+    stream.on('data', (chunk) => {
+      sent += chunk.length;
+      if (sent > cap) {
+        stream.destroy();
+        res.destroy();
+      }
+    });
+    stream.on('error', () => res.destroy());
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  }
+
+  /** A lepoly version's file, through this computer (the phone never gets the storage link). One byte range is passed on. */
+  async function sendLepoly(req, res, file) {
+    const tag = `"${file.tag.replace(/[^A-Za-z0-9_.-]/g, '')}"`;
+    if (fresh(req, tag)) {
+      res.writeHead(304, { ...binaryHeaders(file.type), etag: tag });
+      return res.end();
+    }
+    if (file.sizeBytes && file.sizeBytes > maxFileBytes) throw tooLarge(file.sizeBytes, maxFileBytes, 'This file');
+    const asked = String(req.headers.range ?? '').trim();
+    const forward = /^bytes=(\d+-\d*|-\d+)$/.test(asked) && (req.headers['if-range'] === undefined || req.headers['if-range'] === tag);
+    const controller = new AbortController();
+    res.on('close', () => !res.writableFinished && controller.abort());
+    const get = async (range) => {
+      try {
+        return await fetchImpl(file.url, { headers: range ? { range } : {}, signal: controller.signal });
+      } catch (error) {
+        if (controller.signal.aborted) return null;
+        throw new RemoteError('BAD_GATEWAY', `Could not reach lepoly’s storage (${error.cause?.code ?? error.message}).`);
+      }
+    };
+    // A file lepoly stored compressed (Content-Encoding) arrives decoded: its length isn't known ahead
+    // and byte ranges would count the compressed bytes, so it is sent whole, without either.
+    const encoded = (r) => !/^(identity)?$/i.test(String(r?.headers.get('content-encoding') ?? '').trim());
+    let up = await get(forward ? asked : null);
+    if (up && forward && encoded(up)) {
+      await up.body?.cancel().catch(() => {});
+      up = await get(null);
+    }
+    if (!up) return res.destroy();
+    if (up.status === 416) {
+      await up.body?.cancel().catch(() => {});
+      throw Object.assign(new RemoteError('RANGE_NOT_SATISFIABLE', 'That byte range is outside the file.'), { headers: { 'content-range': up.headers.get('content-range') ?? 'bytes */*', 'accept-ranges': 'bytes' } });
+    }
+    if ((up.status !== 200 && up.status !== 206) || !up.body) {
+      await up.body?.cancel().catch(() => {});
+      throw new RemoteError('BAD_GATEWAY', `lepoly’s storage refused the download (${up.status}).`);
+    }
+    const length = encoded(up) ? null : Number(up.headers.get('content-length')) || null;
+    const total = encoded(up) ? file.sizeBytes : up.status === 206 ? Number(/\/(\d+)$/.exec(up.headers.get('content-range') ?? '')?.[1]) || null : length;
+    if (total && total > maxFileBytes) {
+      await up.body.cancel().catch(() => {});
+      throw tooLarge(total, maxFileBytes, 'This file');
+    }
+    res.writeHead(up.status, {
+      ...binaryHeaders(file.type),
+      etag: tag,
+      'accept-ranges': !encoded(up) && (up.status === 206 || up.headers.get('accept-ranges') === 'bytes') ? 'bytes' : 'none',
+      ...(length ? { 'content-length': String(length) } : {}),
+      ...(up.status === 206 ? { 'content-range': up.headers.get('content-range') } : {}),
+    });
+    pipeCapped(up.body, res, maxFileBytes);
+  }
+
+  /** A thumbnail on the platform, through this computer: https only, an image type, 10 MB at most. */
+  async function sendImage(req, res, url) {
+    if (!(allowHttpImages ? /^https?:\/\//i : /^https:\/\//i).test(url)) throw new RemoteError('NOT_FOUND', 'This model has no thumbnail the phone can load.');
+    let up;
+    try {
+      up = await fetchImpl(url, { signal: AbortSignal.timeout(15_000) });
+    } catch (error) {
+      throw new RemoteError('BAD_GATEWAY', `Could not load the thumbnail (${error.cause?.code ?? error.message}).`);
+    }
+    const type = String(up.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    if (!up.ok || !up.body || !IMAGE_TYPES.has(type)) {
+      await up.body?.cancel().catch(() => {});
+      throw new RemoteError('BAD_GATEWAY', up.ok ? 'The thumbnail isn’t a PNG, JPEG, WebP or GIF image.' : `The thumbnail couldn’t be loaded (${up.status}).`);
+    }
+    const length = Number(up.headers.get('content-length')) || null;
+    if (length && length > MAX_THUMBNAIL_BYTES) {
+      await up.body.cancel().catch(() => {});
+      throw tooLarge(length, MAX_THUMBNAIL_BYTES, 'The thumbnail');
+    }
+    res.writeHead(200, { ...binaryHeaders(type), 'cache-control': 'private, max-age=3600', 'accept-ranges': 'none', ...(length ? { 'content-length': String(length) } : {}) });
+    pipeCapped(up.body, res, MAX_THUMBNAIL_BYTES);
+  }
+
+  const STREAMS = {
+    'GET /v1/model/file': async ({ url, req, res }) => {
+      const id = modelId(url);
+      const fileId = url.searchParams.get('file') ?? '';
+      if (!FILE_ID.test(fileId)) throw new RemoteError('BAD_REQUEST', 'Send one of the model’s viewable file ids: ?file=<id>.');
+      const file = await fromApp(() => bridge.modelFile(id, fileId));
+      if (file.kind === 'lepoly') {
+        if (!file.type) throw new RemoteError('NOT_VIEWABLE', 'The viewer opens GLB and glTF only.');
+        return sendLepoly(req, res, { ...file, type: file.type });
+      }
+      const type = MODEL_EXT[extname(file.path ?? '').toLowerCase()];
+      if (!type) throw new RemoteError('NOT_VIEWABLE', 'The viewer opens GLB and glTF only.');
+      return sendLocal(req, res, { path: file.path, type, cap: maxFileBytes, ranges: true, what: 'This file' });
+    },
+    'GET /v1/model/thumbnail': async ({ url, req, res }) => {
+      const id = modelId(url);
+      const size = url.searchParams.get('size') ?? 'small';
+      if (size !== 'small' && size !== 'large') throw new RemoteError('BAD_REQUEST', 'size is small or large.');
+      const thumb = await fromApp(() => bridge.modelThumbnail(id, size));
+      if (thumb.kind === 'url') return sendImage(req, res, thumb.url);
+      const type = IMAGE_EXT[extname(thumb.path ?? '').toLowerCase()];
+      if (!type) throw new RemoteError('NOT_FOUND', 'This model has no thumbnail.');
+      return sendLocal(req, res, { path: thumb.path, type, cap: MAX_THUMBNAIL_BYTES, ranges: false, what: 'The thumbnail' });
     },
   };
 

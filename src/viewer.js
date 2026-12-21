@@ -208,6 +208,80 @@ export async function confined(root, file) {
 }
 
 /**
+ * The full-quality Sketchfab GLB of `uid` on this computer, if there is one: { path, size }. The viewer
+ * and the phone remote both look for it this way; neither starts a download here.
+ */
+export async function localOriginal(migrator, uid) {
+  const root = migrator.outDir;
+  await migrator.loadManifest();
+  const entry = migrator.manifest.items[uid] ?? null;
+  const named = [entry?.heldBack?.file, entry?.quality !== 'optimized' ? entry?.localFile : null].filter(viewable);
+  for (const file of named) {
+    const found = await confined(root, file);
+    if (found) return found;
+  }
+  // Not in the manifest (not moved yet, or a copy from a viewing): look in its folder.
+  const models = join(root, 'models');
+  const suffix = `-${uid.slice(0, 8).toLowerCase()}`;
+  let dirs = [];
+  try {
+    dirs = (await readdir(models, { withFileTypes: true })).filter((d) => d.isDirectory() && d.name.toLowerCase().endsWith(suffix));
+  } catch {}
+  const found = [];
+  for (const dir of dirs) {
+    let names = [];
+    try {
+      names = await readdir(join(models, dir.name));
+    } catch {}
+    for (const name of names) {
+      if (extname(name).toLowerCase() !== '.glb' || /\.optimized\.glb$/i.test(name)) continue;
+      const file = await confined(root, join(models, dir.name, name));
+      if (file) found.push(file);
+    }
+  }
+  return found.sort((a, b) => b.size - a.size)[0] ?? null;
+}
+
+/**
+ * Where a lepoly version's viewable file is: its GLB, or (no GLB made yet) its original when that is a
+ * GLB or glTF, maybe packed as a zip. { link: { url, fileName?, sizeBytes? }, kind: 'glb' | 'original',
+ * versionId, versionNumber }. The 3D viewer and the phone remote both pick the file this way.
+ */
+export async function lepolyLink(lepoly, assetId, versionWanted) {
+  let versionNumber = null;
+  let versionId = versionWanted;
+  if (versionWanted === 'current') {
+    const asset = await lepoly.asset(assetId);
+    versionId = asset.currentVersion?.id;
+    versionNumber = Number.isInteger(asset.currentVersion?.number) ? asset.currentVersion.number : null;
+    if (!versionId) throw new ApiError('lepoly', 404, 'NO_VERSION', 'This model has no current version yet.');
+  }
+  const base = `/assets/${encodeURIComponent(assetId)}/versions/${encodeURIComponent(versionId)}`;
+  let link;
+  let kind = 'glb';
+  try {
+    link = (await lepoly.call('GET', `${base}/download`, { query: { file: 'glb' } })).data;
+  } catch (error) {
+    const notReady = /EXPORT|NOT_READY/i.test(String(error.code)) || error.status === 409;
+    if (!notReady) throw error;
+    // No GLB made yet. A version uploaded as a GLB can be shown from its original.
+    const original = (await lepoly.call('GET', `${base}/download`, { query: { file: 'original' } })).data;
+    const name = original?.fileName ?? fileNameFromUrl(original?.url ?? '', '');
+    if (!original?.url || !(viewable(name) || packedGlb(name))) {
+      throw new ApiError(
+        'lepoly',
+        409,
+        'EXPORT_NOT_READY',
+        `lepoly hasn’t made a GLB of this version yet, and its original${name ? ` (${extname(name)})` : ''} can’t be shown here. In the lepoly tab, open the model and use Get GLB on this version, then view it again.`,
+      );
+    }
+    link = original;
+    kind = 'original';
+  }
+  return { link, kind, versionId, versionNumber };
+}
+
+/**
  * The viewer's routes. `get()` returns { session, migrator, lepoly }: the server's live state (lepoly:
  * the lepoly client of whatever is connected, the move's or a lepoly source or destination).
  * Resolves true when it answered the request.
@@ -244,37 +318,6 @@ export function createViewerRoutes({ get }) {
     stream.on('error', (error) => res.destroy(error));
     res.on('close', () => stream.destroy());
     stream.pipe(res);
-  }
-
-  /** The full-quality Sketchfab GLB on this computer, if there is one. */
-  async function localOriginal(migrator, uid) {
-    const root = migrator.outDir;
-    const entry = await entryOf(migrator, uid);
-    const named = [entry?.heldBack?.file, entry?.quality !== 'optimized' ? entry?.localFile : null].filter(viewable);
-    for (const file of named) {
-      const found = await confined(root, file);
-      if (found) return found;
-    }
-    // Not in the manifest (not moved yet, or a copy from a viewing): look in its folder.
-    const models = join(root, 'models');
-    const suffix = `-${uid.slice(0, 8).toLowerCase()}`;
-    let dirs = [];
-    try {
-      dirs = (await readdir(models, { withFileTypes: true })).filter((d) => d.isDirectory() && d.name.toLowerCase().endsWith(suffix));
-    } catch {}
-    const found = [];
-    for (const dir of dirs) {
-      let names = [];
-      try {
-        names = await readdir(join(models, dir.name));
-      } catch {}
-      for (const name of names) {
-        if (extname(name).toLowerCase() !== '.glb' || /\.optimized\.glb$/i.test(name)) continue;
-        const file = await confined(root, join(models, dir.name, name));
-        if (file) found.push(file);
-      }
-    }
-    return found.sort((a, b) => b.size - a.size)[0] ?? null;
   }
 
   async function viewSketchfab(res, uid) {
@@ -365,34 +408,7 @@ export function createViewerRoutes({ get }) {
     const side = new URL(req.url, 'http://localhost').searchParams.get('side');
     const lepoly = (side && lepolyOf?.(side)) || (session.lepoly ?? connectedLepoly);
     if (!lepoly) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect lepoly first.');
-    let versionId = versionWanted;
-    if (versionWanted === 'current') {
-      const asset = await lepoly.asset(assetId);
-      versionId = asset.currentVersion?.id;
-      if (!versionId) throw new ApiError('lepoly', 404, 'NO_VERSION', 'This model has no current version yet.');
-    }
-    const base = `/assets/${encodeURIComponent(assetId)}/versions/${encodeURIComponent(versionId)}`;
-    let link;
-    let kind = 'glb';
-    try {
-      link = (await lepoly.call('GET', `${base}/download`, { query: { file: 'glb' } })).data;
-    } catch (error) {
-      const notReady = /EXPORT|NOT_READY/i.test(String(error.code)) || error.status === 409;
-      if (!notReady) throw error;
-      // No GLB made yet. A version uploaded as a GLB can be shown from its original.
-      const original = (await lepoly.call('GET', `${base}/download`, { query: { file: 'original' } })).data;
-      const name = original?.fileName ?? fileNameFromUrl(original?.url ?? '', '');
-      if (!original?.url || !(viewable(name) || packedGlb(name))) {
-        throw new ApiError(
-          'lepoly',
-          409,
-          'EXPORT_NOT_READY',
-          `lepoly hasn’t made a GLB of this version yet, and its original${name ? ` (${extname(name)})` : ''} can’t be shown here. In the lepoly tab, open the model and use Get GLB on this version, then view it again.`,
-        );
-      }
-      link = original;
-      kind = 'original';
-    }
+    const { link, kind, versionId } = await lepolyLink(lepoly, assetId, versionWanted);
     if (!link?.url) throw new ApiError('lepoly', 502, 'NO_DOWNLOAD', 'lepoly gave no download link for this version.');
     const controller = new AbortController();
     res.on('close', () => !res.writableFinished && controller.abort());

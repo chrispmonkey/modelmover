@@ -14,7 +14,12 @@ The phone can:
   source, and which are already copied;
 - start a copy of the models you pick, with the same options as the app (format, library, tags,
   collections, publish, private);
-- pause, resume or stop it, and follow its progress live;
+- open a model's page: its picture, description, tags, license, size, files, and whether it is
+  copied yet (with a link to the copy, such as its lepoly page);
+- look at a model in 3D: the same files the app's 3D viewer opens (the original, the optimized
+  copy, or the version in lepoly), up to 200 MB each;
+- pause, resume or stop a copy, follow its progress live, and **Verify** it (check that what was
+  copied is still there);
 - see the last 20 copies.
 
 The phone can't:
@@ -23,6 +28,8 @@ The phone can't:
 - change any setting, the folder copies go to, or Phone remote itself (turning it on, pairing,
   removing phones);
 - delete anything;
+- download a model from Sketchfab. To look at a Sketchfab original in 3D on the phone, open it in 3D
+  once in the app on the computer (or copy it): the phone then shows the file on the computer;
 - use the Beta option that makes Sketchfab models downloadable for a moment: that one needs its
   confirmation on the computer.
 

@@ -39,7 +39,8 @@ export function pinnedSocket({ host, port, pin }) {
 }
 
 /**
- * One request to the remote. Resolves { status, headers, text, data } (data: the parsed JSON, if any).
+ * One request to the remote. Resolves { status, headers, text, data, buffer } (data: the parsed JSON, if any;
+ * buffer: the body's bytes).
  * `raw` sends the body as given (a string), for malformed-body tests.
  */
 export async function phoneRequest({ host, port, pin, method = 'GET', path, token, body, raw, headers = {} }) {
@@ -62,13 +63,14 @@ export async function phoneRequest({ host, port, pin, method = 'GET', path, toke
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8');
+          const buffer = Buffer.concat(chunks);
+          const text = buffer.toString('utf8');
           let data;
           try {
             data = JSON.parse(text);
           } catch {}
           socket.destroy();
-          resolve({ status: res.statusCode, headers: res.headers, text, data });
+          resolve({ status: res.statusCode, headers: res.headers, text, data, buffer });
         });
         res.on('error', reject);
       },
