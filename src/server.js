@@ -2194,23 +2194,64 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     // The options were checked against the protocol's schema; the app's own checks run as for the page.
     async start({ ids, options = {} }) {
       requirePair();
-      const { temporarilyDownloadable, ...chosen } = options; // never from the phone: it needs its confirmation here
+      // The Beta option comes as the page sends it: true only once the phone showed its confirmation.
+      const { temporarilyDownloadable = false, ...chosen } = options;
       if (sides.destination.id === 'lepoly' && !chosen.libraryId) chosen.libraryId = sides.destination.options?.libraryId ?? sides.destination.provider.libraryId ?? undefined;
       if (pairKind() === 'migrator') {
         if (!chosen.libraryId) throw new ApiError('app', 400, 'NO_LIBRARY', 'Choose the lepoly library on the computer first, or send options.libraryId.');
-        return routes['POST /api/migration']({ ...chosen, uids: ids, temporarilyDownloadable: false });
+        return routes['POST /api/migration']({ ...chosen, uids: ids, temporarilyDownloadable: temporarilyDownloadable === true });
       }
       // Ids arrive as text; a source may number its models.
       const wanted = new Set(ids.map(String));
       const chosenIds = (await sourceList()).filter((m) => wanted.has(String(m.sourceId))).map((m) => m.sourceId);
-      return startTransfer({ ids: chosenIds, options: { ...chosen, temporarilyDownloadable: false } });
+      return startTransfer({ ids: chosenIds, options: { ...chosen, temporarilyDownloadable: temporarilyDownloadable === true } });
     },
     control: (action) => routes[`POST /api/transfer/${action === 'stop' ? 'stop' : action === 'resume' ? 'resume' : 'pause'}`](),
     model: (id) => remoteModel(id),
     modelFile: (id, fileId) => remoteModelFile(id, fileId),
     modelThumbnail: (id, size) => remoteModelThumbnail(id, size),
     verify: () => verify(),
+    // The run's other controls, as the page has them.
+    retry: (ids) => retry(ids ? { ids } : {}),
+    reset: async () => (await routes['POST /api/transfer/reset'](), activeSnapshot()),
+    dryRun: ({ ids, options }) => dryRun({ ids, options }),
+    // "Checking what's already there", and "Same model" / "Not the same".
+    check: () => publicCheck(true),
+    startCheck: async (opts) => (await startCheck(opts), publicCheck(true)),
+    cancelCheck: () => (check.controller?.abort(), publicCheck(true)),
+    verdict: (body) => setVerdict(body),
+    // Limits: each side's, and lepoly's plan when lepoly is connected (read as the page reads it).
+    async plan({ libraryId, refresh = false } = {}) {
+      const lepolyPlan = lepolyClient() ? await plan(libraryId, refresh).catch(() => null) : null;
+      return { limits: pairKind() ? await limits() : { source: null, destination: null }, plan: lepolyPlan };
+    },
+    help: () => helpIndex(),
+    helpArticle: (slug) => helpArticle(slug),
+    // The Beta option: what an earlier copy left downloadable, switching it back, and the words.
+    async downloadWindow() {
+      await windowRead;
+      const state = await refreshWindow();
+      let models = [];
+      if (sides.source?.id === 'sketchfab' && pairKind()) models = await remoteCatalogModels().catch(() => []);
+      return { state, models };
+    },
+    restoreDownloads: async () => ({ ...(await restoreDownloads()), state: publicWindow() }),
+    async switchPlan(ids) {
+      const wanted = new Set(ids.map(String));
+      const list = (await remoteCatalogModels()).filter((m) => wanted.has(m.id) && !m.available && m.switchable && !m.migrated);
+      return { ...switchPlan(list.map((m) => ({ name: m.name, license: m.license ?? null })), await readCredits(sketchfabClient())), disclosure: DISCLOSURE, models: list.length };
+    },
+    // Accounts (the phone's accounts scope): the Accounts panel's list and actions. Keys go in only.
+    accounts: () => routes['GET /api/accounts'](),
+    accountAction: (action, body) => routes[`POST /api/accounts/${action}`](body),
+    disconnect: (side) => disconnectSide({ side }),
   };
+
+  /** The catalog as the page reads it, for the Beta option's counts and words. */
+  async function remoteCatalogModels() {
+    if (pairKind() === 'migrator') return (await routes['GET /api/models'](undefined, new URL('http://x/'))).map((m) => ({ id: m.uid, name: m.name, available: m.available, switchable: m.switchable, noSwitch: m.noSwitch ?? null, migrated: Boolean(m.migrated), license: m.license ?? null }));
+    return (await clientModels(await sourceList())).map((m) => ({ id: String(m.id), name: m.name, available: m.available, switchable: m.switchable, noSwitch: m.noSwitch ?? null, migrated: Boolean(m.transferred), license: m.license ?? null }));
+  }
   const remote = remoteOptions?.dir ? createRemote({ ...remoteOptions, bridge: remoteBridge }) : null;
   Object.assign(routes, remote ? remoteRoutes(remote) : unavailableRoutes());
   remote?.on('change', (state) => broadcast('remote', state));

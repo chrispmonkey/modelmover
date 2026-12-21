@@ -1350,6 +1350,8 @@ button, .btn, .tab, .chip, .dd { white-space: nowrap; }
 .remote-countdown { font-variant-numeric: tabular-nums; color: var(--ink); }
 .remote-fp { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; color: var(--ink-2); }
 .remote-device .acct-av svg { width: 16px; height: 16px; }
+.remote-scope { display: flex; align-items: center; gap: 8px; padding: 0 0 8px 40px; font-size: 0.875rem; color: var(--ink-2); }
+.remote-scope-label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .remote-empty, .remote-foot { margin: 0; padding: 10px 14px; }
 .remote-empty { border-bottom: 1px solid var(--line); }
 @media (max-width: 480px) { .remote-offer { grid-template-columns: minmax(0, 1fr); } .remote-qr { max-width: 240px; } }

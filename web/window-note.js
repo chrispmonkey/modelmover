@@ -37,3 +37,29 @@ export function noSwitchText(models, { others = false } = {}) {
     : 'To copy them, turn on Download for each on Sketchfab (Edit Properties → Download), or make it public, then re-check.';
   return `${head} ${why} ${fix}`;
 }
+
+// ---- the option and its confirmation, in words: the app's page and the phone remote say the same ----
+// Each text is a list of runs: { text } or { text, bold: true }.
+
+const count = (n, one, many = `${one}s`) => `${n.toLocaleString('en')} ${n === 1 ? one : many}`;
+
+export const OPTION_TITLE = 'Make them downloadable just for this copy, then switch back';
+export const OPTION_BADGE = 'Beta';
+export const OPTION_HEADING = 'Models with no download';
+
+/** Under the option: `n` models on Sketchfab have downloads off and could be switched. */
+export const optionDetail = (n) => [
+  { text: `${count(n, 'model')} on Sketchfab ${n === 1 ? 'has' : 'have'} downloads turned off. With this on, each one you select is made downloadable just before its own download and switched back right after, one at a time, usually for a few seconds. ` },
+  { text: 'While it is switched, anyone who can see the model on Sketchfab can download it', bold: true },
+  { text: ' under its license. It adds a little time per model, and on plans with view-only credits each switch back uses one. Store, private and draft models are never switched. ' },
+];
+
+/** The confirmation before a copy that switches `n` models: its title, its button, its paragraphs. */
+export const confirmTitle = (n) => `Make up to ${count(n, 'model')} downloadable for a moment?`;
+export const confirmAction = (n) => `Copy, switching ${n === 1 ? 'it' : 'them'} back after`;
+export const CONFIRM_BODY = [
+  [{ text: 'Each of these Sketchfab models is made downloadable just before its own download and switched back to not downloadable right after, whether the download works or not. Only one is downloadable at a time, usually for a few seconds.' }],
+  [{ text: 'While a model is switched, anyone who can see it on Sketchfab can download it', bold: true }, { text: ', under its license. If you stop or pause, or the app closes, what is open is switched back; if Sketchfab refuses, the app says so and keeps trying.' }],
+];
+export const CONFIRM_NOTE = 'Beta. Every change is recorded in sketchfab-changes.csv in the export folder. ';
+export const DISCLOSURE_SUMMARY = 'What this changes on your Sketchfab account';

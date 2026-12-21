@@ -451,6 +451,7 @@ You don't need a password manager. Use whichever of these suits you; [Keeping yo
 - **Remember on this computer.** Ticked, a key is saved in the macOS Keychain, the Windows Credential Manager or the Linux Secret Service (`secret-tool`) once its connection works, and is ready next time, in the app, the command line and the MCP server. Off by default. You can keep several accounts per platform. `modelmover keys list` shows what is saved (never the keys), `modelmover keys forget <account|platform>` and `keys forget-all` remove them, and `--no-keychain` or `MODELMOVER_NO_KEYCHAIN=1` turns it off. Environment variables win over saved keys.
 - **A `.env` file.** Copy `.env.example` to `.env`, fill in the keys you need, and run `chmod 600 .env`. It is read from the folder you run in, and git ignores it.
 - **Environment variables for one command**, such as `LEPOLY_API_KEY=… modelmover list --from lepoly`.
+- **From your phone.** A paired phone you allow to change accounts (Accounts → Phone remote → **Can change accounts**) can add or change a key; it travels to this computer only, over the remote's pinned TLS, and is kept as if pasted. See [Phone remote](docs/help/phone-remote.md).
 - **Any password manager with a command-line tool.** The keys go in as environment variables, so none is written to a file:
 
 ```sh
@@ -512,7 +513,7 @@ The **3D viewer** opens any model, from either side of the move, without leaving
 
 ![The Materials tab: each of the lamp's three materials (brass, shade and bulb) with its settings](docs/viewer-materials.png)
 
-**Phone remote** (Accounts → Phone remote, off until you turn it on) lets you watch a copy from your phone and start, pause or stop one, while the phone is on the same Wi-Fi. Pair by scanning a QR code; remove a phone at any time. The phone never gets a key: it sees platform names, models and progress, nothing else. See [Phone remote](docs/help/phone-remote.md); the protocol is [modelmover-remote/1](docs/remote-protocol.md).
+**Phone remote** (Accounts → Phone remote, off until you turn it on) lets you watch a copy from your phone and start, pause or stop one, open a model's page and view it in 3D, while the phone is on the same Wi-Fi. Pair by scanning a QR code; remove a phone at any time. The phone never gets a key back: it sees platform names, models and progress; a phone you allow to change accounts can also send keys to this computer. See [Phone remote](docs/help/phone-remote.md); the protocol is [modelmover-remote/1](docs/remote-protocol.md).
 
 ## Common recipes
 
@@ -555,7 +556,7 @@ Press `?` anywhere in the app, or open `http://localhost:4949/help`. The help is
 - The local server listens on `127.0.0.1` only. It rejects requests whose `Host` or `Origin` isn't its own, so other sites can't reach it and DNS rebinding doesn't work. Requests that change anything must be JSON or carry the app’s own header.
 - Keys and secrets stay in the server's memory. They are never written to a file and never sent back to the page; they are saved in the operating system's keychain only when you tick Remember on this computer, and only once the connection works. The keychain tools are run without a shell, and the key goes to them on standard input, not on the command line. They are also filtered out of every response, event stream, log line and CSV, and the tests check this.
 - The page runs under a strict Content Security Policy and loads nothing from other sites. lepoly is reached through an allow-list of its documented API routes, on the server side.
-- **Phone remote** is off by default. When on, it listens on the local network only, over TLS 1.3 with a certificate the phone pins from the pairing QR code. Pairing codes work once, for two minutes; phones get their own revocable tokens, stored only as hashes; the remote can't read or change keys, settings or the export folder. Details and threat model: [docs/remote-protocol.md](docs/remote-protocol.md).
+- **Phone remote** is off by default. When on, it listens on the local network only, over TLS 1.3 with a certificate the phone pins from the pairing QR code. Pairing codes work once, for two minutes; phones get their own revocable tokens, stored only as hashes; the remote can never read a key; it can send one only when you allowed that phone to change accounts, and it can't change settings or the export folder. Details and threat model: [docs/remote-protocol.md](docs/remote-protocol.md).
 - Markdown in the help is rendered by a small built-in renderer that allows no raw HTML and only safe links.
 
 ## Limits

@@ -287,8 +287,8 @@ test('the remote API: status by platform name, catalog in pages, start / pause /
   const audit = new RemoteStore(join(root, 'remote')).auditLines();
   for (const event of ['copy-start', 'copy-pause', 'copy-resume', 'copy-stop']) assert.ok(audit.some((l) => l.event === event && l.name === 'Chris’s iPhone'), event);
 
-  // The Beta option that changes Sketchfab models needs its confirmation on the computer.
-  r = await phone('POST', '/v1/copy/start', { body: { ids: ['x'], options: { temporarilyDownloadable: true } }, expect: 400 });
+  // Options the app doesn't have are refused, not ignored.
+  r = await phone('POST', '/v1/copy/start', { body: { ids: ['x'], options: { makeDownloadable: true } }, expect: 400 });
   assert.equal(r.data.error.code, 'BAD_REQUEST');
   r = await phone('POST', '/v1/copy/start', { body: { ids: ['no-such-model'] }, expect: 400 });
   assert.equal(r.data.error.code, 'NOTHING_SELECTED');
@@ -308,7 +308,9 @@ test('nothing else is reachable: the app’s routes 404 even with a valid token;
     ['GET', '/'],
     ['GET', '/app.js'],
     ['GET', '/v1/keys'],
-    ['GET', '/v1/accounts'],
+    ['GET', '/v1/accounts/keys'],
+    ['POST', '/v1/accounts/save'],
+    ['POST', '/v1/accounts/forget-all'],
     ['POST', '/v1/settings'],
     ['GET', '/v1/../api/session'],
     ['GET', '/v1/status/../../api/accounts'],
@@ -316,7 +318,10 @@ test('nothing else is reachable: the app’s routes 404 even with a valid token;
     const r = await phone(method, path, { body: method === 'POST' ? {} : undefined });
     assert.equal(r.status, 404, `${method} ${path}`);
   }
-  let r = await phone('DELETE', '/v1/status', { expect: 405 });
+  // Accounts need the scope the person gives on the computer.
+  let r = await phone('GET', '/v1/accounts', { expect: 403 });
+  assert.equal(r.data.error.code, 'SCOPE_REQUIRED');
+  r = await phone('DELETE', '/v1/status', { expect: 405 });
   assert.equal(r.headers.allow, 'GET');
   // Without a token, or with a wrong one: 401, and nothing else said.
   r = await phone('GET', '/v1/status', { auth: null, expect: 401 });

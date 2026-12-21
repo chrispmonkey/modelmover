@@ -15,7 +15,7 @@ import { routeSwitchers, accountsButton, openAccountsPanel, noteRoute, lastRoute
 import { helpButton, helpLink, mountHelpPage, openHelp } from '/help.js';
 import { validPageSize, pageCount, pageSlice, showingText, selectionSpread, notOnPageText, onlySelected } from '/paging.js';
 import { readPref, writePref, layoutToggle, miniPager, pager, listTable, selectionControls, picker, landOnPage } from '/catalog-ui.js';
-import { noSwitchText } from '/window-note.js';
+import { noSwitchText, OPTION_TITLE, OPTION_BADGE, OPTION_HEADING, optionDetail, confirmTitle, confirmAction, CONFIRM_BODY, CONFIRM_NOTE } from '/window-note.js';
 import { found, matchOf, watchFound, checkDestination, onCheckEvent, setVerdict, foundLine, matchBadge } from '/found.js';
 
 const app = document.getElementById('app');
@@ -1621,27 +1621,22 @@ function windowOption() {
   if (!fromSketchfab()) return null;
   if (!hasSwitchable()) {
     const note = noSwitchNote(false);
-    return note ? h('section', { class: 'collapsible window-option' }, h('p', { class: 'label-caps', text: 'Models with no download' }), note) : null;
+    return note ? h('section', { class: 'collapsible window-option' }, h('p', { class: 'label-caps', text: OPTION_HEADING }), note) : null;
   }
   const count = (state.models ?? []).filter((m) => !m.available && m.switchable && !m.migrated).length;
   return h(
     'section',
     { class: 'collapsible window-option' },
-    h('p', { class: 'label-caps', text: 'Models with no download' }),
+    h('p', { class: 'label-caps', text: OPTION_HEADING }),
     h(
       'div',
       { class: 'options' },
       option({
         type: 'checkbox',
         checked: Boolean(state.options.temporarilyDownloadable),
-        title: 'Make them downloadable just for this copy, then switch back',
-        badge: 'Beta',
-        detail: [
-          `${plural(count, 'model')} on Sketchfab ${count === 1 ? 'has' : 'have'} downloads turned off. With this on, each one you select is made downloadable just before its own download and switched back right after, one at a time, usually for a few seconds. `,
-          h('b', { text: 'While it is switched, anyone who can see the model on Sketchfab can download it' }),
-          ' under its license. It adds a little time per model, and on plans with view-only credits each switch back uses one. Store, private and draft models are never switched. ',
-          helpLink('faq', 'More', FAQ_SWITCH),
-        ],
+        title: OPTION_TITLE,
+        badge: OPTION_BADGE,
+        detail: [...runs(optionDetail(count)), helpLink('faq', 'More', FAQ_SWITCH)],
         onchange: (event) => setTemporarilyDownloadable(event.target.checked),
       }),
       disclosurePanel({ open: !state.options.temporarilyDownloadable }),
@@ -1694,6 +1689,9 @@ function setTemporarilyDownloadable(on) {
   renderSlip();
 }
 
+/** Runs of text ({ text, bold }) from ./window-note.js, as elements. */
+const runs = (list) => list.map((r) => (r.bold ? h('b', { text: r.text }) : r.text));
+
 /** Before a copy that switches models: what will happen, with the count, and a clear choice. */
 function confirmSwitching() {
   const models = switchingModels();
@@ -1704,18 +1702,17 @@ function confirmSwitching() {
     .then((plan) => numbers.replaceChildren(...plan.lines.map((line, i) => h('p', { class: i === 0 ? 'window-credits' : /no license/.test(line) ? 'window-unlicensed' : 'window-leftout' }, line))))
     .catch((error) => numbers.replaceChildren(h('p', { class: 'window-credits', text: `Couldn’t read this account’s view-only credits (${error.message}). Switching back uses up to ${plural(models.length, 'credit')}; each model is switched only if Sketchfab then says one is left.` })));
   return confirmDialog({
-    title: `Make up to ${plural(models.length, 'model')} downloadable for a moment?`,
+    title: confirmTitle(models.length),
     tone: 'primary',
-    action: `Copy, switching ${models.length === 1 ? 'it' : 'them'} back after`,
+    action: confirmAction(models.length),
     body: h(
       'div',
       { class: 'window-confirm' },
-      h('p', { text: `Each of these Sketchfab models is made downloadable just before its own download and switched back to not downloadable right after, whether the download works or not. Only one is downloadable at a time, usually for a few seconds.` }),
-      h('p', {}, h('b', { text: 'While a model is switched, anyone who can see it on Sketchfab can download it' }), ', under its license. If you stop or pause, or the app closes, what is open is switched back; if Sketchfab refuses, the app says so and keeps trying.'),
+      ...CONFIRM_BODY.map((paragraph) => h('p', {}, ...runs(paragraph))),
       h('ul', { class: 'confirm-list' }, models.slice(0, 6).map((m) => h('li', { text: m.name })), models.length > 6 ? h('li', { text: `and ${models.length - 6} more` }) : null),
       numbers,
       disclosurePanel(),
-      h('p', { class: 'hint' }, 'Beta. Every change is recorded in sketchfab-changes.csv in the export folder. ', helpLink('faq', 'How it works', FAQ_SWITCH)),
+      h('p', { class: 'hint' }, CONFIRM_NOTE, helpLink('faq', 'How it works', FAQ_SWITCH)),
     ),
   });
 }

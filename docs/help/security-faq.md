@@ -9,6 +9,7 @@ In the program's memory, while it runs. Nothing else, unless you ask:
 - With **Remember on this computer** ticked, an account's key is saved in the operating system's keychain once its connection has worked: macOS Keychain, Windows Credential Manager, or the Linux Secret Service (GNOME Keyring, KWallet). Each account is saved on its own, and only when you tick it.
 - Keys are never written to a file by the app, and never sent back to the browser page. The page only sees an account's name, its platform and whether its key works.
 - Keys you put in environment variables or a `.env` file stay where you put them. The app reads them; it doesn't copy them anywhere.
+- A key sent from a paired phone (only one you allowed to change accounts, in Accounts → Phone remote) arrives over the phone remote's TLS 1.3 connection to this computer's pinned certificate, optionally sealed again end to end, and is then kept like a pasted one: in memory, or the keychain if asked. No answer, event, log or file of the phone remote ever holds it.
 
 ## Are my keys encrypted?
 

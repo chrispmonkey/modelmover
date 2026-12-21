@@ -18,20 +18,27 @@ The phone can:
   copied yet (with a link to the copy, such as its lepoly page);
 - look at a model in 3D: the same files the app's 3D viewer opens (the original, the optimized
   copy, or the version in lepoly), up to 200 MB each;
-- pause, resume or stop a copy, follow its progress live, and **Verify** it (check that what was
-  copied is still there);
-- see the last 20 copies.
+- pause, resume or stop a copy, follow its progress live, **Verify** it (check that what was copied
+  is still there), retry what failed, or start over with other models;
+- run a practice copy first, see what's already at the destination and answer **Same model** or
+  **Not the same**, and see each side's limits;
+- read this help;
+- use the Beta option that makes Sketchfab models downloadable just for their own copy (off unless
+  you turn it on for a copy; the phone shows the same explanation and confirmation as the app), and
+  **Switch them back now**;
+- see the last 20 copies;
+- if you allow it for that phone: add, change, test and forget platform accounts, and choose which
+  account each side uses (see [Accounts from the phone](#accounts-from-the-phone)).
 
 The phone can't:
 
-- see, add or change any key or account, or connect a platform (that stays on the computer);
+- see a key, ever (not even one it sent);
+- choose a folder on this computer (a local folder or Fab export, as a source or a destination);
+- publish, delete or remove anything, send the full-quality file, or change your lepoly libraries;
 - change any setting, the folder copies go to, or Phone remote itself (turning it on, pairing,
   removing phones);
-- delete anything;
 - download a model from Sketchfab. To look at a Sketchfab original in 3D on the phone, open it in 3D
   once in the app on the computer (or copy it): the phone then shows the file on the computer;
-- use the Beta option that makes Sketchfab models downloadable for a moment: that one needs its
-  confirmation on the computer.
 
 ## Turn it on
 
@@ -68,6 +75,24 @@ one or turn Phone remote on.
 
 Lost your phone? Remove it here. It never held any of your keys, so there is nothing else to change.
 
+## Accounts from the phone
+
+A phone can't touch your accounts until you allow it, phone by phone:
+
+1. In **Accounts → Phone remote**, next to the phone, turn on **Can change accounts** and confirm. (The
+   phone can ask first: it then shows **Asks to** next to it here.)
+2. The phone can now list your accounts (their names, platforms and who they are, never a key), add
+   one by sending its key, change a key or a name, test it, forget it, choose the account each side
+   uses, swap the sides and disconnect.
+
+Turn it off the same way, at any time: the phone loses it at once. Removing the phone removes it too.
+
+A key sent from the phone travels to this computer only, inside the encrypted connection to this
+computer's certificate (and can be sealed again with the pairing's own key), and is kept exactly like
+one you paste in the app: in memory, or in the keychain if the phone asked to remember it. It never
+comes back to any phone, and isn't written to the phone remote's log. At most 10 account changes a
+minute are taken from one phone.
+
 ## Keeping it safe
 
 - **Only your network.** Model Mover listens only on this computer's local network address, never
@@ -82,7 +107,7 @@ Lost your phone? Remove it here. It never held any of your keys, so there is not
   wait. Model Mover keeps only a scrambled copy (a hash) of the code and of each phone's access token.
 - **Not from a browser.** Web pages can't use the phone remote, even on the same network.
 - **A record.** Every pairing, removal, refused try and action from a phone (start, pause, resume,
-  stop) is written to a log on this computer (`remote/audit.log` in the settings folder), without
+  stop, account changes by account id) is written to a log on this computer (`remote/audit.log` in the settings folder), without
   any code, token or key.
 
 To stop it completely, turn Phone remote **Off** (or `modelmover remote off`). Paired phones stay

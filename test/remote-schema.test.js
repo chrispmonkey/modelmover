@@ -45,7 +45,8 @@ test('the checker accepts good messages and names what is wrong in bad ones', ()
   assert.match(schemaProblems(SCHEMAS.pairRequest, { ...pair, device: { name: 'x', platform: 'windows-phone' } }).join(), /not one of/);
   assert.match(schemaProblems(SCHEMAS.pairRequest, { ...pair, keys: 'please' }).join(), /not allowed/);
   assert.match(schemaProblems(SCHEMAS.copyStartRequest, { ids: [] }).join(), /fewer than 1/);
-  assert.match(schemaProblems(SCHEMAS.copyStartRequest, { ids: ['a'], options: { temporarilyDownloadable: true } }).join(), /not allowed/);
+  assert.match(schemaProblems(SCHEMAS.copyStartRequest, { ids: ['a'], options: { makeDownloadable: true } }).join(), /not allowed/);
+  assert.deepEqual(schemaProblems(SCHEMAS.copyStartRequest, { ids: ['a'], options: { temporarilyDownloadable: true } }), [], 'the Beta option, as the page sends it');
   assert.match(schemaProblems(SCHEMAS.errorResponse, { error: { code: 'x', message: 'y' } }).join(), /match/);
   assert.deepEqual(schemaProblems(SCHEMAS.errorResponse, { error: { code: 'RATE_LIMITED', message: 'Wait.', retryAfter: 30 } }), []);
 });
@@ -59,7 +60,7 @@ test('the spec names every endpoint, error code, event and message schema', () =
 });
 
 test('`node src/remote-schema.js` prints them all as one JSON document', () => {
-  const printed = JSON.parse(execFileSync(process.execPath, [new URL('../src/remote-schema.js', import.meta.url).pathname], { encoding: 'utf8' }));
+  const printed = JSON.parse(execFileSync(process.execPath, [new URL('../src/remote-schema.js', import.meta.url).pathname], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }));
   assert.deepEqual(printed, JSON.parse(JSON.stringify(bundle())));
   assert.equal(printed.protocol, PROTOCOL);
   assert.equal(printed.errors.RATE_LIMITED.status, 429);

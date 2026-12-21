@@ -43,7 +43,8 @@ import { hostname, networkInterfaces } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 import { X509Certificate } from 'node:crypto';
 import { selfSignedCertificate, pinOfPem } from './x509.js';
-import { deriveKeys, isPublicKey, newKeyPair } from './remote-envelope.js';
+import { deriveKeys, isPublicKey, newKeyPair, open as openEnvelope } from './remote-envelope.js';
+import { projectAccountResult, projectAccounts, projectCheck, projectDryRun, projectHelpArticle, projectHelpIndex, projectPlan, projectRestore, projectSwitchPlan, projectVerdict, projectWindow, FOLDER_PROVIDERS } from './remote-views.js';
 import { ENDPOINTS, ENVELOPE_ALG, ERRORS, PROTOCOL, PROTOCOLS, SCHEMAS, URI_SCHEME } from './remote-schema.js';
 import { schemaProblems } from './json-schema.js';
 
@@ -58,7 +59,12 @@ export const LIMITS = {
   pairFailuresPerAddress: [5, 60_000], // wrong codes, per address
   pairFailures: [20, 60_000], // wrong codes, from anywhere
   authFailuresPerAddress: [20, 60_000], // wrong device tokens, per address
+  accountChangesPerDevice: [10, 60_000], // account actions (accounts scope), per phone
 };
+/** Scopes a phone can be given on the computer, beyond watching and running copies. */
+export const SCOPES = ['accounts'];
+// Credential fields that aren't secret (an S3 bucket, a region): not hidden from answers.
+const PLAIN_FIELDS = new Set(['path', 'endpoint', 'region', 'bucket', 'prefix']);
 const MAX_STREAMS_PER_DEVICE = 3;
 const MAX_STREAMS = 32;
 
@@ -305,7 +311,42 @@ export class RemoteStore {
 }
 
 /** A device as the computer lists it (never its token's hash or its keys). */
-export const publicDevice = (d, connected = false) => ({ id: d.id, name: d.name, platform: d.platform ?? 'other', app: d.app ?? null, pairedAt: d.pairedAt ?? null, lastSeenAt: d.lastSeenAt ?? null, connected });
+export const publicDevice = (d, connected = false) => ({
+  id: d.id,
+  name: d.name,
+  platform: d.platform ?? 'other',
+  app: d.app ?? null,
+  pairedAt: d.pairedAt ?? null,
+  lastSeenAt: d.lastSeenAt ?? null,
+  connected,
+  scopes: scopesOf(d),
+  // Scopes the phone asked for and nobody has answered yet: the app shows "Allow" next to it.
+  requested: Object.keys(d.requested ?? {}).filter((s) => SCOPES.includes(s) && !scopesOf(d).includes(s)),
+});
+const scopesOf = (d) => (Array.isArray(d?.scopes) ? d.scopes.filter((s) => SCOPES.includes(s)) : []);
+
+/**
+ * Gives a paired phone a scope, or takes it back (on the computer only: the app's Phone remote section).
+ * Returns the device, or null when no device has that id.
+ */
+export function setDeviceScope(store, deviceId, scope, on, { by = 'app' } = {}) {
+  if (!SCOPES.includes(scope)) throw new RemoteError('BAD_REQUEST', `No such scope: ${scope}.`);
+  let found = null;
+  store.changeDevices((list) =>
+    list.map((d) => {
+      if (d.id !== deviceId) return d;
+      const scopes = new Set(scopesOf(d));
+      if (on) scopes.add(scope);
+      else scopes.delete(scope);
+      const requested = { ...(d.requested ?? {}) };
+      delete requested[scope];
+      found = { ...d, scopes: [...scopes], requested };
+      return found;
+    }),
+  );
+  if (found) store.audit(on ? 'scope-granted' : 'scope-removed', { device: found.id, name: found.name, scope, by });
+  return found;
+}
 
 /** Makes a one-time pairing offer in `store`. The code is returned once and only its hash is kept. */
 export function makeOffer(store, { by = 'app', now = Date.now() } = {}) {
@@ -783,10 +824,13 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
 
   const errorBody = (code, message, extra = {}) => ({ error: { code, message: scrub(String(message ?? '')).slice(0, 500), ...extra } });
 
+  /** Hides `values` (what a phone sent as keys in this request) in `text`, as typed and as JSON writes them. */
+  const hide = (text, values = []) => values.flatMap((v) => [v, JSON.stringify(v).slice(1, -1)]).sort((a, b) => b.length - a.length).reduce((out, v) => out.split(v).join('[hidden]'), text);
+
   function send(res, status, body, headers = {}) {
     if (res.headersSent) return res.end();
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers });
-    res.end(scrub(JSON.stringify(body)));
+    res.end(hide(scrub(JSON.stringify(body)), res.hidden));
   }
 
   const fail = (res, error) => {
@@ -872,13 +916,23 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
         track(device.id, req.socket);
         touch(device.id);
       }
+      if (endpoint.scope && !scopesOf(device).includes(endpoint.scope)) {
+        throw new RemoteError('SCOPE_REQUIRED', 'This phone may not change accounts. On the computer, in Accounts → Phone remote, turn on “Can change accounts” for it (POST /v1/accounts/request asks).');
+      }
+      if (endpoint.scope && endpoint.method === 'POST') {
+        const retry = limiter.wait(`accounts:${device.id}`, LIMITS.accountChangesPerDevice);
+        if (retry) throw new RemoteError('RATE_LIMITED', 'Too many account changes from this phone. Wait a minute.', { retryAfter: retry });
+        limiter.hit(`accounts:${device.id}`);
+      }
       const body = req.method === 'POST' ? await readJson(req) : undefined;
+      // Keys the phone sends are hidden from this answer whatever it says (an error quoting one).
+      if (body?.credentials && typeof body.credentials === 'object') res.hidden = secretValues(body.credentials);
       // Pairing checks its own body, after its rate limits and the protocol version.
       if (endpoint.request && endpoint.path !== '/v1/pair') check(endpoint.request, body ?? {});
       const key = `${endpoint.method} ${endpoint.path}`;
       if (key === 'GET /v1/events') return openStream(req, res, device);
       if (STREAMS[key]) return await STREAMS[key]({ url, device, ip, req, res });
-      const [status, answer] = await HANDLERS[key]({ body, url, device, ip, req });
+      const [status, answer] = await HANDLERS[key]({ body, url, device, ip, req, res });
       return send(res, status, answer);
     } catch (error) {
       return fail(res, error);
@@ -913,7 +967,7 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
             formats: (s.pair.formats ?? []).slice(0, 32).map((f) => text(f, 32)),
           }
         : null;
-      return [200, { protocol: PROTOCOL, computer: { id: store.computerId(), name }, device: { id: device.id, name: device.name }, pair, busy: Boolean(s.busy), run: projectRun(s.run, platformsNow()) }];
+      return [200, { protocol: PROTOCOL, computer: { id: store.computerId(), name }, device: { id: device.id, name: device.name, scopes: scopesOf(device) }, pair, busy: Boolean(s.busy), run: projectRun(s.run, platformsNow()) }];
     },
     'GET /v1/catalog': async ({ url }) => {
       const page = Math.max(1, Math.floor(Number(url.searchParams.get('page') ?? 1)) || 1);
@@ -947,6 +1001,94 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
       return [200, result];
     },
     'GET /v1/runs': async () => [200, { runs: store.runs().slice(0, 20) }],
+    'POST /v1/copy/retry': async ({ body, device, ip }) => {
+      needPair();
+      const run = await bridge.retry(body.ids ? [...new Set(body.ids)] : undefined);
+      audit('copy-retry', device, { ip, models: body.ids?.length ?? 'failed' });
+      return [200, { run: projectRun(run?.run ?? run, platformsNow()) }];
+    },
+    'POST /v1/copy/reset': async ({ device, ip }) => {
+      needPair();
+      await bridge.reset();
+      audit('copy-reset', device, { ip });
+      return [200, snapshotNow()];
+    },
+    'POST /v1/copy/practice': async ({ body }) => {
+      needPair();
+      return [200, projectDryRun(await fromApp(() => bridge.dryRun({ ids: body.ids, options: body.options ?? {} })))];
+    },
+    'GET /v1/destination/check': async () => (needPair(), [200, projectCheck(bridge.check())]),
+    'POST /v1/destination/check': async ({ body }) => {
+      needPair();
+      return [200, projectCheck(await fromApp(() => bridge.startCheck({ libraryId: body.libraryId ?? null, refresh: body.refresh === true })))];
+    },
+    'POST /v1/destination/check/cancel': async () => (needPair(), [200, projectCheck(bridge.cancelCheck())]),
+    'POST /v1/destination/match': async ({ body, device, ip }) => {
+      needPair();
+      const result = await fromApp(() => bridge.verdict(body)).catch((error) => {
+        throw error?.code === 'NO_MODEL' ? new RemoteError('NOT_FOUND', error.message) : error;
+      });
+      audit('match-verdict', device, { ip, verdict: body.verdict });
+      return [200, projectVerdict(result)];
+    },
+    'GET /v1/plan': async ({ url }) => {
+      const libraryId = url.searchParams.get('libraryId');
+      if (libraryId !== null && !/^[A-Za-z0-9_-]{1,128}$/.test(libraryId)) throw new RemoteError('BAD_REQUEST', 'libraryId is a lepoly library id.');
+      return [200, projectPlan(await fromApp(() => bridge.plan({ libraryId: libraryId ?? undefined, refresh: url.searchParams.get('refresh') === '1' })))];
+    },
+    'GET /v1/help': async () => [200, projectHelpIndex(await bridge.help())],
+    'GET /v1/help/article': async ({ url }) => {
+      const slug = url.searchParams.get('slug') ?? '';
+      if (!/^[a-z0-9-]{1,64}$/.test(slug)) throw new RemoteError('BAD_REQUEST', 'Send an article’s slug from GET /v1/help: ?slug=<slug>.');
+      const article = await bridge.helpArticle(slug);
+      if (!article) throw new RemoteError('NOT_FOUND', 'No such help article.');
+      return [200, projectHelpArticle(article)];
+    },
+    'GET /v1/window': async () => [200, projectWindow(await fromApp(() => bridge.downloadWindow()))],
+    'POST /v1/window/restore': async ({ device, ip }) => {
+      const result = await fromApp(() => bridge.restoreDownloads());
+      audit('window-restore', device, { ip, restored: result?.restored?.length ?? 0, failed: result?.failed?.length ?? 0 });
+      return [200, projectRestore(result)];
+    },
+    'POST /v1/window/plan': async ({ body }) => {
+      needPair();
+      return [200, projectSwitchPlan(await fromApp(() => bridge.switchPlan(body.ids)))];
+    },
+    // ---- accounts: only for a phone given the accounts scope on the computer ----
+    'POST /v1/accounts/request': async ({ device, ip }) => {
+      const already = scopesOf(device).includes('accounts');
+      if (!already) {
+        store.changeDevices((list) => list.map((d) => (d.id === device.id ? { ...d, requested: { ...(d.requested ?? {}), accounts: new Date(now()).toISOString() } } : d)));
+        audit('scope-requested', device, { ip, scope: 'accounts' });
+        setImmediate(changed);
+      }
+      return [200, { scopes: already ? scopesOf(device) : [], requested: already ? [] : ['accounts'] }];
+    },
+    'GET /v1/accounts': async () => [200, projectAccounts(await bridge.accounts())],
+    'POST /v1/accounts/add': async (ctx) => {
+      if (FOLDER_PROVIDERS.has(ctx.body.provider)) throw new RemoteError('FORBIDDEN', 'A folder on the computer is chosen on the computer, not from a phone.');
+      const credentials = credentialsFrom(ctx);
+      return accountAction('add', { provider: ctx.body.provider, credentials, ...pick(ctx.body, ['label', 'remember']) }, ctx, { provider: ctx.body.provider });
+    },
+    'POST /v1/accounts/update': async (ctx) => {
+      const credentials = ctx.body.credentials || ctx.body.sealed ? credentialsFrom(ctx) : undefined;
+      if (credentials) {
+        const account = (await bridge.accounts()).accounts.find((a) => a.id === ctx.body.account);
+        if (account && FOLDER_PROVIDERS.has(account.provider)) throw new RemoteError('FORBIDDEN', 'A folder on the computer is chosen on the computer, not from a phone.');
+      }
+      return accountAction('update', { account: ctx.body.account, ...(credentials ? { credentials } : {}), ...pick(ctx.body, ['label', 'remember']) }, ctx);
+    },
+    'POST /v1/accounts/test': async (ctx) => accountAction('test', { account: ctx.body.account }, ctx),
+    'POST /v1/accounts/forget': async (ctx) => accountAction('forget', { account: ctx.body.account }, ctx),
+    'POST /v1/accounts/use': async (ctx) => accountAction('use', { side: ctx.body.side, account: ctx.body.account, ...(ctx.body.options ? { options: ctx.body.options } : {}) }, ctx),
+    'POST /v1/accounts/route': async (ctx) => accountAction('route', { source: ctx.body.source, destination: ctx.body.destination }, ctx),
+    'POST /v1/accounts/swap': async (ctx) => accountAction('swap', {}, ctx),
+    'POST /v1/accounts/disconnect': async ({ body, device, ip }) => {
+      if (bridge?.status?.()?.busy) throw new RemoteError('BUSY', 'Pause the copy before disconnecting.');
+      await fromApp(() => bridge.disconnect(body.side));
+      audit('account-disconnect', device, { ip, side: body.side ?? 'both' });
+      return [200, projectAccountResult({ ok: true }, await bridge.accounts())];
+    },
     'POST /v1/unpair': async ({ device, ip }) => {
       revokeDevice(store, device.id, { by: 'phone' });
       audit('unpaired', device, { ip });
@@ -1129,6 +1271,47 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
     },
   };
 
+  function needPair() {
+    if (!bridge?.status?.()?.pair) throw new RemoteError('NOT_CONNECTED', 'Connect where models come from and where they go on the computer first.');
+  }
+  const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
+  /** The values of a credentials object that are secret: every field but a bucket, region and the like. */
+  const secretValues = (credentials) => Object.entries(credentials ?? {}).filter(([k, v]) => !PLAIN_FIELDS.has(k) && typeof v === 'string' && v.trim().length >= 4).map(([, v]) => v.trim());
+
+  /**
+   * The keys a phone sent: `credentials` as is (inside the pinned TLS connection), or `sealed`, an
+   * envelope (./remote-envelope.js, direction p2d) holding { credentials }, opened with this phone's key.
+   */
+  function credentialsFrom({ body, device, res }) {
+    if (!body.sealed) return body.credentials ?? {};
+    const stored = store.devices().find((d) => d.id === device.id);
+    let message;
+    try {
+      message = openEnvelope(Buffer.from(stored?.envelope?.p2d ?? '', 'base64url'), body.sealed, { dir: 'p2d', kid: device.id, after: stored?.p2dSeq ?? 0 });
+    } catch (error) {
+      throw new RemoteError('BAD_REQUEST', `The sealed credentials can’t be opened (${error.code ?? 'BAD_ENVELOPE'}).`);
+    }
+    store.changeDevices((list) => list.map((d) => (d.id === device.id ? { ...d, p2dSeq: body.sealed.seq } : d)));
+    check('sealedCredentials', message);
+    res.hidden = [...(res.hidden ?? []), ...secretValues(message.credentials)];
+    return { ...(body.credentials ?? {}), ...message.credentials };
+  }
+
+  /** Runs an Accounts panel action; audits what was done (never a key) and answers with the list. */
+  async function accountAction(action, args, { device, ip }, fields = {}) {
+    let result;
+    try {
+      result = await bridge.accountAction(action, args);
+    } catch (error) {
+      audit(`account-${action}`, device, { ip, ok: false, ...fields, account: args.account });
+      if (error?.code === 'UNKNOWN_ACCOUNT') throw new RemoteError('NOT_FOUND', error.message);
+      throw await fromApp(() => Promise.reject(error)).catch((e) => e);
+    }
+    audit(`account-${action}`, device, { ip, ok: result?.ok !== false, ...fields, account: result?.account ?? args.account ?? undefined });
+    setImmediate(changed);
+    return [200, projectAccountResult(result, await bridge.accounts())];
+  }
+
   async function control(action, { device, ip }) {
     if (!bridge?.status?.()?.pair) throw new RemoteError('NOT_CONNECTED', 'Nothing is connected on the computer.');
     const run = await bridge.control(action);
@@ -1285,9 +1468,17 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
     await stop('remote-off');
   }
 
+  /** Gives a paired phone a scope or takes it back (the app's Phone remote section). */
+  function setScope(deviceId, scope, on, { by = 'app' } = {}) {
+    if (!setDeviceScope(store, deviceId, scope, on, { by })) throw new RemoteError('NOT_FOUND', 'No paired device has that id.');
+    changed();
+    return state();
+  }
+
   return {
     store,
     state,
+    setScope,
     enable,
     disable,
     resume,
@@ -1322,6 +1513,7 @@ export function remoteRoutes(remote) {
     'POST /api/remote/offer': wrap(async () => (remote.createOffer(), remote.state())),
     'POST /api/remote/offer/cancel': wrap(async () => remote.cancelOffer()),
     'POST /api/remote/revoke': wrap(async (body) => remote.revoke(String(body.device ?? ''))),
+    'POST /api/remote/scope': wrap(async (body) => remote.setScope(String(body.device ?? ''), String(body.scope ?? ''), body.on === true)),
   };
 }
 

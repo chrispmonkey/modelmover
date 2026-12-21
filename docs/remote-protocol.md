@@ -6,13 +6,15 @@ is the contract a phone app implements. Where this page and the schemas disagree
 and this page is a bug.
 
 The phone remote lets a phone on the same Wi-Fi watch and control copies running in Model Mover on a
-computer. The computer does all the work and keeps every key; the phone only sees names, numbers and
-progress, and can start, pause, resume and stop a copy.
+computer. The computer does all the work and keeps every key; the phone sees names, numbers,
+progress and models (with their files for a 3D viewer), runs the copy panel's controls, and, when
+the person allows it on the computer, adds and changes platform accounts.
 
 ## 1. Principles
 
-1. **Keys never leave the computer.** No message carries a platform key, token or secret, or anything
-   about one (its field names, where it is kept, its scopes). Platforms are named by display name only.
+1. **Keys never leave the computer.** No message from the computer carries a platform key, token or
+   secret, or where one is kept. A phone given the `accounts` scope (§4.1) may send a key *to* the
+   computer; it never comes back, to that phone or any other.
 2. **Off by default, narrow when on.** The remote listens only after the person turns it on, only on
    the computer's local network addresses, and answers only the endpoints listed here.
 3. **Pairing needs a person at the computer.** A pairing code exists only while the computer shows
@@ -184,6 +186,46 @@ with another method is `405 METHOD_NOT_ALLOWED` with an `Allow` header. Request 
 | `GET /v1/model/thumbnail?id=&size=` | yes | — | `200` / `304` image bytes |
 | `GET /v1/events` | yes | — | `200 text/event-stream` (§5) |
 | `POST /v1/unpair` | yes | `emptyRequest` (or no body) | `200 unpairResponse` |
+| `POST /v1/copy/retry` | yes | `copyRetryRequest` | `200 controlResponse` |
+| `POST /v1/copy/reset` | yes | `emptyRequest` (or no body) | `200 copyResponse` |
+| `POST /v1/copy/practice` | yes | `copyPracticeRequest` | `200 practiceResponse` |
+| `GET /v1/destination/check` | yes | — | `200 checkResponse` |
+| `POST /v1/destination/check` | yes | `checkStartRequest` | `200 checkResponse` |
+| `POST /v1/destination/check/cancel` | yes | `emptyRequest` (or no body) | `200 checkResponse` |
+| `POST /v1/destination/match` | yes | `matchRequest` | `200 matchResponse` |
+| `GET /v1/plan?libraryId=&refresh=1` | yes | — | `200 planResponse` |
+| `GET /v1/help` | yes | — | `200 helpIndexResponse` |
+| `GET /v1/help/article?slug=` | yes | — | `200 helpArticleResponse` |
+| `GET /v1/window` | yes | — | `200 windowResponse` |
+| `POST /v1/window/plan` | yes | `windowPlanRequest` | `200 windowPlanResponse` |
+| `POST /v1/window/restore` | yes | `emptyRequest` (or no body) | `200 windowRestoreResponse` |
+| `POST /v1/accounts/request` | yes | `emptyRequest` (or no body) | `200 scopeRequestResponse` |
+| `GET /v1/accounts` | `accounts` scope | — | `200 accountsResponse` |
+| `POST /v1/accounts/add` | `accounts` scope | `accountAddRequest` | `200 accountResultResponse` |
+| `POST /v1/accounts/update` | `accounts` scope | `accountUpdateRequest` | `200 accountResultResponse` |
+| `POST /v1/accounts/test` | `accounts` scope | `accountRequest` | `200 accountResultResponse` |
+| `POST /v1/accounts/forget` | `accounts` scope | `accountRequest` | `200 accountResultResponse` |
+| `POST /v1/accounts/use` | `accounts` scope | `accountUseRequest` | `200 accountResultResponse` |
+| `POST /v1/accounts/route` | `accounts` scope | `accountRouteRequest` | `200 accountResultResponse` |
+| `POST /v1/accounts/swap` | `accounts` scope | `emptyRequest` (or no body) | `200 accountResultResponse` |
+| `POST /v1/accounts/disconnect` | `accounts` scope | `disconnectRequest` | `200 accountResultResponse` |
+
+### 4.1 Scopes
+
+Every paired phone can do everything above but the `/v1/accounts` endpoints (except
+`/v1/accounts/request`). Those need the **`accounts` scope**, which only the person at the computer
+gives, phone by phone: **Accounts → Phone remote → Can change accounts** (the app's route
+`POST /api/remote/scope { device, scope: "accounts", on }`, on 127.0.0.1 behind the session secret;
+not reachable from a phone, the CLI or MCP). It is off at pairing. Turning it off (or removing the
+phone) takes effect on the next request. Without it, an `accounts` endpoint answers
+`403 SCOPE_REQUIRED`, before its body is read.
+
+- `GET /v1/status` → `device.scopes` lists what the phone has (`[]` or `["accounts"]`).
+- `POST /v1/accounts/request` asks for it: the computer shows **Asks to** next to the phone until the
+  person answers. Answer: `{ "scopes": [], "requested": ["accounts"] }` (or `{ "scopes": ["accounts"],
+  "requested": [] }` when it has it already). Poll `GET /v1/status` to see it granted.
+- `POST` endpoints with the scope are limited to **10 a minute per phone** (`429 RATE_LIMITED`,
+  `retryAfter`). Reading the list isn't limited.
 
 ### `GET /v1/hello`
 
@@ -240,8 +282,10 @@ computer's records say it is already at this destination.
 All options are optional and checked by the computer exactly as for its own page. `libraryId`
 defaults to the library chosen on the computer (Sketchfab → lepoly needs one: `400 NO_LIBRARY`).
 `quality` applies to Sketchfab → lepoly only; `publish` and `private` to destinations that have them.
-The Beta "temporarily downloadable" option is **not** available from the phone: it changes models
-on Sketchfab and needs its confirmation on the computer. Answers `copyResponse` (`run` and its
+`temporarilyDownloadable` (default `false`) is the Beta option for Sketchfab sources, passed exactly
+as the app's page passes it. The phone sends `true` only after showing the app's confirmation
+(`POST /v1/window/plan`, below) and the person choosing its action button; the computer ignores it
+for other sources and still switches only models it can (public, published, not for sale, owned). Answers `copyResponse` (`run` and its
 `items`). Errors: `409 NOT_CONNECTED`, `409 BUSY` (a copy runs already), `400 NOTHING_SELECTED`
 (none of the ids is a model of the source), `400 NO_LIBRARY`.
 
@@ -388,6 +432,173 @@ and `Last-Modified` for local ones, `Cache-Control: private, max-age=3600` for p
 10 MB** (`413 TOO_LARGE` with `sizeBytes` / `maxBytes`). No ranges. `404 NOT_FOUND` when the model
 has no thumbnail.
 
+### `POST /v1/copy/retry`, `/v1/copy/reset`
+
+Retry: `{ "ids": [...] }` retries those items, `{}` every failed one (the app's **Retry** and
+**Retry failed only**); answers `{ "run": … }`. Reset: the app's **Choose other models**: the run is
+cleared so a new selection can start (what arrived stays, and the records keep it); `409 BUSY` while
+a copy runs; answers `copyResponse` (empty `items`).
+
+### `POST /v1/copy/practice`
+
+The app's practice run: what a copy of `ids` with `options` (the `copyStartRequest` options) would
+do, changing nothing.
+
+```json
+{ "kind": "transfer",
+  "totals": { "models": 2, "transfer": 1, "skip": 1, "fail": 0, "bytes": 80, "temporary": null },
+  "models": [ { "id": "table", "name": "Table", "sizeBytes": 80, "action": "skip", "reason": "Already in Local folder from an earlier run.", "temporary": false,
+                "copied": { "how": "record", "destName": "Table", "url": null }, "warnings": [] } ],
+  "dropped": ["tags"],
+  "limits": { "source": { "provider": "local", "name": "Local folder", "maxFileBytes": null, "planName": null, "plan": null }, "destination": { … } } }
+```
+
+`action`: `transfer`, `skip` (with why: already there, marked, probably there) or `fail` (with why:
+too large, no file, private…). `temporary`: would be made downloadable for a moment (Beta option;
+`totals.temporary` is `null` when the source can't). `dropped`: fields the destination has no place for.
+
+### `GET /v1/destination/check`, `POST /v1/destination/check`, `/cancel`
+
+What is already at the destination (the app does this when its catalog opens). `POST` starts a
+check (`{ "libraryId": "…", "refresh": true }`, both optional; Sketchfab → lepoly needs a library:
+`400 NO_LIBRARY`) or returns the one running or fresh (10 minutes). Each answers `checkResponse`:
+
+```json
+{ "status": "done", "destination": { "provider": "lepoly", "name": "lepoly" }, "libraryId": "L1",
+  "text": null, "looked": 240, "capped": false, "at": "…", "error": null,
+  "counts": { "exact": 3, "probable": 1 },
+  "matches": [ { "id": "<source model>", "kind": "probable", "strength": "strong", "destId": "A9", "destName": "Chair", "url": "https://…", "reason": "Same name, same size." } ] }
+```
+
+`status`: `idle`, `checking` (poll every second or two; `text` says how far), `done`, `failed`
+(`error`), `cancelled`, `unavailable` (the destination can't be listed). `kind`: `exact` (the copy
+names this model as its origin: "Already in") or `probable` (same name and size: "Probably in").
+
+### `POST /v1/destination/match`
+
+The answer to a match: `{ "id": "<source model>", "verdict": "copied", "destId": "A9", "destName":
+"Chair", "destUrl": "https://…" }` is **Same model** (it is recorded as already copied there);
+`"not-same"` with `destId` is **Not the same** (remembered; another candidate may take its place);
+`"undo"` takes back either. Answers `{ "id", "match": <the match now, or null>, "copied": true|false }`.
+`404 NOT_FOUND` when the source has no such model.
+
+### `GET /v1/plan`
+
+The limits the app shows: each side's file size limit and plan, and lepoly's plan when lepoly is
+connected (read as the app reads it; `refresh=1` asks lepoly again, `libraryId` picks the library to
+ask about). Read only: no upgrade action.
+
+```json
+{ "source": { "provider": "sketchfab", "name": "Sketchfab", "maxFileBytes": null, "planName": "Basic", "plan": null },
+  "destination": { "provider": "lepoly", "name": "lepoly", "maxFileBytes": 104857600, "planName": "Starter",
+                   "plan": { "name": "Starter", "tier": "starter", "storageBytes": 5368709120, "maxUploadBytes": 104857600, "modelsPerDay": 50, "overPlan": false, "unlimited": false } },
+  "lepoly": { … the same plan shape, or null } }
+```
+
+### `GET /v1/help`, `GET /v1/help/article?slug=`
+
+The app's help: `{ "articles": [ { "slug", "title", "group", "summary" } ] }`, and one article as
+`{ "slug", "title", "group", "markdown" }` (links inside are app paths such as `/help/keys`: map them
+to `slug=keys`). `slug` is `[a-z0-9-]`, 64 at most (`400`); unknown: `404 NOT_FOUND`.
+
+### `GET /v1/window`, `POST /v1/window/plan`, `POST /v1/window/restore`
+
+The Beta option "make them downloadable just for this copy, then switch back".
+
+`GET /v1/window` (`windowResponse`): what an earlier copy may have left downloadable, and the option's
+words exactly as the app shows them:
+
+```json
+{ "pending": [ { "id": "<uid>", "name": "Boat", "editUrl": "https://sketchfab.com/models/<uid>/edit" } ],
+  "restoring": false,
+  "lastRecovery": null,
+  "disclosure": [ "What this changes on your Sketchfab account, for each selected model with downloads off:", "- Download: No → Free, then back to No. …", "…" ],
+  "texts": {
+    "heading": "Models with no download",
+    "title": "Make them downloadable just for this copy, then switch back",
+    "badge": "Beta",
+    "detail": [ { "text": "3 models on Sketchfab have downloads turned off. With this on, …" }, { "text": "While it is switched, anyone who can see the model on Sketchfab can download it", "bold": true }, { "text": " under its license. …" } ],
+    "switchable": 3,
+    "noSwitch": "Another model has downloads turned off and can’t be switched: 1 private. The app never changes a model’s visibility and never touches Store models, so these are left out. To copy them, turn on Download for each on Sketchfab (Edit Properties → Download), or make it public, then re-check.",
+    "disclosureSummary": "What this changes on your Sketchfab account",
+    "confirm": { "body": [ [ { "text": "Each of these Sketchfab models is made downloadable …" } ], [ { "text": "While a model is switched, …", "bold": true }, { "text": ", under its license. …" } ] ],
+                 "note": "Beta. Every change is recorded in sketchfab-changes.csv in the export folder. " } } }
+```
+
+How the phone shows it, as the app does:
+
+- **When to show the option:** the source is Sketchfab (`status.pair.source.provider`) and
+  `texts.switchable > 0`. Show `heading`, then a switch labelled `title` with the `badge`, `detail`
+  under it (runs; `bold` ones bold), then a collapsible `disclosureSummary` holding `disclosure`
+  (its first line is the intro; each `- Topic: rest` line shows **Topic:** bold). Off by default.
+- **When to show `noSwitch`:** whenever it isn't `null` (the source is Sketchfab and some models
+  with downloads off are private, drafts or for sale). With `switchable` 0, show the `heading` and
+  `noSwitch` alone: the option itself isn't offered. The catalog model page's `switchable` /
+  `noSwitch` (`private`, `draft`, `forSale`) say it per model.
+- **A model with downloads off** (`available: false`) is selectable only while the option is on and
+  the model is `switchable`.
+- **The confirmation,** before `POST /v1/copy/start` with `temporarilyDownloadable: true` when the
+  selection holds such models: `POST /v1/window/plan` with the selected ids answers
+  `windowPlanResponse`: `count` (the selected models it would switch), `title` ("Make up to 3 models
+  downloadable for a moment?"), `action` (the confirm button: "Copy, switching them back after"),
+  `body` (two paragraphs of runs), `lines` (read from Sketchfab now: view-only credits, models left
+  out, licenses lent: show each as a paragraph), `disclosure`, `note`; plus `switching`, `leftOut`,
+  `unlicensed`, `credits`. Show `title`, `body`, the first six names, "and N more", `lines`, the
+  `disclosure` collapsed, `note`, and two buttons: Cancel and `action`. Only `action` sends the copy
+  with the option on. With `count` 0 no confirmation is needed.
+- `POST /v1/window/restore` is **Switch them back now** (for `pending` models): answers `{ restored,
+  failed: [{ id, name, editUrl, error }], needsSketchfab, wrongAccount, state }`.
+
+### Accounts (`accounts` scope)
+
+`GET /v1/accounts` (`accountsResponse`): what the app's Accounts panel lists, and what each platform's
+form asks for:
+
+```json
+{ "accounts": [ { "id": "acct-3f9a1c2b4d5e", "provider": "lepoly", "name": "lepoly", "label": "Studio", "who": "Studio space",
+                  "status": "ready", "problem": null, "connected": ["destination"], "saved": true, "fromEnvironment": false,
+                  "canSave": true, "canSource": true, "canDestination": true, "models": 120, "changeable": true } ],
+  "keychain": { "available": true },
+  "sides": { "source": "acct-…", "destination": "acct-3f9a1c2b4d5e" },
+  "platforms": [ { "provider": "lepoly", "name": "lepoly", "summary": "…", "canSource": true, "canDestination": true, "fromPhone": true,
+                   "fields": [ { "name": "key", "label": "API key", "secret": true, "required": true, "pattern": "^lp_\\S+$", "problem": "A lepoly API key starts with lp_. …", "placeholder": "lp_…" } ],
+                   "steps": [ { "text": "…", "link": { "url": "https://…", "label": "…" } } ], "scope": "…", "help": "connect-lepoly" } ] }
+```
+
+Never a key, a key's value or length, an environment variable's name, or a folder: `who` is `null`
+for folder accounts (`local`, `fab`); `changeable` is false for them and for accounts read from the
+computer's environment. `platforms[].fromPhone` is false for folders: they are added on the computer only.
+
+Actions, each answering `accountResultResponse`: `{ "ok": true|false, "account": "<id>"|null, "error":
+"…"|null, "errors": { "<field or side>": "…" }|null, "help": "<help slug>"|null }` plus the list as it
+is now (`accounts`, `keychain`, `sides`, `platforms`). A refused key is `200` with `ok: false` and
+`errors`/`error` in the app's words (as the app's form shows them), not an HTTP error.
+
+| Endpoint | Body | Does |
+|---|---|---|
+| `add` | `{ provider, credentials, label?, remember? }` | Tests the key; adds the account (or updates the one with the same identity). `remember: true` keeps it in the keychain. `403 FORBIDDEN` for `local` and `fab`. |
+| `update` | `{ account, credentials?, label?, remember? }` | New keys (tested first; a field left out keeps its value; a side using it reconnects), a new name, keychain on/off. |
+| `test` | `{ account }` | Tests its keys as they are. |
+| `forget` | `{ account }` | Forgets it (and its keychain copy). Not one in use, not one from the environment (`ok: false`, `error`). |
+| `use` | `{ side, account, options? }` | Connects it as the source or destination (`options`: `libraryId`, `libraryIds`, `publish`, `private`). |
+| `route` | `{ source, destination }` | Both at once (a recent route: the phone keeps its own list of pairs of ids). |
+| `swap` | — | Swaps the sides. |
+| `disconnect` | `{ side? }` | Disconnects one side, or both. `409 BUSY` while a copy runs. |
+
+`404 NOT_FOUND` for an unknown account id. `credentials` holds the platform form's fields by name
+(strings, 4096 characters each). Instead of (or as well as) `credentials`, the phone may send
+`sealed`: an envelope (§6, direction `p2d`, its next `seq`) whose plaintext is `sealedCredentials`
+(`{ "credentials": { … } }`), so the key is encrypted end to end on top of TLS. The computer keeps the
+last `seq` it accepted (`devices.json`, `p2dSeq`); a replayed, reordered or changed envelope is
+`400 BAD_REQUEST` (the message names `REPLAY` or `TAMPERED`).
+
+Where the key goes and where it never goes: the computer handles it exactly as a key typed into its
+own Accounts panel (the same route, checks and test; in memory, or the keychain with `remember`).
+Every answer to the request that carried it has the key's value replaced by `[hidden]` (as typed and
+as JSON escapes it), and every later answer passes the app's key scrubber, which knows it from then
+on. The audit log records the action, the platform, the account id and whether it worked, never a
+value. Events (§5) never carry accounts.
+
 ### Shared shapes
 
 - `run`: `id` (the run's start time; stable for a run), `status` (`idle`, `running`, `pausing`,
@@ -412,7 +623,8 @@ has no thumbnail.
 | `NOTHING_SELECTED` | 400 | None of the ids is a model of the source. |
 | `UNAUTHORIZED` | 401 | No token, or one that isn't (or is no longer) paired. |
 | `PAIRING_FAILED` | 403 | No offer has that id and code. |
-| `FORBIDDEN` | 403 | From a browser (`Origin` / `Sec-Fetch-*`). |
+| `FORBIDDEN` | 403 | From a browser (`Origin` / `Sec-Fetch-*`); or what a phone may never do (add a folder account). |
+| `SCOPE_REQUIRED` | 403 | An `accounts` endpoint, and the person hasn't given this phone that scope (§4.1). |
 | `NOT_FOUND` | 404 | Not an endpoint of this protocol; or no such model, viewable file or thumbnail. |
 | `FILE_MISSING` | 404 | The model's file is no longer where the computer kept it. |
 | `METHOD_NOT_ALLOWED` | 405 | The endpoint takes another method (`Allow` says which). |
@@ -514,8 +726,9 @@ What it defends against, and how:
 | Guessing tokens | 256-bit secrets; 20 wrong tries per minute per address, then a wait. |
 | A web page in a browser on the LAN, or DNS rebinding to the computer's address | Requests with `Origin` or `Sec-Fetch-*` are refused; the certificate isn't trusted by browsers anyway; the app's own server stays on 127.0.0.1 with its session secret and is not reachable from the remote. |
 | The internet | Listens on private LAN addresses only; peers outside the local network are disconnected before TLS. |
-| A phone (or its app) that turns hostile | It can only do what the endpoints allow: see platform names, the source's models (their metadata, thumbnails, and the GLB/glTF files the computer's 3D viewer shows, up to 200 MB) and progress; start, pause, resume, stop and verify copies with checked options. It can't read, add or change keys or accounts, connect platforms, change settings or the export folder, enable wider access, make models temporarily downloadable, delete anything, or reach any other route. Bodies are size-limited and schema-checked. |
+| A phone (or its app) that turns hostile | It can only do what the endpoints allow: see platform names, the source's models (their metadata, thumbnails, and the GLB/glTF files the computer's 3D viewer shows, up to 200 MB) and progress; start, pause, resume, stop, retry, reset, practise and verify copies with checked options; answer matches; switch Beta-option models back; use the Beta option (only on what the app itself would switch). With the `accounts` scope, which only the person at the computer gives: send keys and change accounts, 10 times a minute, never read a key back. It can't read, add or change keys or accounts, connect platforms, change settings or the export folder, enable wider access, make models temporarily downloadable, delete anything, or reach any other route. Bodies are size-limited and schema-checked. |
 | A relay (future) | Sees only sealed envelopes; keys come from X25519 at pairing, bound to the pairing code. |
+| A phone given the accounts scope, stolen | It can add, change or forget accounts, never read a key; take the scope back (or remove the phone) on the computer. Keys it sent travel only to the computer, inside pinned TLS (and sealed, if the app seals them). |
 | Leaking keys through error text | Every answer and event passes the app's key scrubber (every key value the app holds is replaced by `[hidden]`), on top of the field-level filtering. |
 
 What it does not defend against: someone who controls the computer's user account (they can read
@@ -526,13 +739,15 @@ revoked (they can start and stop copies, nothing more).
 
 These are fixed by the list of endpoints, not by settings:
 
-- Read, add, change, test, save or forget any key or account; see which accounts exist, their
-  names, where their keys come from, or anything about a key.
-- Connect or disconnect a platform, or choose which account a side uses.
+- Read a key, ever, or where a key is kept (environment variable names, keychain entries).
+- Without the `accounts` scope given on the computer: see, add, change, test or forget accounts,
+  connect or disconnect a platform, or choose which account a side uses.
+- Choose a folder on the computer (a local folder or Fab export account), even with the scope.
 - Change any setting: the export folder, the records folder, the keychain, the phone remote itself
   (turn it on or off, pair, list or revoke devices, change its port or addresses).
-- Delete anything, anywhere (no remove, no "forget", no lepoly deletes).
-- Use the Beta "temporarily downloadable" option.
+- Delete anything on a platform, publish, unpublish, send the full-quality file, create or change
+  lepoly libraries, upload outside a copy, or export the CSV records. ("Forget" an account, with the
+  scope, only forgets it on the computer.)
 - Reach the app's `/api/...` routes, its web pages or the lepoly API passthrough. Of the files on
   the computer it reaches only what the app's own 3D viewer and thumbnails show: a source model's
   GLB/glTF and thumbnail, the copy in a local destination, the files a Sketchfab → lepoly move kept
@@ -551,11 +766,11 @@ In `<state folder>/remote/` (folder mode 0700, files 0600; the state folder is
 |---|---|
 | `config.json` | `enabled`, `port`, `computerId` |
 | `key.pem`, `cert.pem` | the TLS key and certificate |
-| `devices.json` | paired phones: id, name, platform, app, SHA-256 of the token, when paired and last seen, envelope keys |
+| `devices.json` | paired phones: id, name, platform, app, SHA-256 of the token, when paired and last seen, envelope keys, `scopes` given, scopes `requested`, the last sealed `seq` accepted (`p2dSeq`) |
 | `offers.json` | pairing offers: id, SHA-256 of the code, expiry, tries, used or cancelled (dropped 10 minutes after they expire) |
 | `listener.json` | while listening: process id, port, addresses, pin (so the CLI can make an offer) |
 | `runs.json` | the last 20 runs, as the phone sees them |
-| `audit.log` | one JSON line per event: turned on/off, offer made or cancelled, paired, pairing refused, rate limited, each start/pause/resume/stop with the device, revoked, unpaired. Never a code, token or key. Rotated at 1 MB. |
+| `audit.log` | one JSON line per event: turned on/off, offer made or cancelled, paired, pairing refused, rate limited, each start/pause/resume/stop/retry/reset/verify with the device, match verdicts, switch-backs, scopes requested / granted / removed, each account action (platform, account id, ok), revoked, unpaired. Never a code, token or key. Rotated at 1 MB. |
 
 ## 11. Reference implementations
 

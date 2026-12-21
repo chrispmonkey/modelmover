@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Christopher Price
 // Phone remote, in the Accounts panel: turn it on or off, show the pairing QR code with its
-// countdown, and list the paired phones with Remove. The server side is src/remote.js; this page
+// countdown, and list the paired phones with Remove and “Can change accounts”. The server side is src/remote.js; this page
 // talks to it through /api/remote/* on this computer only.
 //
 // The QR code holds a one-time code. It is drawn here from the address the app gives and never sent
@@ -176,11 +176,54 @@ export function phoneRemoteCard({ say = () => {} } = {}) {
     });
     return h(
       'div',
-      { class: 'acct-row remote-device' },
-      h('span', { class: 'acct-av', 'aria-hidden': 'true' }, svg(ICON_PHONE)),
-      h('span', { class: 'acct-row-text' }, h('b', { text: d.name }), h('span', { class: 'acct-row-meta', text: meta })),
-      d.connected ? h('span', { class: 'pill pill-ready', text: 'Connected' }) : null,
-      remove,
+      { class: 'remote-device-block' },
+      h(
+        'div',
+        { class: 'acct-row remote-device' },
+        h('span', { class: 'acct-av', 'aria-hidden': 'true' }, svg(ICON_PHONE)),
+        h('span', { class: 'acct-row-text' }, h('b', { text: d.name }), h('span', { class: 'acct-row-meta', text: meta })),
+        d.connected ? h('span', { class: 'pill pill-ready', text: 'Connected' }) : null,
+        remove,
+      ),
+      accountsToggle(d),
+    );
+  }
+
+  /**
+   * "Can change accounts": off until the person turns it on here (the phone may ask; it shows as
+   * "asks to"). With it on, the phone can add, change, test, use and forget platform accounts.
+   */
+  function accountsToggle(d) {
+    const on = (d.scopes ?? []).includes('accounts');
+    const asks = !on && (d.requested ?? []).includes('accounts');
+    const id = `remote-scope-${d.id}`;
+    const input = h('input', { type: 'checkbox', id, role: 'switch', ...(on ? { checked: true } : {}) });
+    input.addEventListener('change', async () => {
+      const want = input.checked;
+      if (want) {
+        const ok = await confirmDialog({
+          title: `Let ${d.name} change accounts?`,
+          body: h('div', {}, h('p', { text: 'It can then add platform keys to this computer, change, test and forget accounts, and choose which account each side uses. Keys travel from the phone to this computer only; the phone never sees a key again.' }), h('p', { text: 'It still can’t choose folders on this computer, publish or delete anything. Turn this off at any time.' })),
+          action: 'Allow',
+          tone: 'primary',
+          pending: 'Allowing…',
+          work: async () => {
+            const next = await api('/api/remote/scope', { device: d.id, scope: 'accounts', on: true });
+            if (next.ok === false) throw new Error(next.error);
+            state = next;
+          },
+        });
+        if (!ok) input.checked = false;
+        else say(`${d.name} can change accounts.`);
+        return draw();
+      }
+      await act(input, 'Turning off…', '/api/remote/scope', { device: d.id, scope: 'accounts', on: false }, () => say(`${d.name} can no longer change accounts.`));
+    });
+    return h(
+      'div',
+      { class: 'remote-scope' },
+      h('label', { for: id, class: 'remote-scope-label' }, input, ' Can change accounts'),
+      asks ? h('span', { class: 'pill', text: 'Asks to' }) : null,
     );
   }
 

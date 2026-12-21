@@ -9,6 +9,9 @@ Each platform needs a key, a token or a secret. Pick whichever of these suits yo
 | [A `.env` file](#a-env-file) | Running the command line again and again | A small text file |
 | [Environment variables](#environment-variables) | One command, or a script | None |
 | [A password manager](#a-password-manager) | Keys that are already in one | The manager's command-line tool |
+| [From your paired phone](/help/phone-remote#accounts-from-the-phone) | Adding or changing an account away from the computer | Allow it for that phone once |
+
+A paired phone you allowed to change accounts can send a key too: it goes to this computer over the phone remote's encrypted connection and is kept exactly like one pasted in the app. The phone never gets a key back.
 
 Whichever you choose, the app holds keys in memory. It never writes them to a file, never shows them to the page, and sends each one only to the service it belongs to. They are saved, in your operating system's keychain, only if you tick Remember on this computer.
 
