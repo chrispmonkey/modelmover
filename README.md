@@ -481,7 +481,7 @@ Keys for any platform that are set in the environment when the app starts (see [
 
 Sketchfab → lepoly also has:
 
-![Moving 62 models from Sketchfab to lepoly, 22 done: each card shows where its model is](docs/moving.png)
+![Moving 62 models from Sketchfab to lepoly, 23 done: each card shows where its model is](docs/moving.png)
 
 - **Optimized now, full quality later.** Send a lighter GLB now (textures at most 2048 px, simplified meshes) and keep the full-quality file. Later, send it as a new version of the same asset.
 
