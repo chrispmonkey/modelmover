@@ -40,8 +40,11 @@ export function phoneRemoteCard({ say = () => {} } = {}) {
   async function load() {
     try {
       state = await api('/api/remote');
+      problem = '';
     } catch (error) {
-      problem = error.message;
+      // A 404 here means the running Model Mover is older than this page (it started before Phone
+      // remote was added): only a restart brings the routes in.
+      problem = error.status === 404 ? 'This copy of Model Mover started before Phone remote was added. Quit it and start it again to use it.' : `Phone remote couldn’t load: ${error.message}`;
     }
     draw();
   }
@@ -61,12 +64,16 @@ export function phoneRemoteCard({ say = () => {} } = {}) {
   }
 
   function draw() {
-    if (!state) return el.replaceChildren(h('div', { class: 'acct-card-head' }, svg(ICON_PHONE), h('h3', { id: 'remote-title', text: 'Phone remote' })), h('p', { class: 'remote-note hint', text: problem || 'Loading…' }));
-    if (!state.available) {
+    const head = () => h('div', { class: 'acct-card-head' }, svg(ICON_PHONE), h('h3', { id: 'remote-title', text: 'Phone remote' }));
+    if (!state) {
+      const retry = h('button', { class: 'btn btn-text', type: 'button', text: 'Try again', onclick: () => ((problem = ''), draw(), load()) });
       return el.replaceChildren(
-        h('div', { class: 'acct-card-head' }, svg(ICON_PHONE), h('h3', { id: 'remote-title', text: 'Phone remote' })),
-        h('p', { class: 'remote-note hint', text: 'Not available in this copy of Model Mover. Start it with modelmover (or the desktop app) to use a phone remote.' }),
+        head(),
+        h('div', { class: 'remote-body remote-last' }, problem ? h('p', { class: 'error-text', role: 'alert', text: problem }) : h('p', { class: 'remote-note', text: 'Loading…' }), problem ? h('div', { class: 'remote-actions' }, retry) : null),
       );
+    }
+    if (!state.available) {
+      return el.replaceChildren(head(), h('div', { class: 'remote-body remote-last' }, h('p', { class: 'remote-note', text: 'Not available in this copy of Model Mover. Start it with modelmover (or the desktop app) to use a phone remote.' })));
     }
     const box = h('input', { type: 'checkbox', role: 'switch', id: 'remote-on', checked: state.enabled, 'aria-describedby': 'remote-on-d' });
     box.checked = state.enabled;

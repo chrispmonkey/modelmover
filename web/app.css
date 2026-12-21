@@ -1338,6 +1338,7 @@ button, .btn, .tab, .chip, .dd { white-space: nowrap; }
 .remote-note { margin: 0; color: var(--ink-2); font-size: 13.5px; }
 .remote-note b { color: var(--ink); font-weight: 600; }
 .remote-body .error-text { margin: 0; }
+.remote-body.remote-last { border-bottom: 0; }
 .remote-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .remote-offer { display: grid; grid-template-columns: minmax(0, 200px) minmax(0, 1fr); align-items: start; gap: 14px; }
 .remote-qr { padding: 0; border-radius: 8px; background: #fff; box-shadow: inset 0 0 0 1px var(--line); line-height: 0; outline: none; }
