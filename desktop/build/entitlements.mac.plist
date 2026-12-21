@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The hardened runtime's only exception: JavaScript engines (V8) need JIT. Nothing else is asked:
+     no unsigned memory, no library validation off, no DYLD variables, no debugger, no camera or
+     microphone. Model Mover is not sandboxed (it reads and writes folders the user picks, and runs
+     /usr/bin/security for the Keychain). -->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+</dict>
+</plist>
