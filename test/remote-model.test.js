@@ -97,6 +97,12 @@ test('a catalog item’s id opens its details: metadata, files, thumbnails as re
   const r = await phone('GET', '/v1/catalog?perPage=200', { expect: 200 });
   for (const m of r.data.models) ids[m.name] = m.id;
   assert.ok(ids.Chair && ids.Table && ids.big && ids.mesh, JSON.stringify(ids));
+  // A local thumbnail isn't linked, but the catalog says there is one to fetch; nothing here is switchable.
+  const byName = Object.fromEntries(r.data.models.map((m) => [m.name, m]));
+  assert.equal(byName.Table.thumbnail, null);
+  assert.equal(byName.Table.hasThumbnail, true);
+  assert.equal(byName.Chair.hasThumbnail, false);
+  assert.ok(r.data.models.every((m) => m.switchable === false));
 
   let d = (await phone('GET', `/v1/model?id=${q(ids.Chair)}`, { expect: 200 })).data.model;
   assert.equal(d.id, ids.Chair);

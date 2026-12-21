@@ -265,13 +265,17 @@ The source's models, in pages: `page` from 1 (default 1), `perPage` 1–200 (def
 lists the source again. `409 NOT_CONNECTED` when no pair is connected.
 
 ```json
-{ "models": [ { "id": "…", "name": "Chair", "sizeBytes": 120, "format": "glb", "thumbnail": null, "available": true, "copied": false } ],
+{ "models": [ { "id": "…", "name": "Chair", "sizeBytes": 120, "format": "glb", "thumbnail": null, "available": true, "copied": false, "switchable": false, "hasThumbnail": true } ],
   "page": 1, "perPage": 50, "total": 2, "pages": 1 }
 ```
 
 `thumbnail` is an `https://` image the phone may load, or `null` (thumbnails from the computer's
-disk are not served to the phone). `available: false`: the source has no file to give. `copied`: the
-computer's records say it is already at this destination.
+disk are not linked here). `hasThumbnail: true`: there is one at `GET /v1/model/thumbnail?id=`, local
+ones included. `available: false`: the source has no file to give. `switchable: true` (Sketchfab
+sources): downloads are off, but the Beta option can switch them on for this copy, so the model may be
+picked while the option is on. `copied`: the computer's records say it is already at this destination.
+`switchable` and `hasThumbnail` are newer: older computers leave them out, so read a missing one as
+`false`.
 
 ### `POST /v1/copy/start`
 

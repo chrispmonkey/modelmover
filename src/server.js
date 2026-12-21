@@ -2186,9 +2186,9 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
         requireSession();
         const list = await models(refresh);
         await migrator.loadManifest();
-        return list.map((m) => ({ id: m.uid, name: m.name, sizeBytes: m.archives?.glb?.size ?? null, format: 'glb', thumbnail: m.thumbnail, available: m.available, copied: Boolean(migrator.manifest.items[m.uid]) }));
+        return list.map((m) => ({ id: m.uid, name: m.name, sizeBytes: m.archives?.glb?.size ?? null, format: 'glb', thumbnail: m.thumbnail, available: m.available, switchable: m.switchable === true, copied: Boolean(migrator.manifest.items[m.uid]) }));
       }
-      return (await clientModels(await sourceList(refresh))).map((m) => ({ id: m.id, name: m.name, sizeBytes: m.sizeBytes, format: m.format, thumbnail: m.thumbnail, available: m.available, copied: Boolean(m.transferred) }));
+      return (await clientModels(await sourceList(refresh))).map((m) => ({ id: m.id, name: m.name, sizeBytes: m.sizeBytes, format: m.format, thumbnail: m.thumbnail, available: m.available, switchable: m.switchable === true, copied: Boolean(m.transferred) }));
     },
     snapshot: () => activeSnapshot(),
     // The options were checked against the protocol's schema; the app's own checks run as for the page.

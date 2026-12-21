@@ -140,6 +140,8 @@ const DEFS = {
       thumbnail: nullable(str(2048, { pattern: '^https://', description: 'An https image the phone may load; local thumbnails are not offered.' })),
       available: { type: 'boolean', description: 'False when the source has no file to give for it.' },
       copied: { type: 'boolean', description: 'Already at this destination, by this computer’s records.' },
+      switchable: { type: 'boolean', description: 'Sketchfab sources: downloads are off, but the Beta option can switch them on for this copy (so the model may be picked while the option is on). Optional: older computers leave it out.' },
+      hasThumbnail: { type: 'boolean', description: 'A thumbnail is at /v1/model/thumbnail?id= (local ones too, which `thumbnail` leaves out). Optional: older computers leave it out.' },
     },
     ['id', 'name', 'sizeBytes', 'format', 'thumbnail', 'available', 'copied'],
   ),

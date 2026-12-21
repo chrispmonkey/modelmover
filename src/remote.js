@@ -450,6 +450,8 @@ export const projectModel = (m) => ({
   thumbnail: typeof m.thumbnail === 'string' && /^https:\/\//i.test(m.thumbnail) && m.thumbnail.length <= 2048 ? m.thumbnail : null,
   available: m.available !== false,
   copied: Boolean(m.copied),
+  switchable: m.switchable === true,
+  hasThumbnail: Boolean(m.thumbnail),
 });
 
 // ---- a model's details, files and thumbnail ---------------------------------------------------------
