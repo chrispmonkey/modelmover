@@ -13,8 +13,8 @@ npx github:chrispmonkey/modelmover <command> [options]
 | `app` (default) | Starts the app and opens it in your browser |
 | `list` | Lists the source's models, their ids and sizes |
 | `migrate` | Copies models from the source to the destination |
-| `upgrade` | Sketchfab → Lepoly only: sends the held-back full-quality files |
-| `remove --models <ids> --yes` | Sketchfab → Lepoly only: deletes moved models from Lepoly |
+| `upgrade` | Sketchfab → lepoly only: sends the held-back full-quality files |
+| `remove --models <ids> --yes` | Sketchfab → lepoly only: deletes moved models from lepoly |
 | `restore-downloads` | Switches back any Sketchfab model `--temporarily-downloadable` left downloadable (a crash, a refused switch back). Uses the record kept with the copy records (and any an earlier version left in an export folder), whatever `--out` is. |
 | `mcp` | Runs as an MCP server on stdin/stdout, for AI assistants ([guide](/help/mcp)) |
 | `keys list` | The accounts saved in this computer's keychain: id, platform, name, who and when. Never a key. |
@@ -24,7 +24,7 @@ npx github:chrispmonkey/modelmover <command> [options]
 
 ## Choosing the pair
 
-Name the pair with `--from` and `--to` (both: one alone is refused). With neither, the original pair, Sketchfab → Lepoly, is used, so 1.0 scripts keep working. The platforms: `sketchfab`, `lepoly`, `scenario`, `polycam` (from only), `echo3d`, `fab` (from only), `cgtrader` (to only), `aps`, `huggingface`, `cesium`, `meshy`, `tripo`, `rodin` (from only), `gdrive`, `dropbox`, `unity`, `thingiverse`, `myminifactory`, `local` or `s3`.
+Name the pair with `--from` and `--to` (both: one alone is refused). With neither, the original pair, Sketchfab → lepoly, is used, so 1.0 scripts keep working. The platforms: `sketchfab`, `lepoly`, `scenario`, `polycam` (from only), `echo3d`, `fab` (from only), `cgtrader` (to only), `aps`, `huggingface`, `cesium`, `meshy`, `tripo`, `rodin` (from only), `gdrive`, `dropbox`, `unity`, `thingiverse`, `myminifactory`, `local` or `s3`.
 
 The command line takes one project, collection, bucket, repo or folder per platform, so it refuses Sketchfab → Sketchfab and the same platform on both sides for Scenario, echo3D, Cesium ion, Unity, Thingiverse, MyMiniFactory, Autodesk Platform Services, Hugging Face, Google Drive, Dropbox and S3. Copy through a local folder instead (or, for S3, use the app).
 
@@ -54,7 +54,7 @@ The adapters for CGTrader, Autodesk Platform Services, Hugging Face, Cesium ion,
 | `--unity-project <id>` | The Unity project (or `UNITY_PROJECT_ID`), when the service account reaches several. |
 | `--unity-collection <path,…>` | Unity as source: only these collections. |
 | `--thingiverse-category <name>` | Thingiverse as destination: the category for new things. Default Other. |
-| `--library <id, slug or name>` | Lepoly as destination: the library (created if none has that name). Lepoly as source: only these libraries (comma-separated). |
+| `--library <id, slug or name>` | lepoly as destination: the library (created if none has that name). lepoly as source: only these libraries (comma-separated). |
 | `--publish`, `--private` | Sketchfab as destination: publish once processed; make the model private (Pro and up). Thingiverse as destination: `--publish` publishes new things. |
 
 Credentials come from the environment, never from options, so they don't end up in your shell history:
@@ -62,7 +62,7 @@ Credentials come from the environment, never from options, so they don't end up 
 | Variable | For |
 | --- | --- |
 | `SKETCHFAB_API_TOKEN` | Sketchfab |
-| `LEPOLY_API_KEY` | Lepoly |
+| `LEPOLY_API_KEY` | lepoly |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | S3-compatible storage |
 | `SCENARIO_API_KEY`, `SCENARIO_API_SECRET` | Scenario |
 | `POLYCAM_API_TOKEN` | Polycam |
@@ -97,22 +97,22 @@ Other variables: `MODELMOVER_TOKEN` fixes the app's session secret for automatio
 | --- | --- |
 | `--dry-run` | Prints the practice run: what would move, be skipped or fail, and what each field becomes. Nothing is downloaded or uploaded. |
 | `--models <id,id,…>` | Only these models (ids from `list`, or exact names). |
-| `--format <format>` | Which file to take from the source, when it has several: Sketchfab `glb` (default), `source`, `gltf`, `usdz`; Lepoly `original` (default) or `glb`; Polycam `glb` (default), `obj`, `fbx`, `usdz`, `stl`, `dae`, `ply`; echo3D `glb` (default), `original`, `usdz`; Meshy `glb` (default), `fbx`, `obj`, `usdz`, `stl`, `3mf` (those the task made). Cesium ion gives `glb`; the other sources give the files as they are. |
-| `--yes` | Don't ask before copying (any pair but Sketchfab → Lepoly asks first in a terminal) or before `remove`. |
+| `--format <format>` | Which file to take from the source, when it has several: Sketchfab `glb` (default), `source`, `gltf`, `usdz`; lepoly `original` (default) or `glb`; Polycam `glb` (default), `obj`, `fbx`, `usdz`, `stl`, `dae`, `ply`; echo3D `glb` (default), `original`, `usdz`; Meshy `glb` (default), `fbx`, `obj`, `usdz`, `stl`, `3mf` (those the task made). Cesium ion gives `glb`; the other sources give the files as they are. |
+| `--yes` | Don't ask before copying (any pair but Sketchfab → lepoly asks first in a terminal) or before `remove`. |
 | `--temporarily-downloadable` | **Beta**, Sketchfab as the source only. Models whose downloads are off are made downloadable just before their own download and switched back right after, one at a time; anyone who can see one can download it meanwhile, and each switch back can use a view-only credit. Before asking (in a terminal, unless `--yes`) it prints what it changes on your Sketchfab account, the view-only credits it may use against those left (only that many are switched) and the models that would be lent CC BY-NC-ND; `--dry-run` prints the same and changes nothing. Afterwards it prints the path of `sketchfab-changes.csv`, the record of every change. Not remembered between runs. [How it works](/help/faq#can-it-copy-models-sketchfab-wont-let-me-download). |
 | `--wait` | At a daily limit, wait and carry on instead of stopping. |
-| `--concurrency <n>` | Models in flight at once. Default 3 for Sketchfab → Lepoly, 2 otherwise (at most 4). |
+| `--concurrency <n>` | Models in flight at once. Default 3 for Sketchfab → lepoly, 2 otherwise (at most 4). |
 | `--out <dir>` | Where local copies go. Default `./modelmover-export` (or `./sketchfab-export`, if that's already there from 1.0). The records of what was copied are no longer kept here but in one place per user (`~/Library/Application Support/Model Mover/records` on a Mac, `%APPDATA%\Model Mover\records` on Windows, `~/.local/state/modelmover/records` on Linux; `MODELMOVER_STATE_DIR` moves it), so another `--out` or another starting folder still skips what was copied; records found in old export folders are brought in. |
 | `--copy-again` | Copy models the destination already has (found by its records or by looking at the destination) instead of leaving them out. |
 | `--no-check` | Don't look at the destination for copies the records don't know about; only the records count. |
 | `--no-tags`, `--no-collections` | Leave tags out of descriptions; don't recreate collections. |
-| `--no-keep`, `--optimize` | Sketchfab → Lepoly: don't keep local copies; send a lighter GLB now and keep the full-quality file for `upgrade`. |
+| `--no-keep`, `--optimize` | Sketchfab → lepoly: don't keep local copies; send a lighter GLB now and keep the full-quality file for `upgrade`. |
 | `--port <n>`, `--no-open` | For the browser app. |
 
 ## Examples
 
 ```sh
-# Sketchfab → Lepoly, as before
+# Sketchfab → lepoly, as before
 modelmover migrate --from sketchfab --to lepoly --library my-assets
 
 # Sketchfab (Basic plan) → a folder, including models with downloads off: count, then copy
@@ -120,7 +120,7 @@ modelmover migrate --from sketchfab --to local --to-dir ~/sketchfab-backup --tem
 modelmover migrate --from sketchfab --to local --to-dir ~/sketchfab-backup --temporarily-downloadable
 modelmover restore-downloads   # only if a run said a model was left downloadable
 
-# Back up everything in Lepoly to a folder
+# Back up everything in lepoly to a folder
 modelmover migrate --from lepoly --to local --to-dir ~/lepoly-backup --yes
 
 # What would a folder → R2 copy do?
@@ -132,7 +132,7 @@ S3_ACCESS_KEY_ID=… S3_SECRET_ACCESS_KEY=… modelmover migrate \
 # Sketchfab → S3, only two models
 modelmover migrate --from sketchfab --to s3 --s3-bucket my-bucket --s3-region eu-west-1 --models abc123,def456 --yes
 
-# A Scenario project's 3D assets → Lepoly
+# A Scenario project's 3D assets → lepoly
 SCENARIO_API_KEY=… SCENARIO_API_SECRET=… modelmover migrate \
   --from scenario --scenario-project proj_… --to lepoly --library scenario-imports
 
@@ -147,7 +147,7 @@ ECHO3D_API_KEY=… ECHO3D_CLIENT_ID=… ECHO3D_CLIENT_SECRET=… modelmover migr
 CGTRADER_ACCESS_TOKEN=… modelmover migrate --from sketchfab --to cgtrader \
   --cgtrader-category furniture --cgtrader-subcategory chair --dry-run
 
-# Recent Tripo generations → Lepoly, looking back two weeks
+# Recent Tripo generations → lepoly, looking back two weeks
 TRIPO_API_KEY=… modelmover migrate --from tripo --tripo-days 14 --to lepoly --library tripo
 
 # A Dropbox folder → an APS bucket

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Christopher Price
-// Lepoly as a provider: a source (libraries → assets, their collections, the current version's
+// lepoly as a provider: a source (libraries → assets, their collections, the current version's
 // original or a GLB export) and a destination (the upload → asset → processing path the
 // Sketchfab migration uses). Wraps the client in ../lepoly.js.
 
@@ -26,7 +26,7 @@ export const LEPOLY_CAPABILITIES = {
 
 const NAME_LIMIT = 200;
 const DESCRIPTION_LIMIT = 5000;
-// Lepoly zips an original that wasn't an archive and appends .zip: "cube.glb" → "cube.glb.zip".
+// lepoly zips an original that wasn't an archive and appends .zip: "cube.glb" → "cube.glb.zip".
 const PACKED = new RegExp(`(${MODEL_EXTENSIONS.filter((e) => e !== '.zip').map((e) => e.replace('.', '\\.')).join('|')})\\.zip$`, 'i');
 
 export class LepolyProvider {
@@ -37,7 +37,7 @@ export class LepolyProvider {
    */
   constructor(config = {}) {
     this.id = 'lepoly';
-    this.name = 'Lepoly';
+    this.name = 'lepoly';
     this.capabilities = { ...LEPOLY_CAPABILITIES };
     this.client = config.client ?? new Lepoly(config.key, config.base ? { base: config.base } : undefined);
     this.libraryId = config.libraryId ?? null;
@@ -155,18 +155,18 @@ export class LepolyProvider {
   /** A fresh signed link for one file of a version (they last 15 minutes: never reuse one). */
   async link(assetId, versionId, file, { signal } = {}) {
     const { data } = await this.client.call('GET', `/assets/${assetId}/versions/${versionId}/download`, { query: { file }, signal });
-    if (!data?.url) throw new ApiError('Lepoly', 502, 'NO_DOWNLOAD', 'Lepoly gave no download link for this version.');
+    if (!data?.url) throw new ApiError('lepoly', 502, 'NO_DOWNLOAD', 'lepoly gave no download link for this version.');
     return data;
   }
 
-  /** Asks Lepoly to bake a GLB of a published version and waits for it. */
+  /** Asks lepoly to bake a GLB of a published version and waits for it. */
   async exportGlb(assetId, versionId, { signal, onTick = () => {}, timeoutMs = 15 * 60 * 1000 } = {}) {
     const base = `/assets/${assetId}/versions/${versionId}/exports`;
     let { data, headers } = await this.client.call('POST', base, { body: { format: 'glb' }, signal });
     const deadline = Date.now() + timeoutMs;
     while (data?.status !== 'ready') {
-      if (data?.status === 'failed') throw new ApiError('Lepoly', 422, data.failure?.code ?? 'EXPORT_FAILED', data.failure?.message ?? 'Lepoly could not prepare a GLB of this version.');
-      if (Date.now() > deadline) throw new ApiError('Lepoly', 0, 'EXPORT_TIMEOUT', 'Lepoly is still preparing the GLB. Try again later.');
+      if (data?.status === 'failed') throw new ApiError('lepoly', 422, data.failure?.code ?? 'EXPORT_FAILED', data.failure?.message ?? 'lepoly could not prepare a GLB of this version.');
+      if (Date.now() > deadline) throw new ApiError('lepoly', 0, 'EXPORT_TIMEOUT', 'lepoly is still preparing the GLB. Try again later.');
       onTick(data);
       await sleep(Math.max(1, Number(headers?.get?.('retry-after')) || 3) * 1000, signal);
       ({ data, headers } = await this.client.call('GET', `${base}/glb`, { signal }));
@@ -174,13 +174,13 @@ export class LepolyProvider {
   }
 
   /**
-   * Downloads the current version: the original (unpacked when Lepoly zipped it) or, when asked
+   * Downloads the current version: the original (unpacked when lepoly zipped it) or, when asked
    * for or when the original wasn't kept, a GLB export. Each attempt asks for a fresh link.
    */
   async download(model, { dir, format = 'original', onProgress = () => {}, signal } = {}) {
     let versionId = model.extra?.versionId;
     if (!versionId) versionId = (await this.client.asset(model.sourceId)).currentVersion?.id;
-    if (!versionId) throw new ApiError('Lepoly', 404, 'NO_VERSION', 'This model has no current version in Lepoly.');
+    if (!versionId) throw new ApiError('lepoly', 404, 'NO_VERSION', 'This model has no current version in lepoly.');
     const order = format === 'glb' ? ['glb', 'original'] : ['original', 'glb'];
     let note = null;
     let lastError;
@@ -188,7 +188,7 @@ export class LepolyProvider {
       try {
         if (file === 'glb') await this.exportGlb(model.sourceId, versionId, { signal });
         const pkg = await this.fetchFile(model, versionId, file, { dir, onProgress, signal });
-        if (file !== order[0]) note = file === 'glb' ? 'Lepoly kept no original of this version; sent its GLB instead.' : 'No GLB could be made; sent the original instead.';
+        if (file !== order[0]) note = file === 'glb' ? 'lepoly kept no original of this version; sent its GLB instead.' : 'No GLB could be made; sent the original instead.';
         pkg.note = note;
         pkg.thumbnail = await this.thumbnail(model, dir, signal);
         return pkg;
@@ -210,7 +210,7 @@ export class LepolyProvider {
       target = join(dir, fileName);
       try {
         await downloadToFile(link.url, target, {
-          service: 'Lepoly storage',
+          service: 'lepoly storage',
           signal,
           expectedBytes: link.sizeBytes ?? null,
           contentEncoding: link.contentEncoding ?? null,
@@ -241,7 +241,7 @@ export class LepolyProvider {
     for (let attempt = 0; attempt < 2 && url; attempt++) {
       try {
         const path = join(dir, 'thumbnail.png');
-        await downloadToFile(url, path, { service: 'Lepoly storage', signal });
+        await downloadToFile(url, path, { service: 'lepoly storage', signal });
         return path;
       } catch {
         // Thumbnail links expire too: one fresh one.
@@ -253,22 +253,22 @@ export class LepolyProvider {
 
   // ---- destination ---------------------------------------------------------------------------
 
-  /** What each field of `model` becomes in Lepoly, and the request body that says so. */
+  /** What each field of `model` becomes in lepoly, and the request body that says so. */
   mapFields(model, { includeTags = this.includeTags } = {}) {
     const name = model.name.slice(0, NAME_LIMIT);
     const description = descriptionWithFooter(model, { limit: DESCRIPTION_LIMIT, include: { tags: includeTags } });
     const fields = [
       row('name', model.name, 'name', name === model.name ? 'kept' : 'changed', name === model.name ? null : `Cut to ${NAME_LIMIT} characters.`),
-      row('description', summarize(model.description), 'description', 'kept', 'Followed by a line with what Lepoly has no field for.'),
-      row('tags', summarize(model.tags), includeTags ? 'description' : null, model.tags.length ? (includeTags ? 'moved' : 'dropped') : 'kept', 'Lepoly has no tags; its search reads descriptions.'),
+      row('description', summarize(model.description), 'description', 'kept', 'Followed by a line with what lepoly has no field for.'),
+      row('tags', summarize(model.tags), includeTags ? 'description' : null, model.tags.length ? (includeTags ? 'moved' : 'dropped') : 'kept', 'lepoly has no tags; its search reads descriptions.'),
       row('categories', summarize(model.categories), 'description', model.categories.length ? 'moved' : 'kept'),
-      row('license', summarize(model.license), 'description', model.license ? 'moved' : 'kept', 'Lepoly has no license field.'),
+      row('license', summarize(model.license), 'description', model.license ? 'moved' : 'kept', 'lepoly has no license field.'),
       row('noAI', model.noAI || null, 'description', model.noAI ? 'moved' : 'kept'),
       row('attribution', model.attribution, 'description', model.attribution ? 'moved' : 'kept'),
       row('source', model.url, 'description', 'moved', 'Where it came from.'),
       row('collections', summarize(model.collections), 'collections', 'kept', `Collections of the same name in the library.`),
-      row('thumbnail', model.thumbnail ? 'image' : null, null, model.thumbnail ? 'dropped' : 'kept', 'Lepoly renders its own.'),
-      row('visibility', model.visibility, 'private', model.visibility && model.visibility !== 'private' ? 'changed' : 'kept', 'Every new Lepoly asset is private.'),
+      row('thumbnail', model.thumbnail ? 'image' : null, null, model.thumbnail ? 'dropped' : 'kept', 'lepoly renders its own.'),
+      row('visibility', model.visibility, 'private', model.visibility && model.visibility !== 'private' ? 'changed' : 'kept', 'Every new lepoly asset is private.'),
       row('createdAt', model.createdAt, null, model.createdAt ? 'dropped' : 'kept'),
     ];
     const warnings = [];
@@ -278,12 +278,12 @@ export class LepolyProvider {
   }
 
   async upload(pkg, model, { onProgress = () => {}, signal, idempotencyKey, workDir, includeTags } = {}) {
-    if (!this.libraryId) throw new ApiError('app', 400, 'NO_LIBRARY', 'Choose a Lepoly library first.');
+    if (!this.libraryId) throw new ApiError('app', 400, 'NO_LIBRARY', 'Choose a lepoly library first.');
     const file = await singleFile(pkg, this.capabilities.formats.in, workDir);
     const limit = this.capabilities.maxFileBytes;
     if (limit && file.sizeBytes > limit) {
       const plan = this.plan ?? {};
-      throw new ApiError('Lepoly', 403, 'PLAN_UPLOAD_TOO_LARGE', `This file is ${formatBytes(file.sizeBytes)}; the ${plan.name ?? 'current'} plan takes files up to ${formatBytes(limit)}.`, {
+      throw new ApiError('lepoly', 403, 'PLAN_UPLOAD_TOO_LARGE', `This file is ${formatBytes(file.sizeBytes)}; the ${plan.name ?? 'current'} plan takes files up to ${formatBytes(limit)}.`, {
         details: { tier: plan.tier, upgradeTo: plan.upgradeTo, limit: { name: 'maxUploadBytes', value: limit } },
       });
     }
@@ -333,7 +333,7 @@ export class LepolyProvider {
 
 /**
  * The version note every upload carries, "Imported from sketchfab (<id>)." (any provider id; the
- * Sketchfab → Lepoly move writes "Sketchfab"): where the copy came from, when Lepoly lists it.
+ * Sketchfab → lepoly move writes "Sketchfab"): where the copy came from, when lepoly lists it.
  */
 export function noteOrigin(note) {
   const match = /^Imported from ([A-Za-z0-9]+) \((.+?)\)[.,]/.exec(String(note ?? ''));

@@ -1,6 +1,6 @@
 # Optimized now, full quality later
 
-For **Sketchfab → Lepoly**, you can send a lighter GLB that fits a small plan now, keep the full-quality file on this computer, and send it later as a new version of the same asset.
+For **Sketchfab → lepoly**, you can send a lighter GLB that fits a small plan now, keep the full-quality file on this computer, and send it later as a new version of the same asset.
 
 ## What optimizing does
 

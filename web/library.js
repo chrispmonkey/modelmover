@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Christopher Price
-// The Lepoly tab: everything the Lepoly API can do to a space, on this computer.
+// The lepoly tab: everything the lepoly API can do to a space, on this computer.
 // Libraries, models, versions, collections, search, downloads and uploads, through the local proxy
 // (/api/lepoly/…, /api/files). The key stays in the terminal process; this page never sees it.
 //
@@ -53,7 +53,7 @@ function bytes(n) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let value = n;
   let unit = 0;
-  // Binary units, as Lepoly's plans count them (its "500 MB" is 500 × 1024² bytes).
+  // Binary units, as lepoly's plans count them (its "500 MB" is 500 × 1024² bytes).
   while (value >= 1024 && unit < units.length - 1) {
     value /= 1024;
     unit++;
@@ -95,7 +95,7 @@ class LibError extends Error {
   }
 }
 
-/** One call to Lepoly through the local proxy. Resolves with { data, location, retryAfter }. */
+/** One call to lepoly through the local proxy. Resolves with { data, location, retryAfter }. */
 async function lp(method, path, { query, body } = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query ?? {})) if (value != null && value !== '') params.set(key, String(value));
@@ -136,7 +136,7 @@ async function all(path, query = {}) {
   return items;
 }
 
-/** Polls a version (by the location Lepoly gave) until it is processed. */
+/** Polls a version (by the location lepoly gave) until it is processed. */
 async function followVersion(location, onTick = () => {}, retryAfter = 3) {
   const path = location.replace(/^\/v1(?=\/)/, '');
   for (let ticks = 0; ; ticks++) {
@@ -163,13 +163,13 @@ export function mountLibrary(root, ctx = {}) {
     libraryId: null,
     collections: [],
     collectionId: null,
-    assets: [], // every model read so far, as cards (library-catalog.js asCard), in Lepoly's order
+    assets: [], // every model read so far, as cards (library-catalog.js asCard), in lepoly's order
     cursor: null, // where reading stopped, when a library holds more than READ_AT_ONCE
     complete: false,
     loadingAssets: false,
-    noStats: false, // Lepoly refused include=stats: list without face counts
+    noStats: false, // lepoly refused include=stats: list without face counts
     extras: [], // search results not among the models read (only while reading is incomplete)
-    hits: null, // ids Lepoly's own search found for the query, or null
+    hits: null, // ids lepoly's own search found for the query, or null
     matchedBy: new Map(),
     membership: null, // asset id → names of the collections it is in, when that was cheap to read
     rev: 0, // bumped when the cards change, so the page in view is drawn again
@@ -338,7 +338,7 @@ export function mountLibrary(root, ctx = {}) {
 
   // ---- errors ----------------------------------------------------------------------------------
 
-  /** A refusal, in words: Lepoly's explanation when it is a limit, else its message and code. */
+  /** A refusal, in words: lepoly's explanation when it is a limit, else its message and code. */
   function errorView(error, { compact: small = false } = {}) {
     const explained = error?.explained;
     const lines = explained
@@ -469,7 +469,7 @@ export function mountLibrary(root, ctx = {}) {
           h(
             'div',
             {},
-            h('p', {}, h('b', {}, 'Read-only.'), ` This space is over its ${plan.name} plan${plan.overPlanReasons?.includes('STORAGE_EXCEEDED') ? ': it holds more than its storage allows' : ''}. Lepoly takes no new models or versions until it is back under, or upgraded.`),
+            h('p', {}, h('b', {}, 'Read-only.'), ` This space is over its ${plan.name} plan${plan.overPlanReasons?.includes('STORAGE_EXCEEDED') ? ': it holds more than its storage allows' : ''}. lepoly takes no new models or versions until it is back under, or upgraded.`),
             h('p', {}, 'Deleting models you no longer need makes room.'),
             plan.upgradeTo && h('p', {}, h('a', { href: pricingUrl, target: '_blank', rel: 'noopener' }, `Upgrade to ${plan.upgradeTo[0].toUpperCase()}${plan.upgradeTo.slice(1)}`)),
             h('p', {}, h('button', { class: 'btn btn-text', type: 'button', onclick: (event) => withPending(event.currentTarget, 'Checking…', refreshPlan) }, 'Check again')),
@@ -713,7 +713,7 @@ export function mountLibrary(root, ctx = {}) {
   }
 
   // ---- models: read, filter, sort, page, select ----------------------------------------------------
-  // Lepoly lists a library 100 models at a time behind a cursor, with no total and no offset, so a
+  // lepoly lists a library 100 models at a time behind a cursor, with no total and no offset, so a
   // page can't be asked for by number. The page reads the whole library (or collection) instead, up
   // to READ_AT_ONCE models, showing the first page as soon as it arrives; then search, filters, sorts,
   // pages and Select all work on all of it here, at once, as on the Copy tab. A bigger library says
@@ -762,7 +762,7 @@ export function mountLibrary(root, ctx = {}) {
         try {
           page = await get(path, { limit: 100, cursor: state.cursor ?? undefined, thumbnails: '1:1', include: state.noStats ? undefined : 'stats' });
         } catch (error) {
-          // Face counts are a nicety: a Lepoly that refuses include=stats still lists.
+          // Face counts are a nicety: a lepoly that refuses include=stats still lists.
           if (error.status === 400 && !state.noStats) {
             state.noStats = true;
             continue;
@@ -833,7 +833,7 @@ export function mountLibrary(root, ctx = {}) {
     renderGrid();
   }
 
-  // The search: the name filter is instant, over everything read; Lepoly's own search (names,
+  // The search: the name filter is instant, over everything read; lepoly's own search (names,
   // descriptions, meaning) runs a moment later and adds what it finds. Filters apply to both.
   let searchTimer = 0;
   let searchTicket = 0;
@@ -868,7 +868,7 @@ export function mountLibrary(root, ctx = {}) {
       touched();
       renderGrid();
     } catch {
-      // The name filter still works; Lepoly's search adding nothing is not worth a warning.
+      // The name filter still works; lepoly's search adding nothing is not worth a warning.
     }
   }
 
@@ -993,7 +993,7 @@ export function mountLibrary(root, ctx = {}) {
 
   function processingLabel(version) {
     if (!version) return '';
-    if (version.processing === 'failed') return 'Lepoly could not read it';
+    if (version.processing === 'failed') return 'lepoly could not read it';
     if (version.processing && version.processing !== 'ready') return 'Processing';
     return `v${version.number ?? 1}`;
   }
@@ -1001,7 +1001,7 @@ export function mountLibrary(root, ctx = {}) {
   const view3d = (card) =>
     ctx.session?.viewer && card.version && stateOf(card) === 'ready' && thumbButton('view', `View ${card.name} in 3D`, (event) => open3d({ title: card.name, sources: [{ id: 'current', label: 'Current version', url: `/api/view/lepoly/${card.id}/current` }] }, event));
 
-  /** Why a search found a model whose name doesn't hold the words: Lepoly matched it otherwise. */
+  /** Why a search found a model whose name doesn't hold the words: lepoly matched it otherwise. */
   function matchNote(card) {
     const q = state.filters.query.trim().toLowerCase();
     if (!q || card.name.toLowerCase().includes(q)) return null;
@@ -1295,7 +1295,7 @@ export function mountLibrary(root, ctx = {}) {
       title: chosen.length === 1 ? `Delete “${chosen[0].name}”?` : `Delete ${plural(chosen.length, 'model')}?`,
       body: [
         chosen.length > 1 && nameList(chosen.map((a) => a.name)),
-        h('p', {}, `${chosen.length === 1 ? 'It goes' : 'They go'} from Lepoly with every version, and out of every collection. This can’t be undone.`),
+        h('p', {}, `${chosen.length === 1 ? 'It goes' : 'They go'} from lepoly with every version, and out of every collection. This can’t be undone.`),
       ].filter(Boolean),
       confirm: chosen.length === 1 ? 'Delete model' : `Delete ${plural(chosen.length, 'model')}`,
       destructive: true,
@@ -1342,7 +1342,7 @@ export function mountLibrary(root, ctx = {}) {
     const ext = extOf(file.name);
     if (!ACCEPT.includes(ext)) {
       upload.phase = 'failed';
-      upload.error = { message: `Lepoly doesn’t take ${ext || 'files without an extension'}. It takes ${ACCEPT.join(' ')}.` };
+      upload.error = { message: `lepoly doesn’t take ${ext || 'files without an extension'}. It takes ${ACCEPT.join(' ')}.` };
     } else if (state.plan?.maxUploadBytes && file.size > state.plan.maxUploadBytes) {
       upload.phase = 'failed';
       upload.error = {
@@ -1391,7 +1391,7 @@ export function mountLibrary(root, ctx = {}) {
       set({ phase: 'processing', progress: 0, assetId: created.asset?.id ?? assetId });
       const version = await followVersion(created.location, (_v, ticks) => set({ progress: Math.min(0.92, 1 - 0.85 ** (ticks + 1)) }), created.retryAfter ?? 3);
       if (version.processing === 'failed') {
-        set({ phase: 'failed', error: { code: version.failure?.code ?? 'ingest.failed', message: version.failure?.message ?? 'Lepoly could not read this file.' } });
+        set({ phase: 'failed', error: { code: version.failure?.code ?? 'ingest.failed', message: version.failure?.message ?? 'lepoly could not read this file.' } });
         return;
       }
       set({ phase: 'ready', progress: 1 });
@@ -1417,8 +1417,8 @@ export function mountLibrary(root, ctx = {}) {
   const PHASES = {
     waiting: 'Waiting',
     sending: 'Sending to the app',
-    lepoly: 'Uploading to Lepoly',
-    processing: 'Lepoly is processing',
+    lepoly: 'Uploading to lepoly',
+    processing: 'lepoly is processing',
     ready: 'Ready',
     failed: 'Failed',
   };
@@ -1550,7 +1550,7 @@ export function mountLibrary(root, ctx = {}) {
     const facts = h(
       'p',
       { class: 'lib-facts' },
-      h('a', { href: asset.viewerUrl, target: '_blank', rel: 'noopener' }, 'Open in Lepoly'),
+      h('a', { href: asset.viewerUrl, target: '_blank', rel: 'noopener' }, 'Open in lepoly'),
       ` · ${asset.library?.name ?? library()?.name ?? ''} · ${asset.visibility ?? 'private'} · updated ${date(asset.updatedAt)}`,
     );
 
@@ -1649,7 +1649,7 @@ export function mountLibrary(root, ctx = {}) {
             class: 'btn',
             type: 'button',
             disabled: v.processing !== 'ready' || !canPublish,
-            title: v.processing !== 'ready' ? 'A version can be published once Lepoly has processed it.' : canPublish ? null : cannot('publish versions'),
+            title: v.processing !== 'ready' ? 'A version can be published once lepoly has processed it.' : canPublish ? null : cannot('publish versions'),
             onclick: (event) =>
               withPending(event.currentTarget, 'Publishing…', async () => {
                 const done = await attempt(() => lp('POST', `/assets/${asset.id}/versions/${v.id}/publish`), slot);
@@ -1692,7 +1692,7 @@ export function mountLibrary(root, ctx = {}) {
             onclick: async () => {
               const ok = await ask({
                 title: `Delete version ${v.number} of “${asset.name}”?`,
-                body: `Its files go from Lepoly; the other versions stay. Version numbers are never reused. This can’t be undone.`,
+                body: `Its files go from lepoly; the other versions stay. Version numbers are never reused. This can’t be undone.`,
                 confirm: `Delete version ${v.number}`,
                 destructive: true,
               });
@@ -1741,7 +1741,7 @@ export function mountLibrary(root, ctx = {}) {
               if (file === 'glb') {
                 let exp = (await lp('POST', `${base}/exports`, { body: { format: 'glb' } })).data;
                 while (exp?.status !== 'ready') {
-                  if (exp?.status === 'failed') throw new LibError(422, { code: 'EXPORT_FAILED', message: 'Lepoly could not prepare a GLB of this version.' });
+                  if (exp?.status === 'failed') throw new LibError(422, { code: 'EXPORT_FAILED', message: 'lepoly could not prepare a GLB of this version.' });
                   const { data, retryAfter } = await lp('GET', `${base}/exports/glb`);
                   exp = data;
                   if (exp?.status !== 'ready') await sleep(Math.max(2, retryAfter ?? 3) * 1000);

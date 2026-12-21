@@ -103,7 +103,7 @@ Most password managers can hand keys to a command without saving them in a file.
 ```sh
 # .env.1password
 SKETCHFAB_API_TOKEN="op://Private/Sketchfab API token/credential"
-LEPOLY_API_KEY="op://Private/Lepoly API key/credential"
+LEPOLY_API_KEY="op://Private/lepoly API key/credential"
 ```
 
 ```sh

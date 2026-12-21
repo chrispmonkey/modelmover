@@ -1,11 +1,11 @@
-// The Lepoly tab reaches Lepoly only through /api/lepoly/…, and only on the routes the API documents.
+// The lepoly tab reaches lepoly only through /api/lepoly/…, and only on the routes the API documents.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { allowedLepolyRoute } from '../src/server.js';
 
 const id = '01a28737-b6b5-7b89-af5b-f4bedadc6108';
 
-test('every route the Lepoly tab calls is allowed', () => {
+test('every route the lepoly tab calls is allowed', () => {
   const used = [
     ['GET', '/key'],
     ['GET', '/libraries'],

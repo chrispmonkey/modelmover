@@ -103,13 +103,13 @@ export const PROVIDERS = {
   },
   lepoly: {
     id: 'lepoly',
-    name: 'Lepoly',
-    summary: 'The libraries of a Lepoly space.',
+    name: 'lepoly',
+    summary: 'The libraries of a lepoly space.',
     asSource: 'Every asset of the libraries your key reaches, and their collections',
     asDestination: 'New assets in the library you choose',
     capabilities: LEPOLY_CAPABILITIES,
     credentials: [
-      { name: 'key', label: 'API key', secret: true, required: true, pattern: '^lp_\\S+$', problem: 'A Lepoly API key starts with lp_. Copy the whole key; Lepoly shows it once.', help: 'connect-lepoly', placeholder: 'lp_…' },
+      { name: 'key', label: 'API key', secret: true, required: true, pattern: '^lp_\\S+$', problem: 'A lepoly API key starts with lp_. Copy the whole key; lepoly shows it once.', help: 'connect-lepoly', placeholder: 'lp_…' },
     ],
     options: [
       { name: 'libraryId', label: 'Library (destination)', type: 'string', side: 'destination' },
@@ -117,11 +117,11 @@ export const PROVIDERS = {
     ],
     guide: {
       steps: [
-        { text: 'In Lepoly, open your space’s settings, then API keys.', link: { href: 'https://lepoly.com/app', label: 'Open Lepoly' } },
-        { text: 'Create a key. To copy models into Lepoly choose the edit or manage preset; to copy models out, read is enough.' },
-        { text: 'Copy the key (it starts with lp_) and paste it below. Lepoly shows it only once.' },
+        { text: 'In lepoly, open your space’s settings, then API keys.', link: { href: 'https://lepoly.com/app', label: 'Open lepoly' } },
+        { text: 'Create a key. To copy models into lepoly choose the edit or manage preset; to copy models out, read is enough.' },
+        { text: 'Copy the key (it starts with lp_) and paste it below. lepoly shows it only once.' },
       ],
-      scope: 'As a source the key only needs to read. As a destination it needs edit or manage, which can upload. Nothing in Lepoly is deleted unless you ask for it in the Lepoly library tab.',
+      scope: 'As a source the key only needs to read. As a destination it needs edit or manage, which can upload. Nothing in lepoly is deleted unless you ask for it in the lepoly library tab.',
       help: 'connect-lepoly',
     },
     create: (config) => new LepolyProvider(config),
@@ -573,7 +573,7 @@ export function listProviders() {
   return Object.values(PROVIDERS).map(({ create, ...info }) => info);
 }
 
-/** Every source → destination pair that works (a provider can be both, e.g. Lepoly library → another library). */
+/** Every source → destination pair that works (a provider can be both, e.g. lepoly library → another library). */
 export function supportedPairs() {
   const pairs = [];
   for (const from of Object.values(PROVIDERS)) {

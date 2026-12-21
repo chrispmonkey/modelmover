@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { explainLimit, planFromDetails, preflight } from '../src/plans.js';
 
-// The refusal Lepoly sent for a Free space that ran out of storage (December 2026).
+// The refusal lepoly sent for a Free space that ran out of storage (December 2026).
 const OVER_PLAN = {
   code: 'PLAN_SPACE_OVER_PLAN',
   tier: 'free',
@@ -13,7 +13,7 @@ const OVER_PLAN = {
 };
 const MB = 1024 ** 2;
 
-test('planFromDetails reads the plan from a refusal, preferring Lepoly’s numbers', () => {
+test('planFromDetails reads the plan from a refusal, preferring lepoly’s numbers', () => {
   const plan = planFromDetails(OVER_PLAN);
   assert.equal(plan.name, 'Free');
   assert.equal(plan.storageBytes, 500 * MB);
@@ -29,7 +29,7 @@ test('every plan refusal gets a title, a reason and something to do', () => {
     assert.ok(explained.title && explained.detail && explained.action, code);
   }
   const overPlan = explainLimit({ code: 'PLAN_SPACE_OVER_PLAN', details: OVER_PLAN });
-  assert.equal(overPlan.detail, 'Your space is on the Free plan and holds more than its 500 MB of storage, so Lepoly accepts no new models until that changes.');
+  assert.equal(overPlan.detail, 'Your space is on the Free plan and holds more than its 500 MB of storage, so lepoly accepts no new models until that changes.');
   assert.deepEqual(overPlan.upgrade, { tier: 'starter', name: 'Starter', url: 'https://lepoly.com/pricing' });
   assert.equal(explainLimit({ code: 'PLAN_DAILY_MODEL_UPLOADS_REACHED', details: { tier: 'free' } }).waits, true);
   assert.equal(explainLimit({ code: 'NOT_A_LIMIT' }), null);

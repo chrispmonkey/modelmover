@@ -19,7 +19,7 @@ Every model file in the folder is found, with the textures beside it, the same w
 
 ## Licenses
 
-Most of a Fab library is other people's work. Fab's licenses let you use those assets in your own projects, but generally not share or sell the files themselves. Copying them to your own storage, such as a local folder, a private bucket or a private Lepoly library, is a backup. Uploading them to a public profile or another marketplace may break the license. Every model copied from Fab carries a note saying so.
+Most of a Fab library is other people's work. Fab's licenses let you use those assets in your own projects, but generally not share or sell the files themselves. Copying them to your own storage, such as a local folder, a private bucket or a private lepoly library, is a backup. Uploading them to a public profile or another marketplace may break the license. Every model copied from Fab carries a note saying so.
 
 ## Using it
 

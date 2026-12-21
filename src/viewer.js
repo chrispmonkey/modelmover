@@ -8,8 +8,8 @@
 //   /api/view/sketchfab/:uid     a Sketchfab model: the copy in the export folder, else Sketchfab's
 //                                GLB, streamed and kept in the export folder for next time.
 //   /api/view/held-back/:uid     the full-quality file an optimized model left on this computer.
-//   /api/view/local/:uid         the file that was sent to Lepoly (the optimized copy, for those).
-//   /api/view/lepoly/:asset/:ver a Lepoly version's GLB (or its original, when that is a GLB),
+//   /api/view/local/:uid         the file that was sent to lepoly (the optimized copy, for those).
+//   /api/view/lepoly/:asset/:ver a lepoly version's GLB (or its original, when that is a GLB),
 //                                streamed through here because the page may only fetch from here.
 //
 // Every file is streamed, never read whole. Local paths come from the manifest or the export folder
@@ -118,7 +118,7 @@ export async function serveVendor(req, res, pathname, root = findThree()) {
 // ---- model files --------------------------------------------------------------------------------
 
 const viewable = (name) => Boolean(VIEWABLE[extname(String(name ?? '')).toLowerCase()]);
-// Lepoly keeps an uploaded original packed, as "chair.glb.zip": one GLB inside.
+// lepoly keeps an uploaded original packed, as "chair.glb.zip": one GLB inside.
 const packedGlb = (name) => /\.(glb|gltf)\.zip$/i.test(String(name ?? ''));
 
 /** Waits until a stream takes more data, or is gone. */
@@ -139,7 +139,7 @@ const drained = (stream) =>
  */
 export async function openZipEntry(source) {
   const chunks = source[Symbol.asyncIterator]();
-  const bad = (why) => new ApiError('Lepoly', 422, 'BAD_ARCHIVE', `The original’s zip can’t be read (${why}).`);
+  const bad = (why) => new ApiError('lepoly', 422, 'BAD_ARCHIVE', `The original’s zip can’t be read (${why}).`);
   let head = Buffer.alloc(0);
   let nameLength = 0;
   let extraLength = 0;
@@ -209,7 +209,7 @@ export async function confined(root, file) {
 
 /**
  * The viewer's routes. `get()` returns { session, migrator, lepoly }: the server's live state (lepoly:
- * the Lepoly client of whatever is connected, the move's or a Lepoly source or destination).
+ * the lepoly client of whatever is connected, the move's or a lepoly source or destination).
  * Resolves true when it answered the request.
  */
 export function createViewerRoutes({ get }) {
@@ -224,7 +224,7 @@ export function createViewerRoutes({ get }) {
 
   function connected() {
     const { session, migrator } = get();
-    if (!session.sketchfab || !session.lepoly || !migrator) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect Sketchfab and Lepoly first.');
+    if (!session.sketchfab || !session.lepoly || !migrator) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect Sketchfab and lepoly first.');
     return { session, migrator };
   }
 
@@ -361,15 +361,15 @@ export function createViewerRoutes({ get }) {
 
   async function viewLepoly(req, res, assetId, versionWanted) {
     const { session, lepoly: connectedLepoly, lepolyOf } = get();
-    // ?side=source|destination: that side's Lepoly account (Lepoly → Lepoly has two).
+    // ?side=source|destination: that side's lepoly account (lepoly → lepoly has two).
     const side = new URL(req.url, 'http://localhost').searchParams.get('side');
     const lepoly = (side && lepolyOf?.(side)) || (session.lepoly ?? connectedLepoly);
-    if (!lepoly) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect Lepoly first.');
+    if (!lepoly) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect lepoly first.');
     let versionId = versionWanted;
     if (versionWanted === 'current') {
       const asset = await lepoly.asset(assetId);
       versionId = asset.currentVersion?.id;
-      if (!versionId) throw new ApiError('Lepoly', 404, 'NO_VERSION', 'This model has no current version yet.');
+      if (!versionId) throw new ApiError('lepoly', 404, 'NO_VERSION', 'This model has no current version yet.');
     }
     const base = `/assets/${encodeURIComponent(assetId)}/versions/${encodeURIComponent(versionId)}`;
     let link;
@@ -384,16 +384,16 @@ export function createViewerRoutes({ get }) {
       const name = original?.fileName ?? fileNameFromUrl(original?.url ?? '', '');
       if (!original?.url || !(viewable(name) || packedGlb(name))) {
         throw new ApiError(
-          'Lepoly',
+          'lepoly',
           409,
           'EXPORT_NOT_READY',
-          `Lepoly hasn’t made a GLB of this version yet, and its original${name ? ` (${extname(name)})` : ''} can’t be shown here. In the Lepoly tab, open the model and use Get GLB on this version, then view it again.`,
+          `lepoly hasn’t made a GLB of this version yet, and its original${name ? ` (${extname(name)})` : ''} can’t be shown here. In the lepoly tab, open the model and use Get GLB on this version, then view it again.`,
         );
       }
       link = original;
       kind = 'original';
     }
-    if (!link?.url) throw new ApiError('Lepoly', 502, 'NO_DOWNLOAD', 'Lepoly gave no download link for this version.');
+    if (!link?.url) throw new ApiError('lepoly', 502, 'NO_DOWNLOAD', 'lepoly gave no download link for this version.');
     const controller = new AbortController();
     res.on('close', () => !res.writableFinished && controller.abort());
     let upstream;
@@ -401,9 +401,9 @@ export function createViewerRoutes({ get }) {
       upstream = await fetch(link.url, { signal: controller.signal });
     } catch (error) {
       if (controller.signal.aborted) return;
-      throw new ApiError('Lepoly storage', 0, 'NETWORK_ERROR', `Could not reach Lepoly’s storage: ${error.cause?.code ?? error.message}`);
+      throw new ApiError('lepoly storage', 0, 'NETWORK_ERROR', `Could not reach lepoly’s storage: ${error.cause?.code ?? error.message}`);
     }
-    if (!upstream.ok || !upstream.body) throw new ApiError('Lepoly storage', upstream.status, `HTTP_${upstream.status}`, `Lepoly’s storage refused the download (${upstream.status}).`);
+    if (!upstream.ok || !upstream.body) throw new ApiError('lepoly storage', upstream.status, `HTTP_${upstream.status}`, `lepoly’s storage refused the download (${upstream.status}).`);
     let name = link.fileName ?? fileNameFromUrl(link.url, kind === 'glb' ? 'model.glb' : 'model');
     let body = Readable.fromWeb(upstream.body);
     let length = Number(upstream.headers.get('content-length')) || link.sizeBytes || 0;
@@ -413,7 +413,7 @@ export function createViewerRoutes({ get }) {
       const entry = await openZipEntry(body);
       if (!viewable(entry.name)) {
         body.destroy();
-        throw new ApiError('Lepoly', 409, 'EXPORT_NOT_READY', `Lepoly hasn’t made a GLB of this version yet, and its original holds ${entry.name}, which can’t be shown here. In the Lepoly tab, open the model and use Get GLB on this version, then view it again.`);
+        throw new ApiError('lepoly', 409, 'EXPORT_NOT_READY', `lepoly hasn’t made a GLB of this version yet, and its original holds ${entry.name}, which can’t be shown here. In the lepoly tab, open the model and use Get GLB on this version, then view it again.`);
       }
       name = entry.name;
       body = entry.stream;
@@ -468,7 +468,7 @@ export function createViewerRoutes({ get }) {
         if (kind === 'sketchfab') await viewSketchfab(res, a.toLowerCase());
         else await viewManifestFile(res, a.toLowerCase(), kind);
       } else if (kind === 'lepoly' && parts.length === 3) {
-        if (!LEPOLY_ID.test(a) || !(LEPOLY_ID.test(b) || b === 'current')) throw new ApiError('app', 400, 'BAD_ID', 'That is not a Lepoly asset or version id.');
+        if (!LEPOLY_ID.test(a) || !(LEPOLY_ID.test(b) || b === 'current')) throw new ApiError('app', 400, 'BAD_ID', 'That is not a lepoly asset or version id.');
         await viewLepoly(req, res, a, b);
       } else {
         throw new ApiError('app', 404, 'NOT_FOUND', 'No such model source.');

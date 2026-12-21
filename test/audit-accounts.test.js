@@ -58,7 +58,7 @@ test('darwin: a key too long for one `security -i` line is refused, not saved cu
 });
 
 test('the start-up line names saved accounts by platform and name', () => {
-  assert.equal(savedNames([{ id: 'acct-aaaaaa', provider: 'sketchfab', label: 'Studio' }, { id: 'acct-bbbbbb', provider: 'lepoly', label: null }], PROVIDERS), 'Sketchfab (Studio), Lepoly');
+  assert.equal(savedNames([{ id: 'acct-aaaaaa', provider: 'sketchfab', label: 'Studio' }, { id: 'acct-bbbbbb', provider: 'lepoly', label: null }], PROVIDERS), 'Sketchfab (Studio), lepoly');
 });
 
 // ---- through the app's routes --------------------------------------------------------------------

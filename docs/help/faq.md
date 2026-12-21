@@ -44,7 +44,7 @@ No. The app copies your own models only. Sketchfab's API doesn't offer purchases
 
 ## Which pairs work?
 
-Any source to any destination that takes uploads. Sketchfab, Lepoly, Scenario, echo3D, Autodesk Platform Services, Hugging Face, Cesium ion, Google Drive, Dropbox, Unity Asset Manager, Thingiverse, MyMiniFactory, a local folder and S3-compatible storage work in every direction. Some can only be read: Polycam, Meshy, Tripo and Hyper3D Rodin, because their APIs can't take finished models; Fab, because it has no API; and a `.zip`. CGTrader can only be written to. Sketchfab → Sketchfab isn't offered, because it would only duplicate the account. Sketchfab → Lepoly is the most complete pair: it also optimizes, sends full quality later and checks your Lepoly plan in detail. See [what moves](/help/what-moves).
+Any source to any destination that takes uploads. Sketchfab, lepoly, Scenario, echo3D, Autodesk Platform Services, Hugging Face, Cesium ion, Google Drive, Dropbox, Unity Asset Manager, Thingiverse, MyMiniFactory, a local folder and S3-compatible storage work in every direction. Some can only be read: Polycam, Meshy, Tripo and Hyper3D Rodin, because their APIs can't take finished models; Fab, because it has no API; and a `.zip`. CGTrader can only be written to. Sketchfab → Sketchfab isn't offered, because it would only duplicate the account. Sketchfab → lepoly is the most complete pair: it also optimizes, sends full quality later and checks your lepoly plan in detail. See [what moves](/help/what-moves).
 
 ## Which models are copied from Scenario, Polycam and echo3D?
 
@@ -78,11 +78,11 @@ No. New Thingiverse things stay unpublished unless you pass `--publish` on the c
 
 ## Have all the platforms been tried on real accounts?
 
-Only **Sketchfab** and **Lepoly** have been tried with real accounts. Every other platform (local folders, S3-compatible storage, Scenario, Polycam, echo3D, Fab, CGTrader, Autodesk Platform Services, Hugging Face, Cesium ion, Meshy, Tripo, Rodin, Google Drive, Dropbox, Unity Asset Manager, Thingiverse and MyMiniFactory) passes automated tests built from its API documentation, but hasn't been run against a real account yet. For those, start with a practice run, then copy one model and check it.
+Only **Sketchfab** and **lepoly** have been tried with real accounts. Every other platform (local folders, S3-compatible storage, Scenario, Polycam, echo3D, Fab, CGTrader, Autodesk Platform Services, Hugging Face, Cesium ion, Meshy, Tripo, Rodin, Google Drive, Dropbox, Unity Asset Manager, Thingiverse and MyMiniFactory) passes automated tests built from its API documentation, but hasn't been run against a real account yet. For those, start with a practice run, then copy one model and check it.
 
 ## What happens to tags and licenses?
 
-They travel wherever the destination has a place for them. Lepoly has no tag field, so tags, categories and the license go into the description, where Lepoly's search reads them. Folder destinations keep everything in `model.json`. A line at the end of the description says where the model came from, and is read back if the model moves again.
+They travel wherever the destination has a place for them. lepoly has no tag field, so tags, categories and the license go into the description, where lepoly's search reads them. Folder destinations keep everything in `model.json`. A line at the end of the description says where the model came from, and is read back if the model moves again.
 
 ## What if I close the browser?
 
@@ -90,7 +90,7 @@ The program in the terminal does the work; the page only shows it. Open the page
 
 ## What if I stop the program?
 
-If a Sketchfab model was made downloadable for the copy, it is switched back first (or at the next start, if the program couldn't: see [above](#can-it-copy-models-sketchfab-wont-let-me-download)). Run it again: models that arrived are skipped after checking they are still there, and the rest carry on. Where the destination supports it (Lepoly's uploads use idempotency keys), a retry can't create a duplicate.
+If a Sketchfab model was made downloadable for the copy, it is switched back first (or at the next start, if the program couldn't: see [above](#can-it-copy-models-sketchfab-wont-let-me-download)). Run it again: models that arrived are skipped after checking they are still there, and the rest carry on. Where the destination supports it (lepoly's uploads use idempotency keys), a retry can't create a duplicate.
 
 ## Can I run two copies at once?
 
@@ -106,7 +106,7 @@ Yes. **Try a practice run** on the Check step, or `--dry-run` in the terminal, l
 
 ## Where do the copies go?
 
-Only where you send them. For Sketchfab → Lepoly, a local copy of each file is also kept in the export folder unless you turn **Keep a copy** off.
+Only where you send them. For Sketchfab → lepoly, a local copy of each file is also kept in the export folder unless you turn **Keep a copy** off.
 
 ## How does it know what I already copied?
 
@@ -114,7 +114,7 @@ Two ways. It keeps a record of every copy in one place on this computer (`~/Libr
 
 ## Is it made by any of these platforms?
 
-No. It isn't affiliated with, endorsed by or sponsored by Sketchfab, Epic Games (Fab), Lepoly, Scenario, Polycam, echo3D, CGTrader, Autodesk, Hugging Face, Cesium, Meshy, Tripo, Hyper3D (Rodin), Google, Dropbox, Unity, Thingiverse, MyMiniFactory, Amazon Web Services, Cloudflare, Backblaze or MinIO. All product names and trademarks belong to their owners and are used only to say which platforms the app works with.
+No. It isn't affiliated with, endorsed by or sponsored by Sketchfab, Epic Games (Fab), lepoly, Scenario, Polycam, echo3D, CGTrader, Autodesk, Hugging Face, Cesium, Meshy, Tripo, Hyper3D (Rodin), Google, Dropbox, Unity, Thingiverse, MyMiniFactory, Amazon Web Services, Cloudflare, Backblaze or MinIO. All product names and trademarks belong to their owners and are used only to say which platforms the app works with.
 
 ## Where are the security questions and fixes?
 

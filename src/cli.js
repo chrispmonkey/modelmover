@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Christopher Price
-// The command line for any pair but Sketchfab → Lepoly (that one keeps the migrator in bin/).
+// The command line for any pair but Sketchfab → lepoly (that one keeps the migrator in bin/).
 // Pure helpers first (tested on their own), then the commands, which print and set the exit code.
 import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -26,7 +26,7 @@ export const LEGACY = { from: 'sketchfab', to: 'lepoly' };
 
 /** The pair the options name, checked against what each provider can be. */
 export function pickPair(args, { listing = false } = {}) {
-  // With neither --from nor --to, the original pair (Sketchfab → Lepoly), so older scripts keep
+  // With neither --from nor --to, the original pair (Sketchfab → lepoly), so older scripts keep
   // working. With only one, the other isn't guessed: copying somewhere unasked is worse than asking.
   // `list` reads the source only, so --from alone is enough there.
   if ((args.from === undefined) !== (args.to === undefined) && !(listing && args.to === undefined)) {
@@ -519,7 +519,7 @@ export async function prepareTransfer(pair, args, { env = process.env, log, reco
   if (pair.to === 'lepoly') {
     // The library is resolved before the plan is read, which needs it.
     const probe = await connected('destination', 'lepoly', { ...configs.destination, checkPlan: false });
-    if (probe.account?.canUpload === false) throw new UsageError('This Lepoly key can only read. Create a key with the edit or manage preset to copy into Lepoly.');
+    if (probe.account?.canUpload === false) throw new UsageError('This lepoly key can only read. Create a key with the edit or manage preset to copy into lepoly.');
     library = await lepolyLibrary(probe, args.library, dryRun, log);
     if (library.id) configs.destination.libraryId = library.id;
   }
@@ -540,7 +540,7 @@ export async function prepareTransfer(pair, args, { env = process.env, log, reco
   return { source, destination, library, models, transfer, options, dryRun };
 }
 
-/** `migrate` for any pair but Sketchfab → Lepoly. Resolves with the exit code. */
+/** `migrate` for any pair but Sketchfab → lepoly. Resolves with the exit code. */
 export async function runTransfer(pair, args, env = process.env, { recordsDir = null, legacyDirs = [] } = {}) {
   const prepared = await prepareTransfer(pair, args, { env, recordsDir, legacyDirs });
   const { source, destination, library, models, transfer, options, dryRun } = prepared;

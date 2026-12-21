@@ -1,4 +1,4 @@
-// The Lepoly library's catalog (web/library-catalog.js): an API asset as a card, the filters and their
+// The lepoly library's catalog (web/library-catalog.js): an API asset as a card, the filters and their
 // counts, the sorts, and how the list's headers map onto them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,11 +34,11 @@ const asset = (id, over = {}) => ({
 });
 const f = (over = {}) => ({ ...DEFAULT_FILTERS, ...over });
 
-test('library: a version’s format, from Lepoly or else the file name', () => {
+test('library: a version’s format, from lepoly or else the file name', () => {
   assert.equal(formatOf({ original: { format: 'glb' } }), 'GLB');
   assert.equal(formatOf({ original: { format: '.usdz' } }), 'USDZ');
   assert.equal(formatOf({ original: { fileName: 'chair.FBX' } }), 'FBX');
-  assert.equal(formatOf({ original: { fileName: 'cube.glb.zip' } }), 'GLB'); // Lepoly zips an original that wasn't an archive
+  assert.equal(formatOf({ original: { fileName: 'cube.glb.zip' } }), 'GLB'); // lepoly zips an original that wasn't an archive
   assert.equal(formatOf({ original: {} }), null);
   assert.equal(formatOf(null), null);
 });
@@ -68,7 +68,7 @@ test('library: an API asset as a card uses only what the API gave', () => {
   assert.equal(hit.matchedBy, 'semantic');
 });
 
-test('library: filters combine with the search, and the search takes Lepoly’s own hits', () => {
+test('library: filters combine with the search, and the search takes lepoly’s own hits', () => {
   const cards = [
     asCard(asset('1', { name: 'Red chair' })),
     asCard(asset('2', { name: 'Blue lamp', currentVersion: { number: 3, processing: 'failed', original: { format: 'fbx', sizeBytes: 80 * MB } }, updatedAt: daysAgo(400) })),
@@ -100,7 +100,7 @@ test('library: filters combine with the search, and the search takes Lepoly’s 
   assert.equal(filtered(f({ format: 'GLB' })), true);
 });
 
-test('library: chip counts follow the other filters; drafts only when Lepoly says', () => {
+test('library: chip counts follow the other filters; drafts only when lepoly says', () => {
   const cards = [
     asCard(asset('1')),
     asCard(asset('2', { currentVersion: { number: 1, processing: 'failed', original: { format: 'fbx' } } })),
@@ -119,7 +119,7 @@ test('library: chip counts follow the other filters; drafts only when Lepoly say
   assert.deepEqual(formatCounts(cards), [{ format: 'FBX', n: 1 }, { format: 'GLB', n: 2 }].sort((a, b) => b.n - a.n));
 });
 
-test('library: sorts, with unknown sizes and faces last either way, and ties in Lepoly’s order', () => {
+test('library: sorts, with unknown sizes and faces last either way, and ties in lepoly’s order', () => {
   const cards = [
     asCard(asset('a', { name: 'Model 10', createdAt: daysAgo(5), updatedAt: daysAgo(5) })),
     asCard(asset('b', { name: 'model 2', createdAt: daysAgo(50), updatedAt: daysAgo(1), currentVersion: { number: 2, original: { sizeBytes: 9 * MB }, stats: { triangles: 50 } } })),

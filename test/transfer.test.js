@@ -1,4 +1,4 @@
-// The generic transfer pipeline end to end against the fakes: Lepoly → Local, Local → Sketchfab,
+// The generic transfer pipeline end to end against the fakes: lepoly → Local, Local → Sketchfab,
 // Local → S3 with multipart and back, resuming an interrupted run, retrying only what failed, the
 // ownership guard and the dry-run report.
 import { test, before, after } from 'node:test';
@@ -40,7 +40,7 @@ async function localSource(name) {
   return provider;
 }
 
-test('Lepoly → Local: files unpacked and decoded, metadata and collections kept', async () => {
+test('lepoly → Local: files unpacked and decoded, metadata and collections kept', async () => {
   const from = createProvider('lepoly', { key: 'k', base: `${fakes.base}/lp` });
   const to = createProvider('local', { path: join(root, 'from-lepoly') });
   await Promise.all([from.connect(), to.connect()]);
@@ -187,7 +187,7 @@ test('only the owner’s models move', async () => {
   assert.equal(transfer.items.values().next().value.error.code, 'NOT_OWNER');
 });
 
-test('Sketchfab → Lepoly through the generic pipeline', async () => {
+test('Sketchfab → lepoly through the generic pipeline', async () => {
   const from = createProvider('sketchfab', { token: 'sf-token', base: `${fakes.base}/sf` });
   const to = createProvider('lepoly', { key: 'k', base: `${fakes.base}/lp`, libraryId: 'DEST' });
   await Promise.all([from.connect(), to.connect()]);

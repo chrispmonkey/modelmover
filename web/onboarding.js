@@ -21,7 +21,7 @@ export const STEPS = [
 ];
 
 // The names docs/platforms.md gives each platform in its pair headings (for links into it).
-const DOC_NAMES = { sketchfab: 'Sketchfab', lepoly: 'Lepoly', local: 'Local folder', s3: 'S3 / R2 / B2' };
+const DOC_NAMES = { sketchfab: 'Sketchfab', lepoly: 'lepoly', local: 'Local folder', s3: 'S3 / R2 / B2' };
 export const pairAnchor = (from, to) => (from === to ? null : slugify(`${DOC_NAMES[from]} → ${DOC_NAMES[to]}`));
 
 /**

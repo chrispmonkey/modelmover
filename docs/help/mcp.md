@@ -95,7 +95,7 @@ The server keeps its record of what went where in the same place as the app and 
 
 ## Settings
 
-Anything besides keys, such as a folder, a bucket, a repo or a Lepoly library, goes in the tool's `settings`, named as on the command line without `--`: `{"to-dir": "~/backup"}`, `{"hf-repo": "you/3d-models"}`, `{"library": "imports"}`. The assistant sees the full list in each tool's description.
+Anything besides keys, such as a folder, a bucket, a repo or a lepoly library, goes in the tool's `settings`, named as on the command line without `--`: `{"to-dir": "~/backup"}`, `{"hf-repo": "you/3d-models"}`, `{"library": "imports"}`. The assistant sees the full list in each tool's description.
 
 ## A model's Sketchfab look
 

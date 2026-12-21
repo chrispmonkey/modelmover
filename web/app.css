@@ -2,7 +2,7 @@
 /* Model Mover
    Concept: every model is a parcel with a visible route. The relay track (download · upload · process)
    is the one signature, on each card and on the total, nowhere else.
-   Colour: one warm studio-grey family; Lepoly orange only for the primary action and work in flight;
+   Colour: one warm studio-grey family; lepoly orange only for the primary action and work in flight;
    ink for what has landed. */
 
 :root {
@@ -16,7 +16,7 @@
   --line: oklch(0.215 0.006 70 / 0.1);
   --fill: oklch(0.215 0.006 70 / 0.06);
   --fill-2: oklch(0.215 0.006 70 / 0.11);
-  --accent: oklch(0.69 0.205 42); /* Lepoly orange, #FF6207 */
+  --accent: oklch(0.69 0.205 42); /* lepoly orange, #FF6207 */
   --accent-press: oklch(0.64 0.2 40);
   --on-accent: oklch(0.2 0.01 50);
   --accent-text: oklch(0.53 0.17 40);
@@ -1239,6 +1239,8 @@ button, .btn, .tab, .chip, .dd { white-space: nowrap; }
 .acct-list { overflow-y: auto; overscroll-behavior: contain; }
 .acct-group-title { padding: 10px 10px 4px; color: var(--ink-3); font-size: 11px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; }
 .acct-recent { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 6px; }
+/* A name written in lowercase (lepoly, echo3D) stays that way. */
+.acct-group-title.keep-case { text-transform: none; letter-spacing: 0.02em; }
 .acct-recent .acct-group-title { flex-basis: 100%; }
 .acct-opt { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 10px; border-radius: 8px; cursor: pointer; }
 .acct-opt .route-mono { width: 28px; height: 28px; }

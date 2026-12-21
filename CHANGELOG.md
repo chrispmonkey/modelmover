@@ -4,7 +4,7 @@
 
 ### Added
 - **Already copied is remembered, and found.** The records of what was copied now live in one place per user (`~/Library/Application Support/Model Mover/records` on a Mac, `%APPDATA%\Model Mover\records` on Windows, `~/.local/state/modelmover/records` on Linux; `MODELMOVER_STATE_DIR` moves it), keyed by source account, destination account and library, with no keys. They used to sit in the export folder next to wherever the app was started, so starting it from another folder, or with another `--out`, began from nothing. Records found in old export folders (where the app was started, your home, Downloads, Desktop, Documents) are brought in once. The app, the command line and the MCP server share them, so what one copied the others skip.
-- **Looks at the destination.** When the catalog opens the app lists the destination ("Checking what's already in Lepoly…", stoppable, kept for ten minutes, **Re-check**). A copy that names its source (the *Imported from* footer, a Lepoly version note, a folder's `model.json`, echo3D's metadata) is **Already in**; one with the same name, and the same size within 5 % where both are known, is **Probably in**, with the copy's name and link. Both start unchecked, have their own filter, and can be confirmed (**Same model**) or dismissed (**Not the same**, remembered). The command line's practice run and copy say the same and leave them out unless `--copy-again` (`--no-check` skips the look); MCP's `list_models` (with `to`), `plan_copy` and `start_copy` report `copied` with the destination's id, and take `copy_again`.
+- **Looks at the destination.** When the catalog opens the app lists the destination ("Checking what's already in lepoly…", stoppable, kept for ten minutes, **Re-check**). A copy that names its source (the *Imported from* footer, a lepoly version note, a folder's `model.json`, echo3D's metadata) is **Already in**; one with the same name, and the same size within 5 % where both are known, is **Probably in**, with the copy's name and link. Both start unchecked, have their own filter, and can be confirmed (**Same model**) or dismissed (**Not the same**, remembered). The command line's practice run and copy say the same and leave them out unless `--copy-again` (`--no-check` skips the look); MCP's `list_models` (with `to`), `plan_copy` and `start_copy` report `copied` with the destination's id, and take `copy_again`.
 - The record of models made downloadable for a moment (`download-window.json`) moved to the same per-user folder, so a crash is switched back whatever folder or `--out` the next start uses. A journal an earlier version left in an export folder is adopted at start-up (once, and again only if it changes), one entry per model; each entry names its Sketchfab account and only that account switches it back. `sketchfab-changes.csv`/`.json` are still written to the export folder.
 - Copies to echo3D now carry `sourceProvider`, `sourceId` and `sourceUrl` metadata keys, so they can be recognized later.
 - **Beta: Make them downloadable just for this copy, then switch back.** Copies from Sketchfab can include your models whose downloads are off (on a Basic plan, Sketchfab won't hand out their files otherwise). Each selected model is made downloadable just before its own download and switched back right after, one at a time, then read again to check. The app shows how long each was downloadable and ends with "N switched back, 0 left downloadable". Off by default and asked for each copy, with a confirmation that names the count: the app's checkbox, `--temporarily-downloadable` on the command line, `temporarily_downloadable` for `plan_copy` and `start_copy` (MCP). Only published, public, unpriced models you own are switched, while a view-only credit is left; models with no license are lent CC BY-NC-ND for the moment. A record with no key (`download-window.json`) lets pause, stop, Ctrl+C, closing the app and a crash all end with the model switched back, at the latest the next time the app, the command line or the MCP server starts with your Sketchfab account; `modelmover restore-downloads` and the MCP tool `restore_downloads` do it on request. "A copy, not a move" now says "unless you turn on …" wherever it is promised.
@@ -17,17 +17,17 @@
 - A catalog left open while the app restarted stopped updating silently; it now says to open the new link from the terminal.
 - The catalog said "Everything is selected" alongside "N are already in … and start unchecked"; it now says everything not yet copied is selected.
 - The route bar printed "null" next to Continue when the route wasn't changing.
-- `modelmover list --from sketchfab` asked for the Lepoly key too; it now needs only Sketchfab's.
+- `modelmover list --from sketchfab` asked for the lepoly key too; it now needs only Sketchfab's.
 - `--source-account` on a folder said no account was saved; it now says a folder needs no keys. `list_platforms` (MCP) no longer says a folder's keys come from the environment.
 - `modelmover keys rename` with a platform renamed whichever of its accounts came first; it now takes an id or a name and refuses one that matches several. `keys forget` also takes a name. A wrong `keys` command is refused before the keychain is opened. `keys list` shows who each account is and when the environment overrides it.
 - The Node.js version check now runs before any other module loads (they were static imports, loaded first).
 - The command line hides keys, saved ones included, from its error messages, as the MCP server does. A keychain whose list can't be read is now reported, not skipped silently.
 - The CLI reference's Sketchfab → S3 and → CGTrader examples gave `--to` without `--from`, which is refused; it now lists the `keys` commands, `--source-account`, `--destination-account`, `--no-keychain` and the other variables. The CLI and MCP tests no longer read the keychain of the person running them.
-- The header's Lepoly library tab showed for every pair. It now shows only when you have a Lepoly account (as the source, the destination or simply held), named after the account (**Library · name**) when you have several; if it goes while you are on it, the app goes back to Copy.
-- Pairs other than Sketchfab → Lepoly no longer fall back to saying "Sketchfab" or "Lepoly": a blocked copy, the progress and status lines ("Copying", "the copy continues") and the empty library name the platforms in use.
-- Lepoly → Lepoly: viewing the original opened the destination account's asset; each side now uses its own account.
-- On the command line, `--from` without `--to` (or the reverse) no longer quietly picks Lepoly or Sketchfab for the other side; with neither, Sketchfab → Lepoly is still used, and a missing key now says to give `--from` and `--to`.
-- The viewer's loading bar no longer starts over with each chunk received, and zipped Lepoly versions show how much is left.
+- The header's lepoly library tab showed for every pair. It now shows only when you have a lepoly account (as the source, the destination or simply held), named after the account (**Library · name**) when you have several; if it goes while you are on it, the app goes back to Copy.
+- Pairs other than Sketchfab → lepoly no longer fall back to saying "Sketchfab" or "lepoly": a blocked copy, the progress and status lines ("Copying", "the copy continues") and the empty library name the platforms in use.
+- lepoly → lepoly: viewing the original opened the destination account's asset; each side now uses its own account.
+- On the command line, `--from` without `--to` (or the reverse) no longer quietly picks lepoly or Sketchfab for the other side; with neither, Sketchfab → lepoly is still used, and a missing key now says to give `--from` and `--to`.
+- The viewer's loading bar no longer starts over with each chunk received, and zipped lepoly versions show how much is left.
 - The Sketchfab client only follows a next-page link on Sketchfab's own API host, since the token goes with it.
 - The destination panel showed the word "null" for destinations with no extra options, such as a folder, a bucket or Google Drive.
 
@@ -39,7 +39,7 @@
 - The not-affiliated notice in the README, FAQ and NOTICE names every platform.
 
 ### Added
-- The Lepoly library browses like the Copy tab: a sticky toolbar with search and filters (state, format, size, last updated, versions) that combine with the collection picked, a sort menu shared with the list's column headers, Grid | List, a real list with version, format, size, faces, collections and update date, and pages of 24–200 with selection across pages ("Select all N", "Select this page", "N hidden by filters · Show", Shift-click and Shift+Space ranges). Adding to a collection, taking out and deleting act on the whole selection. The app reads up to 5,000 models of a library at once, then offers the rest. The controls are shared with the Copy tab (`web/catalog-ui.js`).
+- The lepoly library browses like the Copy tab: a sticky toolbar with search and filters (state, format, size, last updated, versions) that combine with the collection picked, a sort menu shared with the list's column headers, Grid | List, a real list with version, format, size, faces, collections and update date, and pages of 24–200 with selection across pages ("Select all N", "Select this page", "N hidden by filters · Show", Shift-click and Shift+Space ranges). Adding to a collection, taking out and deleting act on the whole selection. The app reads up to 5,000 models of a library at once, then offers the rest. The controls are shared with the Copy tab (`web/catalog-ui.js`).
 - Help: **Security questions** (keys, encryption, the session link, other sites and programs, MCP, forgetting keys, environment vs saved keys), and a symptoms, causes and fixes table in **Troubleshooting**. Both are linked from the FAQ and the README.
 - **Remember on this computer** (off by default): a key is saved in the macOS Keychain, Windows Credential Manager or Linux Secret Service once its connection works, and is ready next time in the app, the command line and the MCP server. Environment variables win. The key reaches the keychain tool on standard input, never on a command line. `modelmover keys list | rename | forget | forget-all`, `--no-keychain`, `MODELMOVER_NO_KEYCHAIN=1`.
 - Several accounts per platform, saved separately with names you can change; `/api/accounts` lists them (never their keys), and saves, renames, forgets and uses them.
@@ -65,7 +65,7 @@
 - **Google Drive** and **Dropbox** as sources and destinations: one folder per model with a `model.json`, resumable or session uploads for large files, and credentials you make and paste in. Replaced files go to the Drive trash or Dropbox's Deleted files, never a permanent delete. Set `GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET` and `GDRIVE_REFRESH_TOKEN`, or `DROPBOX_REFRESH_TOKEN`, `DROPBOX_APP_KEY` and `DROPBOX_APP_SECRET` (or `DROPBOX_ACCESS_TOKEN`), with `--gdrive-folder` or `--dropbox-path`.
 - **Unity Asset Manager** as a source and a destination: a project's 3D Model assets, with their names, descriptions, tags and collections (by path). Set `UNITY_KEY_ID`, `UNITY_SECRET_KEY` and `UNITY_ORGANIZATION_ID`, plus `--unity-project` when the service account reaches several projects.
 - **Thingiverse** and **MyMiniFactory** as sources and destinations: your own things or objects with every file, tags, license and image. New Thingiverse things stay unpublished unless you pass `--publish`; new MyMiniFactory objects are private. Set `THINGIVERSE_TOKEN` or `MYMINIFACTORY_TOKEN`.
-- Only Sketchfab and Lepoly have been tried with real accounts. Every other platform has automated tests only (against fake servers, or real files on disk for local folders and Fab): start with `--dry-run`, then one model. The README's "What has been tested" table lists each one.
+- Only Sketchfab and lepoly have been tried with real accounts. Every other platform has automated tests only (against fake servers, or real files on disk for local folders and Fab): start with `--dry-run`, then one model. The README's "What has been tested" table lists each one.
 
 ### Changed
 - Copies and records go to `./modelmover-export` by default. If a `./sketchfab-export` from 1.0 is already there, it keeps being used so runs resume.
@@ -74,13 +74,13 @@
 
 ## 1.1.0
 
-The project is now called **Model Mover** (`modelmover`), since it copies between any of its platforms, not only from Sketchfab to Lepoly.
+The project is now called **Model Mover** (`modelmover`), since it copies between any of its platforms, not only from Sketchfab to lepoly.
 
 ### Changed
 - The repository moved to `chrispmonkey/modelmover`. Old links and git remotes redirect.
 - The command is `modelmover`. `sketchfab-to-lepoly` still works as an alias.
 - The app's header and page titles say Model Mover.
-- Uploads now report `modelmover` as their source to Sketchfab and Lepoly. Uploads made by 1.0 are still recognised as this tool's.
+- Uploads now report `modelmover` as their source to Sketchfab and lepoly. Uploads made by 1.0 are still recognised as this tool's.
 - CSV downloads are named `modelmover-manifest.csv` and `modelmover-transfers.csv`.
 
 ### Unchanged on purpose
@@ -88,11 +88,11 @@ The project is now called **Model Mover** (`modelmover`), since it copies betwee
 
 ## 1.0.0
 
-The first stable release. The tool now copies models between Sketchfab, Lepoly, local folders and S3-compatible storage (AWS S3, Cloudflare R2, Backblaze B2, MinIO). Sketchfab → Lepoly stays the default and the flagship.
+The first stable release. The tool now copies models between Sketchfab, lepoly, local folders and S3-compatible storage (AWS S3, Cloudflare R2, Backblaze B2, MinIO). Sketchfab → lepoly stays the default and the flagship.
 
 ### Added
 
-- **Any source to any destination.** Provider adapters for Sketchfab, Lepoly, local folders (and `.zip` files to read) and S3-compatible buckets. A resumable queue copies between any pair, with pause, resume, stop and retry of failed models only. Records can be exported as CSV.
+- **Any source to any destination.** Provider adapters for Sketchfab, lepoly, local folders (and `.zip` files to read) and S3-compatible buckets. A resumable queue copies between any pair, with pause, resume, stop and retry of failed models only. Records can be exported as CSV.
 - **Onboarding.** A six-step first run:
   1. Where models come from.
   2. Where they go.
@@ -124,4 +124,4 @@ The first stable release. The tool now copies models between Sketchfab, Lepoly, 
 
 ### Unchanged
 
-- Sketchfab → Lepoly still runs on the original migrator. It keeps its plan checks, the "optimized now, full quality later" option, `upgrade` and `remove`.
+- Sketchfab → lepoly still runs on the original migrator. It keeps its plan checks, the "optimized now, full quality later" option, `upgrade` and `remove`.

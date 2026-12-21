@@ -201,7 +201,7 @@ function switcher(side, ctx, pairs) {
     const group = (title, children, cls = '') => {
       if (!children.length) return null;
       const id = `${listId}-g${++n}`;
-      return h('div', { class: `acct-group ${cls}`.trim(), role: 'group', 'aria-labelledby': id }, h('div', { class: 'acct-group-title', id, text: title }), ...children);
+      return h('div', { class: `acct-group ${cls}`.trim(), role: 'group', 'aria-labelledby': id }, h('div', { class: /^[a-z]/.test(title) ? 'acct-group-title keep-case' : 'acct-group-title', id, text: title }), ...children);
     };
 
     function render() {

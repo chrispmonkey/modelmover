@@ -2,12 +2,12 @@
 
 ## Everything runs on your computer
 
-The app is a small program on this computer and a page in your browser. There is no server of ours in between: the program talks to the platforms you connect (Sketchfab, Lepoly, CGTrader, Hugging Face, Google Drive and the rest) or your storage directly, and to nothing else.
+The app is a small program on this computer and a page in your browser. There is no server of ours in between: the program talks to the platforms you connect (Sketchfab, lepoly, CGTrader, Hugging Face, Google Drive and the rest) or your storage directly, and to nothing else.
 
 ## Your keys never leave this machine
 
 - Tokens and keys are held **in the program's memory only**. They are never written to a file, never sent back to the page, and forgotten when you disconnect or stop the program, unless you tick **Remember on this computer**: then, once the connection works, they are saved in the operating system's keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service), handed to its tool on standard input rather than on a command line, and listed by name only. [Keeping your keys](/help/keys#remember-on-this-computer) has the details.
-- They go only to the service they belong to: the Sketchfab token to Sketchfab, the Lepoly key to Lepoly, the S3 keys to the endpoint you gave, and so on for every platform. Where a platform hands files over through another store, the key isn't sent on:
+- They go only to the service they belong to: the Sketchfab token to Sketchfab, the lepoly key to lepoly, the S3 keys to the endpoint you gave, and so on for every platform. Where a platform hands files over through another store, the key isn't sent on:
   - Autodesk Platform Services: the client id and secret go to Autodesk; files move through signed links to Autodesk's S3, without the token.
   - Cesium ion: the token goes to ion; uploads use the temporary storage credentials ion gives for each asset.
   - Hugging Face: the token goes to huggingface.co, and is dropped when a download is redirected elsewhere.
@@ -27,7 +27,7 @@ The app is a small program on this computer and a page in your browser. There is
 
 ## The page loads nothing from other sites
 
-The page is served with a strict Content Security Policy: scripts, styles and connections come from this program only. Thumbnails from Sketchfab and Lepoly are the only outside content, and they are pictures. Help articles are rendered by a small renderer that shows any HTML in them as text, and links only to web addresses and to the help itself.
+The page is served with a strict Content Security Policy: scripts, styles and connections come from this program only. Thumbnails from Sketchfab and lepoly are the only outside content, and they are pictures. Help articles are rendered by a small renderer that shows any HTML in them as text, and links only to web addresses and to the help itself.
 
 ## What is written to disk
 
@@ -39,7 +39,7 @@ Nothing at the source is deleted, changed or unpublished, unless you turn on the
 
 Deletions at a destination are limited to:
 
-- ones you ask for in the Lepoly library tab, after a confirmation that names what goes;
+- ones you ask for in the lepoly library tab, after a confirmation that names what goes;
 - files the app itself wrote, when it copies a model again into the same folder of a bucket, repo or drive (S3, Autodesk Platform Services, Hugging Face, Google Drive, Dropbox) and a file from the last copy is no longer part of the model. Google Drive moves them to the trash, and Dropbox keeps them in Deleted files;
 - a half-made item from a copy that failed: a Thingiverse thing whose file didn't upload, or a Cesium ion asset whose upload failed.
 

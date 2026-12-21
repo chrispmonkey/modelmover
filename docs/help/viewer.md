@@ -6,7 +6,7 @@ Open any model in 3D without leaving the app. Nothing is uploaded or changed by 
 
 - **On a model card**, the cube on the picture opens the source model. Once the model has arrived, the button beside it puts the original and the copy side by side, with their cameras linked.
 - **After a move**, **Verify** offers to open a sample of what arrived.
-- **In the Lepoly library tab**, the cube on a card shows the current version; each version in a model's panel has **View in 3D**, and **Compare versions** puts two of them side by side.
+- **In the lepoly library tab**, the cube on a card shows the current version; each version in a model's panel has **View in 3D**, and **Compare versions** puts two of them side by side.
 
 The viewer reads the copy on this computer when there is one. A Sketchfab model not downloaded yet is fetched once and kept, and the move later reuses it. It opens GLB and glTF; other formats (OBJ, FBX, STL and so on) are copied but not shown.
 

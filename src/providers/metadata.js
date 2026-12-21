@@ -23,12 +23,12 @@ export const isSidecar = (json) => Boolean(json?.schema === SIDECAR_SCHEMA || js
 /** Extensions that are a 3D model on their own (a .zip is a packed model). */
 export const MODEL_EXTENSIONS = ['.glb', '.gltf', '.obj', '.fbx', '.stl', '.ply', '.usdz', '.usda', '.usdc', '.blend', '.3mf', '.step', '.stp', '.iges', '.igs', '.dae', '.3ds', '.abc', '.x3d', '.wrl', '.zip'];
 
-export const PLATFORM_NAMES = { sketchfab: 'Sketchfab', lepoly: 'Lepoly', local: 'a local folder', s3: 'S3 storage', scenario: 'Scenario', polycam: 'Polycam', echo3d: 'echo3D', fab: 'Fab', cgtrader: 'CGTrader', aps: 'Autodesk Platform Services', huggingface: 'Hugging Face', cesium: 'Cesium ion', meshy: 'Meshy', tripo: 'Tripo', rodin: 'Hyper3D Rodin', gdrive: 'Google Drive', dropbox: 'Dropbox', unity: 'Unity Asset Manager', thingiverse: 'Thingiverse', myminifactory: 'MyMiniFactory' };
+export const PLATFORM_NAMES = { sketchfab: 'Sketchfab', lepoly: 'lepoly', local: 'a local folder', s3: 'S3 storage', scenario: 'Scenario', polycam: 'Polycam', echo3d: 'echo3D', fab: 'Fab', cgtrader: 'CGTrader', aps: 'Autodesk Platform Services', huggingface: 'Hugging Face', cesium: 'Cesium ion', meshy: 'Meshy', tripo: 'Tripo', rodin: 'Hyper3D Rodin', gdrive: 'Google Drive', dropbox: 'Dropbox', unity: 'Unity Asset Manager', thingiverse: 'Thingiverse', myminifactory: 'MyMiniFactory' };
 
 /**
  * @typedef {object} CanonicalModel
  * @property {string} sourceProvider  provider id ('sketchfab', 'lepoly', 'local', 's3', 'scenario', 'polycam', 'echo3d')
- * @property {string} sourceId        the model's id on its platform (Sketchfab uid, Lepoly asset id, relative path, key)
+ * @property {string} sourceId        the model's id on its platform (Sketchfab uid, lepoly asset id, relative path, key)
  * @property {string} name
  * @property {string} description     the model's own text (a footer this app wrote is parsed out)
  * @property {string[]} tags
@@ -82,7 +82,7 @@ const FOOTER = /\n*\*Imported from ([^*]*)\*\s*$/;
 /**
  * The facts a platform has no field for, as one italic line:
  * "*Imported from [Sketchfab](url) · By Ann · Tags: a, b · Categories: c · License: CC Attribution · NoAI*".
- * Matches the line the Sketchfab → Lepoly migration has always written, so either can read the other.
+ * Matches the line the Sketchfab → lepoly migration has always written, so either can read the other.
  */
 export function footerFacts(model, { include = {} } = {}) {
   const want = { source: true, attribution: true, tags: true, categories: true, license: true, noAI: true, ...include };

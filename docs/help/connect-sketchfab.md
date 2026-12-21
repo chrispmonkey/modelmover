@@ -39,7 +39,7 @@ modelmover migrate --from sketchfab --to local --to-dir ~/sketchfab-backup --dry
 modelmover migrate --from lepoly --to sketchfab --dry-run                              # copying to Sketchfab (--publish, --private)
 ```
 
-Sketchfab → Lepoly is the original pair: `modelmover migrate --from sketchfab --to lepoly --library <name>` (with neither `--from` nor `--to` it is used too, as in 1.0). It doesn't ask before copying.
+Sketchfab → lepoly is the original pair: `modelmover migrate --from sketchfab --to lepoly --library <name>` (with neither `--from` nor `--to` it is used too, as in 1.0). It doesn't ask before copying.
 
 Leave out `--dry-run` to copy. The command asks before copying unless you add `--yes`.
 

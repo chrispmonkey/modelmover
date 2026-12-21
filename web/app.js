@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Christopher Price
 // The browser half. One store, a few render functions, cards built once and updated in place so
-// progress glides instead of flickering. Sketchfab → Lepoly runs on the move's routes (/api/migration,
+// progress glides instead of flickering. Sketchfab → lepoly runs on the move's routes (/api/migration,
 // optimize, full quality later); any other pair on /api/source and /api/transfer, in the same catalog.
 
 import { dropdown } from '/menu.js';
@@ -51,11 +51,12 @@ const state = {
 // ---- the pair -----------------------------------------------------------------------------------
 
 const isTransfer = () => state.session?.pair === 'transfer';
-// How each platform is named in running text ("In Lepoly", "In the folder").
-const SHORT = { sketchfab: 'Sketchfab', lepoly: 'Lepoly', local: 'the folder', s3: 'the bucket', scenario: 'Scenario', polycam: 'Polycam', echo3d: 'echo3D', fab: 'the Fab folder', cgtrader: 'CGTrader', aps: 'APS', huggingface: 'the repo', cesium: 'Cesium ion', meshy: 'Meshy', tripo: 'Tripo', rodin: 'Rodin', gdrive: 'Google Drive', dropbox: 'Dropbox', unity: 'Unity', thingiverse: 'Thingiverse', myminifactory: 'MyMiniFactory' };
+// How each platform is named in running text ("In lepoly", "In the folder").
+const SHORT = { sketchfab: 'Sketchfab', lepoly: 'lepoly', local: 'the folder', s3: 'the bucket', scenario: 'Scenario', polycam: 'Polycam', echo3d: 'echo3D', fab: 'the Fab folder', cgtrader: 'CGTrader', aps: 'APS', huggingface: 'the repo', cesium: 'Cesium ion', meshy: 'Meshy', tripo: 'Tripo', rodin: 'Rodin', gdrive: 'Google Drive', dropbox: 'Dropbox', unity: 'Unity', thingiverse: 'Thingiverse', myminifactory: 'MyMiniFactory' };
 const src = () => ({ local: 'the source folder', s3: 'the source bucket', fab: 'the Fab export folder', gdrive: 'the source Drive folder', dropbox: 'the source Dropbox folder' })[state.session?.source?.provider] ?? SHORT[state.session?.source?.provider] ?? state.session?.source?.name ?? 'the source';
 const dst = () => SHORT[state.session?.destination?.provider] ?? state.session?.destination?.name ?? 'the destination';
-const cap = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+// Starts a sentence with a capital, except a name that is always written in lowercase (lepoly, echo3D).
+const cap = (text) => (/^(lepoly|echo3D)\b/.test(text) ? text : text.charAt(0).toUpperCase() + text.slice(1));
 const destIs = (id) => state.session?.destination?.provider === id;
 const fromSketchfab = () => state.session?.source?.provider === 'sketchfab';
 /**
@@ -70,7 +71,7 @@ function sideLabel(side) {
   const s = state.session?.[side];
   if (!s) return '';
   if (s.provider === 'sketchfab') return `${s.account?.username ?? s.account?.name ?? 'you'} on Sketchfab`;
-  if (s.provider === 'lepoly') return `${s.account?.name ?? 'Lepoly'} on Lepoly`;
+  if (s.provider === 'lepoly') return `${s.account?.name ?? 'lepoly'} on lepoly`;
   if (s.provider === 'scenario') return `${s.account?.name ?? 'project'} on Scenario`;
   if (s.provider === 'polycam') return 'your Polycam workspace';
   if (s.provider === 'echo3d') return `${s.account?.name ?? 'collection'} on echo3D`;
@@ -113,15 +114,15 @@ async function fetchModels() {
 }
 
 const VIEWABLE = new Set(['glb', 'gltf']);
-/** What the 3D viewer can show of a model in a transfer: each side on this computer or in Lepoly. */
+/** What the 3D viewer can show of a model in a transfer: each side on this computer or in lepoly. */
 function transferSources(model, item) {
   const s = state.session;
   const sources = [];
   const landed = item && (item.stage === 'done' || item.stage === 'skipped') ? item.destId ?? item.assetId : model.migrated?.destId;
   if (s.source?.provider === 'local' && VIEWABLE.has(model.format)) sources.push({ id: 'source', label: 'Original', detail: 'In the source folder', url: `/api/transfer/view?side=source&id=${encodeURIComponent(model.uid)}` });
-  if (s.source?.provider === 'lepoly') sources.push({ id: 'source', label: 'Original, in Lepoly', detail: 'The current version', url: `/api/view/lepoly/${encodeURIComponent(model.uid)}/current?side=source` });
+  if (s.source?.provider === 'lepoly') sources.push({ id: 'source', label: 'Original, in lepoly', detail: 'The current version', url: `/api/view/lepoly/${encodeURIComponent(model.uid)}/current?side=source` });
   if (landed && s.destination?.provider === 'local' && VIEWABLE.has(item?.format ?? model.format)) sources.push({ id: 'dest', label: 'The copy', detail: 'In the destination folder', url: `/api/transfer/view?id=${encodeURIComponent(model.uid)}` });
-  if (landed && s.destination?.provider === 'lepoly') sources.push({ id: 'dest', label: 'The copy, in Lepoly', detail: 'The current version', url: `/api/view/lepoly/${encodeURIComponent(landed)}/current?side=destination` });
+  if (landed && s.destination?.provider === 'lepoly') sources.push({ id: 'dest', label: 'The copy, in lepoly', detail: 'The current version', url: `/api/view/lepoly/${encodeURIComponent(landed)}/current?side=destination` });
   return sources;
 }
 const viewSources = (model, item) => (isTransfer() ? transferSources(model, item) : moveSources(model, item));
@@ -197,7 +198,7 @@ function renderAccounts() {
       h('span', { class: 'tab-label', text: label }),
     );
   els.tabs = h('nav', { class: 'tabs', 'aria-label': 'View' }, tab('move', isTransfer() ? 'Copy' : 'Move', ICON_MOVE), s.library ? tab('library', libraryTabLabel(s.library), ICON_LIBRARY) : null);
-  // The Library tab follows the Lepoly account: gone with it (back to Copy), or showing the new one.
+  // The Library tab follows the lepoly account: gone with it (back to Copy), or showing the new one.
   if (state.view === 'library') {
     if (!s.library) queueMicrotask(() => switchView('move'));
     else if (s.library.account !== state.libraryAccount) queueMicrotask(() => switchView('library', true));
@@ -461,7 +462,7 @@ async function switchView(view, again = false) {
   }
   events?.close();
   state.libraryAccount = state.session.library.account;
-  app.replaceChildren(h('p', { class: 'sub', text: 'Opening your Lepoly library…' }));
+  app.replaceChildren(h('p', { class: 'sub', text: 'Opening your lepoly library…' }));
   try {
     const { mountLibrary } = await import('/library.js');
     app.replaceChildren();
@@ -684,13 +685,13 @@ function renderHead() {
         h(
           'div',
           { class: 'explained' },
-          h('p', { class: 'title', text: 'Your Lepoly space is read-only' }),
+          h('p', { class: 'title', text: 'Your lepoly space is read-only' }),
           h('p', { text: stop.text }),
           h(
             'div',
             { class: 'notice-actions' },
             h('a', { class: 'btn', href: state.session.pricingUrl, target: '_blank', rel: 'noreferrer', text: 'Compare plans' }),
-            migrated ? h('button', { class: 'btn', type: 'button', text: `Show the ${plural(migrated, 'model')} in Lepoly`, onclick: () => ((state.have = 'moved'), setAll(false, true), refilter()) }) : null,
+            migrated ? h('button', { class: 'btn', type: 'button', text: `Show the ${plural(migrated, 'model')} in lepoly`, onclick: () => ((state.have = 'moved'), setAll(false, true), refilter()) }) : null,
             h('button', { class: 'btn btn-text', type: 'button', text: 'Check again', onclick: (event) => checkPlanAgain(event.currentTarget) }),
           ),
         ),
@@ -1373,11 +1374,11 @@ function option({ type, name, value, checked, title, detail, badge, onchange }) 
   );
 }
 
-/** The Lepoly library models go into: a dropdown, and a form to make a new one. */
+/** The lepoly library models go into: a dropdown, and a form to make a new one. */
 function librarySection() {
   const libs = state.libraries ?? [];
   const librarySelect = dropdown({
-    label: 'Lepoly library',
+    label: 'lepoly library',
     value: state.options.libraryId,
     text: 'Choose a library',
     options: [
@@ -1498,7 +1499,7 @@ function buildSelectSlip() {
       type: 'checkbox',
       checked: state.options.includeTags,
       title: 'Add tags to descriptions',
-      detail: 'Lepoly has no tag field; its search reads descriptions.',
+      detail: 'lepoly has no tag field; its search reads descriptions.',
       onchange: (event) => (state.options.includeTags = event.target.checked),
     }),
     state.collectionsCount !== 0
@@ -1734,7 +1735,7 @@ const FORMAT_INFO = {
   original: ['Original', 'The file as it was uploaded; a GLB export when there is none.', 'Recommended'],
 };
 
-/** The settings for any pair but Sketchfab → Lepoly. */
+/** The settings for any pair but Sketchfab → lepoly. */
 function buildTransferSlip() {
   const s = state.session;
   const formats = (s.source.capabilities?.formats?.out ?? []).filter((f) => FORMAT_INFO[f]);
@@ -1753,7 +1754,7 @@ function buildTransferSlip() {
 
   const also = [
     destIs('lepoly')
-      ? option({ type: 'checkbox', checked: state.options.includeTags, title: 'Add tags to descriptions', detail: 'Lepoly has no tag field; its search reads descriptions.', onchange: (event) => (state.options.includeTags = event.target.checked) })
+      ? option({ type: 'checkbox', checked: state.options.includeTags, title: 'Add tags to descriptions', detail: 'lepoly has no tag field; its search reads descriptions.', onchange: (event) => (state.options.includeTags = event.target.checked) })
       : null,
     state.collectionsCount !== 0
       ? option({
@@ -1855,7 +1856,7 @@ function renderPlanStrip() {
     plan.modelsPerDay && `${plan.modelsPerDay} models a day`,
   ].filter(Boolean);
   els.planStrip.replaceChildren(
-    h('p', {}, h('b', { text: `Lepoly ${plan.name} plan` }), limits.length ? ` · ${limits.join(' · ')}` : ''),
+    h('p', {}, h('b', { text: `lepoly ${plan.name} plan` }), limits.length ? ` · ${limits.join(' · ')}` : ''),
     h('a', { href: state.session.pricingUrl, target: '_blank', rel: 'noreferrer', text: 'Compare plans' }),
   );
 }
@@ -1891,8 +1892,8 @@ function renderManage() {
       h(
         'div',
         { class: 'manage-row' },
-        h('p', { text: `${plural(pickedMoved.length, 'selected model is', 'selected models are')} already in Lepoly.` }),
-        h('button', { class: 'btn btn-danger-text', type: 'button', text: `Remove ${plural(pickedMoved.length, 'model')} from Lepoly`, onclick: (event) => removeFromLepoly(pickedMoved, event.currentTarget) }),
+        h('p', { text: `${plural(pickedMoved.length, 'selected model is', 'selected models are')} already in lepoly.` }),
+        h('button', { class: 'btn btn-danger-text', type: 'button', text: `Remove ${plural(pickedMoved.length, 'model')} from lepoly`, onclick: (event) => removeFromLepoly(pickedMoved, event.currentTarget) }),
       ),
     );
   }
@@ -1917,11 +1918,11 @@ async function sendFullQuality(button) {
 async function removeFromLepoly(models, button) {
   const names = models.slice(0, 5).map((model) => model.name);
   const ok = await confirmDialog({
-    title: `Remove ${plural(models.length, 'model')} from Lepoly?`,
+    title: `Remove ${plural(models.length, 'model')} from lepoly?`,
     body: h(
       'div',
       {},
-      h('p', { text: 'Their Lepoly assets are deleted, with every version, and leave their collections. This can’t be undone. Sketchfab and the copies on this computer are not touched, so you can move them again.' }),
+      h('p', { text: 'Their lepoly assets are deleted, with every version, and leave their collections. This can’t be undone. Sketchfab and the copies on this computer are not touched, so you can move them again.' }),
       h('ul', { class: 'confirm-list' }, names.map((name) => h('li', { text: name })), models.length > 5 ? h('li', { text: `and ${models.length - 5} more` }) : null),
     ),
     action: `Remove ${plural(models.length, 'model')}`,
@@ -1971,7 +1972,7 @@ function updateSelectSlip() {
   els.summaryCount.textContent = `${plural(count, 'model')} to ${isTransfer() ? 'copy' : 'move'}${away ? ` ${away}` : ''}`;
   updateCopyNote();
   els.summarySize.textContent = state.options.quality === 'optimized' ? `${bytes(size)} before optimizing` : bytes(size);
-  els.go.textContent = isTransfer() ? (count ? `Copy ${plural(count, 'model')} to ${dst()}` : `Copy to ${dst()}`) : count ? `Move ${plural(count, 'model')} to Lepoly` : 'Move to Lepoly';
+  els.go.textContent = isTransfer() ? (count ? `Copy ${plural(count, 'model')} to ${dst()}` : `Copy to ${dst()}`) : count ? `Move ${plural(count, 'model')} to lepoly` : 'Move to lepoly';
   const reason = !state.models?.length
     ? `There’s nothing to ${isTransfer() ? 'copy' : 'move'}.`
     : !count
@@ -1979,9 +1980,9 @@ function updateSelectSlip() {
         ? `The selected models are already in ${dst()}.`
         : 'Select at least one model.'
       : destIs('lepoly') && !state.options.libraryId
-        ? 'Choose or create a Lepoly library.'
+        ? 'Choose or create a lepoly library.'
         : stop
-          ? 'Lepoly won’t accept new models until the space has room.'
+          ? 'lepoly won’t accept new models until the space has room.'
           : '';
   els.go.disabled = Boolean(reason) || state.pending;
   els.reason.hidden = !reason;
@@ -2045,7 +2046,7 @@ function buildRunSlip() {
     );
   }
   if (run.status === 'done' && destIs('lepoly')) {
-    actions.push(h('a', { class: 'btn btn-primary btn-wide', href: lepolyHome(), target: '_blank', rel: 'noreferrer', text: 'Open Lepoly' }));
+    actions.push(h('a', { class: 'btn btn-primary btn-wide', href: lepolyHome(), target: '_blank', rel: 'noreferrer', text: 'Open lepoly' }));
   }
   els.retry = h('button', {
     class: 'btn',

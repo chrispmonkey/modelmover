@@ -1,4 +1,4 @@
-// Each remote adapter's list, download and upload against fake Sketchfab, Lepoly and S3 servers.
+// Each remote adapter's list, download and upload against fake Sketchfab, lepoly and S3 servers.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -30,7 +30,7 @@ test('the registry lists every provider, with the one-way ones marked', () => {
   assert.throws(() => createProvider('geocities'), /Unknown provider/);
 });
 
-test('Lepoly source: libraries → assets over pages, collections, the footer read back', async () => {
+test('lepoly source: libraries → assets over pages, collections, the footer read back', async () => {
   const lepoly = createProvider('lepoly', { key: 'k', base: `${fakes.base}/lp` });
   await lepoly.connect();
   const models = await lepoly.listModels();
@@ -44,7 +44,7 @@ test('Lepoly source: libraries → assets over pages, collections, the footer re
   assert.deepEqual(await lepoly.collections(), [{ id: 'C1', name: 'Furniture', description: 'Things to sit on', modelIds: ['A1', 'A2'], libraryId: 'L1' }]);
 });
 
-test('Lepoly download: a zipped original is unpacked; no original falls back to a GLB export; brotli is decoded either way', async () => {
+test('lepoly download: a zipped original is unpacked; no original falls back to a GLB export; brotli is decoded either way', async () => {
   const lepoly = createProvider('lepoly', { key: 'k', base: `${fakes.base}/lp` });
   await lepoly.connect();
   const [chair, lamp, rock] = await lepoly.listModels();
@@ -65,7 +65,7 @@ test('Lepoly download: a zipped original is unpacked; no original falls back to 
   assert.equal(fakes.state.lepoly.linkRequests.filter((r) => r === 'A3:original').length, 1, 'one fresh link per attempt');
 });
 
-test('Lepoly destination: upload, asset with the footer, processing, collections', async () => {
+test('lepoly destination: upload, asset with the footer, processing, collections', async () => {
   const lepoly = createProvider('lepoly', { key: 'k', base: `${fakes.base}/lp`, libraryId: 'DEST' });
   await lepoly.connect();
   assert.equal(lepoly.capabilities.maxFileBytes, 500 * 1024 ** 2, 'the plan is read from the refusal of an oversized announcement');

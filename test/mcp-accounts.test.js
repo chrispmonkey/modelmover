@@ -107,8 +107,8 @@ test('list_accounts: names, platform, origin and status, never a key', async () 
   assert.deepEqual([byId['acct-aaaaaa'].name, byId['acct-aaaaaa'].platform, byId['acct-aaaaaa'].origin, byId['acct-aaaaaa'].status, byId['acct-aaaaaa'].who], ['Studio', 'sketchfab', 'keychain', 'ready', 'ann']);
   assert.equal(byId['acct-aaaaaa'].usedWithoutNaming, false, 'one of two: it must be named');
   assert.equal(byId['acct-cccccc'].usedWithoutNaming, true);
-  assert.equal(byId['acct-dddddd'].status, 'environment wins', 'the environment sets Lepoly');
-  assert.deepEqual(byId['env:lepoly'], { id: null, name: null, platform: 'lepoly', platformName: 'Lepoly', who: null, origin: 'env', status: 'ready', variables: ['LEPOLY_API_KEY'], usedWithoutNaming: true });
+  assert.equal(byId['acct-dddddd'].status, 'environment wins', 'the environment sets lepoly');
+  assert.deepEqual(byId['env:lepoly'], { id: null, name: null, platform: 'lepoly', platformName: 'lepoly', who: null, origin: 'env', status: 'ready', variables: ['LEPOLY_API_KEY'], usedWithoutNaming: true });
   assert.equal(r.data.keychain.available, true);
 
   const only = await s.call('list_accounts', { platform: 's3' });
@@ -278,7 +278,7 @@ test('an unnamed platform with no keys finds the one account saved since; the en
   const s = server({ loadKeys: async () => savedKeys(), keychain: kc, prepare });
   const r = await s.call('plan_copy', { from: 'local', to: 'lepoly', settings: { 'from-dir': '/tmp' } });
   assert.match(r.data.error, /stopped here/);
-  assert.equal(seen, 'lp_new-secret-value', 'Lepoly, saved after the start, is used without a restart');
+  assert.equal(seen, 'lp_new-secret-value', 'lepoly, saved after the start, is used without a restart');
   assert.equal(JSON.stringify(r).includes('lp_new-secret-value'), false);
 
   const kc2 = fakeKeychain([...LISTED, { id: 'acct-eeeeee', provider: 'sketchfab', label: 'Office', savedAt: '2026-12-05T00:00:00Z' }], { secrets: { 'acct-eeeeee': { token: 'x' } } });

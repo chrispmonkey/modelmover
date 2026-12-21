@@ -7,7 +7,7 @@ import { normalizeModel } from '../src/sketchfab.js';
 test('formatBytes', () => {
   assert.equal(formatBytes(0), '0 B');
   assert.equal(formatBytes(525228), '513 KB');
-  assert.equal(formatBytes(524288000), '500 MB', 'the Free plan’s storage, as Lepoly writes it');
+  assert.equal(formatBytes(524288000), '500 MB', 'the Free plan’s storage, as lepoly writes it');
   assert.equal(formatBytes(1_470_000_000), '1.4 GB');
 });
 
@@ -23,10 +23,10 @@ test('fileNameFromUrl reads the file name of a signed URL', () => {
   assert.equal(fileNameFromUrl('not a url', 'fallback.glb'), 'fallback.glb');
 });
 
-test('chooseArchive prefers the format asked for and falls back to one Lepoly accepts', () => {
+test('chooseArchive prefers the format asked for and falls back to one lepoly accepts', () => {
   const links = {
     glb: { url: 'https://x/a/model.glb', size: 10 },
-    source: { url: 'https://x/a/model.max', size: 5 }, // 3ds Max: Lepoly refuses it
+    source: { url: 'https://x/a/model.max', size: 5 }, // 3ds Max: lepoly refuses it
     gltf: { url: 'https://x/a/model.zip', size: 8 },
   };
   assert.equal(chooseArchive(links, 'glb').format, 'glb');
@@ -36,7 +36,7 @@ test('chooseArchive prefers the format asked for and falls back to one Lepoly ac
   assert.equal(chooseArchive({}, 'glb'), null);
 });
 
-test('buildDescription keeps the description, adds what Lepoly has no field for, and stays under 5000', () => {
+test('buildDescription keeps the description, adds what lepoly has no field for, and stays under 5000', () => {
   const model = {
     description: 'A scan.',
     viewerUrl: 'https://sketchfab.com/3d-models/x-1',

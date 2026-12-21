@@ -24,7 +24,7 @@ export const FORMATS = {
   usdz: { label: 'USDZ', detail: 'Apple’s AR format.' },
 };
 
-/** Which archive to send: the format asked for, else the next one Lepoly accepts. */
+/** Which archive to send: the format asked for, else the next one lepoly accepts. */
 export function chooseArchive(links, preferred = 'glb') {
   const order = [preferred, ...SKETCHFAB_FORMATS.filter((format) => format !== preferred)];
   for (const format of order) {
@@ -80,11 +80,11 @@ const blankItem = (model) => ({
 });
 
 /**
- * Moves models from Sketchfab to a Lepoly library, a few at a time.
+ * Moves models from Sketchfab to a lepoly library, a few at a time.
  *
  * Emits 'items' (an array of changed items, throttled) and 'run' (the run summary).
  * Everything that landed is recorded in <recordsDir>/manifest.json, so a run can stop at any point
- * and the next one skips what is already in Lepoly. recordsDir is the per-user records folder
+ * and the next one skips what is already in lepoly. recordsDir is the per-user records folder
  * (./state.js; the app, the CLI and the MCP server pass it), else outDir. `legacyDirs`: folders an
  * older version may have kept a manifest.json in, brought in once (state.js importLegacy).
  */
@@ -172,7 +172,7 @@ export class Migrator extends EventEmitter {
 
   /**
    * The record of a model in any of `libraryIds` (the connected account's libraries), else null: what
-   * the catalog shows as "In Lepoly". Without libraryIds, any record.
+   * the catalog shows as "In lepoly". Without libraryIds, any record.
    */
   recordIn(uid, libraryIds = null) {
     const fits = (entry) => entry && (!libraryIds || !entry.libraryId || libraryIds.has(entry.libraryId));
@@ -257,7 +257,7 @@ export class Migrator extends EventEmitter {
     };
   }
 
-  /** Models in Lepoly as an optimized copy whose full-quality file waits on this computer. */
+  /** Models in lepoly as an optimized copy whose full-quality file waits on this computer. */
   heldBack() {
     let count = 0;
     let bytes = 0;
@@ -292,7 +292,7 @@ export class Migrator extends EventEmitter {
     await this.loadManifest();
     this.clearAutoResume();
     this.options = { task: 'move', format: 'glb', keepFiles: true, includeTags: true, mapCollections: true, quality: 'full', plan: null, ...options, temporarilyDownloadable: options?.temporarilyDownloadable === true };
-    if (!this.options.libraryId) throw new Error('Choose a Lepoly library first.');
+    if (!this.options.libraryId) throw new Error('Choose a lepoly library first.');
     if (this.options.temporarilyDownloadable) {
       this.window = DownloadWindow.for(this.recordsDir, { client: this.sketchfab, outDir: this.outDir, legacyDirs: this.legacyDirs });
       this.window.beginRun();
@@ -421,7 +421,7 @@ export class Migrator extends EventEmitter {
       // Already in this library (a previous run)? Check it still exists, then skip.
       const previous = this.migratedEntry(item.uid, libraryId);
       if (previous && (await this.lepoly.assetExists(previous.assetId))) {
-        Object.assign(item, { stage: 'skipped', progress: 1, assetId: previous.assetId, viewerUrl: previous.viewerUrl, format: previous.format, note: 'Already in Lepoly from an earlier run.' });
+        Object.assign(item, { stage: 'skipped', progress: 1, assetId: previous.assetId, viewerUrl: previous.viewerUrl, format: previous.format, note: 'Already in lepoly from an earlier run.' });
         this.touch(item);
         return;
       }
@@ -438,12 +438,12 @@ export class Migrator extends EventEmitter {
       const fetchArchive = async (signal) => {
         const links = await this.sketchfab.downloadLinks(item.uid, { signal });
         const archive = chooseArchive(links, optimize ? 'glb' : this.options.format);
-        if (!archive) throw new ApiError('Sketchfab', 404, 'NO_ARCHIVE', 'Sketchfab has no downloadable file Lepoly accepts for this model.');
+        if (!archive) throw new ApiError('Sketchfab', 404, 'NO_ARCHIVE', 'Sketchfab has no downloadable file lepoly accepts for this model.');
         item.format = archive.format;
         item.fileName = archive.fileName;
         if (archive.fellBack) item.note = `No ${FORMATS[this.options.format]?.label ?? this.options.format} on Sketchfab, sent ${FORMATS[archive.format].label} instead.`;
         if (maxUpload && archive.size > maxUpload && !(optimize && archive.format === 'glb')) {
-          throw this.tooLarge(archive.size); // no point downloading what Lepoly will refuse
+          throw this.tooLarge(archive.size); // no point downloading what lepoly will refuse
         }
         const filePath = join(dir, archive.fileName);
         const downloadedBytes = await this.download(item, archive, filePath);
@@ -472,7 +472,7 @@ export class Migrator extends EventEmitter {
       if (maxUpload && send.sizeBytes > maxUpload) throw this.tooLarge(send.sizeBytes);
       const sizeBytes = send.sizeBytes;
 
-      // 2. Upload to Lepoly.
+      // 2. Upload to lepoly.
       item.stage = 'uploading';
       item.progress = 0;
       this.touch(item);
@@ -496,7 +496,7 @@ export class Migrator extends EventEmitter {
       const created = await this.lepoly.createAsset(libraryId, { ...body, idempotencyKey: `${keyBase}-asset-${shortHash(JSON.stringify(body))}` });
       item.assetId = created.asset.id;
 
-      // 3. Lepoly processes the file; follow it without holding up the next download.
+      // 3. lepoly processes the file; follow it without holding up the next download.
       item.stage = 'processing';
       item.progress = 0;
       this.touch(item);
@@ -582,7 +582,7 @@ export class Migrator extends EventEmitter {
 
   tooLarge(sizeBytes) {
     const plan = this.options.plan ?? {};
-    return new ApiError('Lepoly', 403, 'PLAN_UPLOAD_TOO_LARGE', `This file is ${formatBytes(sizeBytes)}; the ${plan.name ?? 'current'} plan takes files up to ${formatBytes(plan.maxUploadBytes)}.`, {
+    return new ApiError('lepoly', 403, 'PLAN_UPLOAD_TOO_LARGE', `This file is ${formatBytes(sizeBytes)}; the ${plan.name ?? 'current'} plan takes files up to ${formatBytes(plan.maxUploadBytes)}.`, {
       details: { tier: plan.tier, upgradeTo: plan.upgradeTo, limit: { name: 'maxUploadBytes', value: plan.maxUploadBytes } },
     });
   }
@@ -657,7 +657,7 @@ export class Migrator extends EventEmitter {
       const explained = explainLimit(apiError);
       this.blocked = { code: apiError.code, message: apiError.message, details: apiError.details ?? null, service: apiError.service, explained, autoResumeAt: null };
       if (explained?.waits && !this.autoResumeTimer) {
-        // The limit lifts by itself: try again later. A queued model's upload is already in Lepoly
+        // The limit lifts by itself: try again later. A queued model's upload is already in lepoly
         // (same idempotency key), so a retry costs one request, not a second upload.
         const delay = apiError.code === 'API_QUOTA_EXCEEDED' ? msUntilUtcMidnight() + 60_000 : 60 * 60 * 1000;
         this.blocked.autoResumeAt = new Date(Date.now() + delay).toISOString();
@@ -774,10 +774,10 @@ export class Migrator extends EventEmitter {
   // ---- removing ------------------------------------------------------------------------------
 
   /**
-   * Deletes the Lepoly assets of moved models and forgets them, so they can be moved again.
+   * Deletes the lepoly assets of moved models and forgets them, so they can be moved again.
    * Local copies stay. Resolves with { removed: [uid], failed: [{ uid, code, message }] }.
    */
-  /** Drops the manifest entries of an asset deleted elsewhere (the Lepoly tab), so the model can move again. */
+  /** Drops the manifest entries of an asset deleted elsewhere (the lepoly tab), so the model can move again. */
   async forgetAsset(assetId) {
     await this.loadManifest();
     const uids = Object.keys(this.manifest.items).filter((uid) => this.manifest.items[uid].assetId === assetId);

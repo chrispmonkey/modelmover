@@ -1,4 +1,4 @@
-// End to end against a fake Sketchfab, Lepoly and S3 on localhost: single and multipart uploads,
+// End to end against a fake Sketchfab, lepoly and S3 on localhost: single and multipart uploads,
 // the manifest, skipping on a second run, and stopping the queue on a plan limit.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -40,7 +40,7 @@ before(async () => {
       res.writeHead(200, { 'content-length': FILES[m[1]].length });
       return res.end(FILES[m[1]]);
     }
-    // Lepoly
+    // lepoly
     if (url.pathname === '/lp/libraries/L/uploads' && req.method === 'POST') {
       const { fileName, sizeBytes } = JSON.parse(await body(req));
       const id = `up-${fileName}`;

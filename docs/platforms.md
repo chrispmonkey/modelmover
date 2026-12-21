@@ -5,7 +5,7 @@ The app moves your own 3D models between twenty kinds of place. Most can be both
 | | As a source | As a destination |
 | --- | --- | --- |
 | **Sketchfab** | Your models (drafts and private ones included; never purchases or likes) and your collections | New models on your account, as drafts |
-| **Lepoly** | Every asset of the libraries your key reaches, and their collections | New assets in the library you choose |
+| **lepoly** | Every asset of the libraries your key reaches, and their collections | New assets in the library you choose |
 | **Local folder** | Every model file under a folder, or inside a .zip | One folder per model, with a `model.json` |
 | **S3-compatible storage** (AWS S3, Cloudflare R2, Backblaze B2) | Model folders (or loose model files) under a bucket and prefix | One folder per model under the prefix, with a `model.json` |
 | **Scenario** | The 3D assets of a project (not its images, video or audio), and their collections | New 3D assets in the project, with name, description, tags and collections |
@@ -31,11 +31,11 @@ The adapters for CGTrader, Autodesk Platform Services, Hugging Face, Cesium ion,
 
 ## How metadata travels
 
-Every model is read into one canonical record: name, description, tags, categories, license, NoAI, author, source link, collections, thumbnail, visibility and creation date. Each destination keeps what it has a field for. What it has no field for goes in **one line at the end of the description**, the way the original Sketchfab → Lepoly move has always done it:
+Every model is read into one canonical record: name, description, tags, categories, license, NoAI, author, source link, collections, thumbnail, visibility and creation date. Each destination keeps what it has a field for. What it has no field for goes in **one line at the end of the description**, the way the original Sketchfab → lepoly move has always done it:
 
 > *Imported from [Sketchfab](https://sketchfab.com/3d-models/…) · By Ann · Tags: wood, chair · Categories: Furniture & Home · License: CC Attribution · NoAI*
 
-When the app later reads a description with that line (moving models out of Lepoly, say), it reads the tags, license and the rest back out of it, so a round trip loses nothing.
+When the app later reads a description with that line (moving models out of lepoly, say), it reads the tags, license and the rest back out of it, so a round trip loses nothing.
 
 Folder destinations (Local, S3 and the other storage ones) keep everything in a `model.json` beside the files. Files written by v1.0 say `"schema": "sketchfab-to-lepoly/model@1"` and are still read the same way:
 
@@ -66,7 +66,7 @@ A `collections.json` at the top of the folder (or prefix) lists each collection 
 
 ### Licenses
 
-Licenses are matched by id, Sketchfab slug, label or URL. Lepoly has no license field, so there the license goes in the description line, and always in `model.json`.
+Licenses are matched by id, Sketchfab slug, label or URL. lepoly has no license field, so there the license goes in the description line, and always in `model.json`.
 
 | Canonical id | Sketchfab | Label |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ Licenses are matched by id, Sketchfab slug, label or URL. Lepoly has no license 
 | `sketchfab-editorial` | `ed` | Editorial |
 | `all-rights-reserved` | (none) | All rights reserved |
 
-Any other license (CC BY 3.0, a custom text) is kept by name: in the description on Sketchfab and Lepoly, in `model.json` on folders. It is never turned into a different license.
+Any other license (CC BY 3.0, a custom text) is kept by name: in the description on Sketchfab and lepoly, in `model.json` on folders. It is never turned into a different license.
 
 ### Reading a local folder
 
@@ -95,23 +95,23 @@ Every file with a model extension is a model: `.glb`, `.gltf`, `.obj`, `.fbx`, `
 
 ## Each pair
 
-Moving between two places of the same kind also works: one Lepoly library to another, one bucket or prefix to another, one folder to another.
+Moving between two places of the same kind also works: one lepoly library to another, one bucket or prefix to another, one folder to another.
 
-### Sketchfab → Lepoly
+### Sketchfab → lepoly
 
 | | What happens |
 | --- | --- |
-| Geometry, textures, animation | Move, in the file. The archive you pick (GLB by default: geometry, textures and animation in one file; or the original upload, glTF, USDZ). Sent as one file; a model in several files is zipped. Lepoly reads GLB most reliably. |
+| Geometry, textures, animation | Move, in the file. The archive you pick (GLB by default: geometry, textures and animation in one file; or the original upload, glTF, USDZ). Sent as one file; a model in several files is zipped. lepoly reads GLB most reliably. |
 | Name | Moves (up to 200 characters) |
 | Description | Moves, up to 5000 characters with the footer line |
-| Tags | Go in the description footer (“Tags: …”); Lepoly search reads it |
+| Tags | Go in the description footer (“Tags: …”); lepoly search reads it |
 | Categories | Go in the description footer |
-| License | Goes in the description footer; Lepoly has no license field |
+| License | Goes in the description footer; lepoly has no license field |
 | NoAI | Goes in the footer (“NoAI”) |
 | Author, source link | Go in the footer (“Imported from …”, “By …”) |
 | Collections | Recreated in the library by name, holding the moved models |
-| Thumbnail | Not moved: Lepoly renders its own |
-| Visibility | Arrives private, like every new Lepoly asset |
+| Thumbnail | Not moved: lepoly renders its own |
+| Visibility | Arrives private, like every new lepoly asset |
 | Versions | One version (v1) |
 | Comments, likes, views, annotations, viewer settings | Stay on Sketchfab |
 
@@ -151,14 +151,14 @@ Moving between two places of the same kind also works: one Lepoly library to ano
 | Versions | One file set; there are no versions |
 | Comments, likes, views, annotations, viewer settings | Stay on Sketchfab |
 
-### Lepoly → Sketchfab
+### lepoly → Sketchfab
 
 | | What happens |
 | --- | --- |
-| Geometry, textures, animation | Move, in the file. The current version’s original (unpacked if Lepoly zipped it), or a GLB Lepoly bakes when there is no original. Sent as one file; a model in several files is zipped. Sketchfab processes it again. |
+| Geometry, textures, animation | Move, in the file. The current version’s original (unpacked if lepoly zipped it), or a GLB lepoly bakes when there is no original. Sent as one file; a model in several files is zipped. Sketchfab processes it again. |
 | Name | Moves; cut to 48 characters, with the full name in the description |
 | Description | Moves, up to 1024 characters with the footer line |
-| Tags | Move as Sketchfab tags: slugs, at most 42 of up to 48 characters; extra ones go in the description (Lepoly has no tags: only those in a footer this app wrote come along) |
+| Tags | Move as Sketchfab tags: slugs, at most 42 of up to 48 characters; extra ones go in the description (lepoly has no tags: only those in a footer this app wrote come along) |
 | Categories | Sketchfab’s own categories move (2 at most); others go in the description |
 | License | Moves when Sketchfab has it (CC BY, BY-SA, BY-ND, BY-NC, BY-NC-SA, BY-NC-ND, CC0, Standard, Free Standard, Editorial); any other is named in the description (read from the footer, when there is one) |
 | NoAI | Moves as the “noai” tag |
@@ -166,17 +166,17 @@ Moving between two places of the same kind also works: one Lepoly library to ano
 | Collections | Recreated on your account by name, holding the moved models |
 | Thumbnail | Not moved: Sketchfab renders its own |
 | Visibility | Arrives as a draft; published only if you choose to. Private needs Pro or higher |
-| Versions | Only the current version moves; older versions stay in Lepoly |
-| Comments, likes, views, annotations, viewer settings | Stay in Lepoly (stats are measured again by the destination) |
+| Versions | Only the current version moves; older versions stay in lepoly |
+| Comments, likes, views, annotations, viewer settings | Stay in lepoly (stats are measured again by the destination) |
 
-### Lepoly → Local folder
+### lepoly → Local folder
 
 | | What happens |
 | --- | --- |
-| Geometry, textures, animation | Move, in the file. The current version’s original (unpacked if Lepoly zipped it), or a GLB Lepoly bakes when there is no original. Copied file for file into the model’s folder. |
+| Geometry, textures, animation | Move, in the file. The current version’s original (unpacked if lepoly zipped it), or a GLB lepoly bakes when there is no original. Copied file for file into the model’s folder. |
 | Name | Moves (model.json and the folder name) |
 | Description | Moves in full (model.json) |
-| Tags | Move (model.json) (Lepoly has no tags: only those in a footer this app wrote come along) |
+| Tags | Move (model.json) (lepoly has no tags: only those in a footer this app wrote come along) |
 | Categories | Move (model.json) |
 | License | Moves (model.json, as id, label and URL) (read from the footer, when there is one) |
 | NoAI | Moves (model.json) |
@@ -184,17 +184,17 @@ Moving between two places of the same kind also works: one Lepoly library to ano
 | Collections | Kept (collections.json at the top, and each model.json) |
 | Thumbnail | Copied (its thumbnail, as thumbnail.jpg/png) |
 | Visibility | Recorded (model.json) |
-| Versions | Only the current version moves; older versions stay in Lepoly |
-| Comments, likes, views, annotations, viewer settings | Stay in Lepoly (stats are measured again by the destination) |
+| Versions | Only the current version moves; older versions stay in lepoly |
+| Comments, likes, views, annotations, viewer settings | Stay in lepoly (stats are measured again by the destination) |
 
-### Lepoly → S3 / R2 / B2
+### lepoly → S3 / R2 / B2
 
 | | What happens |
 | --- | --- |
-| Geometry, textures, animation | Move, in the file. The current version’s original (unpacked if Lepoly zipped it), or a GLB Lepoly bakes when there is no original. Copied file for file into the model’s folder. |
+| Geometry, textures, animation | Move, in the file. The current version’s original (unpacked if lepoly zipped it), or a GLB lepoly bakes when there is no original. Copied file for file into the model’s folder. |
 | Name | Moves (model.json and the folder name) |
 | Description | Moves in full (model.json) |
-| Tags | Move (model.json) (Lepoly has no tags: only those in a footer this app wrote come along) |
+| Tags | Move (model.json) (lepoly has no tags: only those in a footer this app wrote come along) |
 | Categories | Move (model.json) |
 | License | Moves (model.json, as id, label and URL) (read from the footer, when there is one) |
 | NoAI | Moves (model.json) |
@@ -202,8 +202,8 @@ Moving between two places of the same kind also works: one Lepoly library to ano
 | Collections | Kept (collections.json at the top, and each model.json) |
 | Thumbnail | Copied (its thumbnail, as thumbnail.jpg/png) |
 | Visibility | Recorded (model.json) |
-| Versions | Only the current version moves; older versions stay in Lepoly |
-| Comments, likes, views, annotations, viewer settings | Stay in Lepoly (stats are measured again by the destination) |
+| Versions | Only the current version moves; older versions stay in lepoly |
+| Comments, likes, views, annotations, viewer settings | Stay in lepoly (stats are measured again by the destination) |
 
 ### Local folder → Sketchfab
 
@@ -223,21 +223,21 @@ Moving between two places of the same kind also works: one Lepoly library to ano
 | Versions | One file set; there are no versions |
 | Comments, likes, views, annotations, viewer settings | None to move |
 
-### Local folder → Lepoly
+### Local folder → lepoly
 
 | | What happens |
 | --- | --- |
-| Geometry, textures, animation | Move, in the file. The files as they are on disk (a glTF or OBJ with every file it points at). Sent as one file; a model in several files is zipped. Lepoly reads GLB most reliably. |
+| Geometry, textures, animation | Move, in the file. The files as they are on disk (a glTF or OBJ with every file it points at). Sent as one file; a model in several files is zipped. lepoly reads GLB most reliably. |
 | Name | Moves (up to 200 characters) |
 | Description | Moves, up to 5000 characters with the footer line |
-| Tags | Go in the description footer (“Tags: …”); Lepoly search reads it (from the sidecar) |
+| Tags | Go in the description footer (“Tags: …”); lepoly search reads it (from the sidecar) |
 | Categories | Go in the description footer |
-| License | Goes in the description footer; Lepoly has no license field |
+| License | Goes in the description footer; lepoly has no license field |
 | NoAI | Goes in the footer (“NoAI”) |
 | Author, source link | Go in the footer (“Imported from …”, “By …”) |
 | Collections | Recreated in the library by name, holding the moved models |
-| Thumbnail | Not moved: Lepoly renders its own |
-| Visibility | Arrives private, like every new Lepoly asset |
+| Thumbnail | Not moved: lepoly renders its own |
+| Visibility | Arrives private, like every new lepoly asset |
 | Versions | One version (v1) |
 | Comments, likes, views, annotations, viewer settings | None to move |
 
@@ -277,21 +277,21 @@ Moving between two places of the same kind also works: one Lepoly library to ano
 | Versions | One file set; there are no versions |
 | Comments, likes, views, annotations, viewer settings | None to move |
 
-### S3 / R2 / B2 → Lepoly
+### S3 / R2 / B2 → lepoly
 
 | | What happens |
 | --- | --- |
-| Geometry, textures, animation | Move, in the file. The objects as they are in the bucket. Sent as one file; a model in several files is zipped. Lepoly reads GLB most reliably. |
+| Geometry, textures, animation | Move, in the file. The objects as they are in the bucket. Sent as one file; a model in several files is zipped. lepoly reads GLB most reliably. |
 | Name | Moves (up to 200 characters) |
 | Description | Moves, up to 5000 characters with the footer line |
-| Tags | Go in the description footer (“Tags: …”); Lepoly search reads it (from the sidecar) |
+| Tags | Go in the description footer (“Tags: …”); lepoly search reads it (from the sidecar) |
 | Categories | Go in the description footer |
-| License | Goes in the description footer; Lepoly has no license field |
+| License | Goes in the description footer; lepoly has no license field |
 | NoAI | Goes in the footer (“NoAI”) |
 | Author, source link | Go in the footer (“Imported from …”, “By …”) |
 | Collections | Recreated in the library by name, holding the moved models |
-| Thumbnail | Not moved: Lepoly renders its own |
-| Visibility | Arrives private, like every new Lepoly asset |
+| Thumbnail | Not moved: lepoly renders its own |
+| Visibility | Arrives private, like every new lepoly asset |
 | Versions | One version (v1) |
 | Comments, likes, views, annotations, viewer settings | None to move |
 
@@ -369,7 +369,7 @@ Meshy, Tripo and Rodin are sources only. Meshy names a model after its prompt an
 
 Sketchfab's API reference says Basic takes 50 MB per file, while the plans page says 100 MB. The app uses the plans page; Sketchfab's own answer always wins.
 
-### Lepoly
+### lepoly
 
 | | |
 | --- | --- |
@@ -380,7 +380,7 @@ Sketchfab's API reference says Basic takes 50 MB per file, while the plans page 
 | Description | 5000 characters |
 | Accepted files | `.glb`, `.gltf`, `.obj`, `.fbx`, `.stl`, `.ply`, `.usdz`, `.usda`, `.usdc`, `.zip`, `.step`, `.stp`, `.iges`, `.igs`, `.blend` |
 | Download links | Valid 15 minutes; a new one is requested for each attempt. Files stored brotli-compressed are decoded on the way. |
-| GLB exports | Only for published versions; Lepoly prepares them on request |
+| GLB exports | Only for published versions; lepoly prepares them on request |
 
 ### S3-compatible storage
 
@@ -548,9 +548,9 @@ Never share these keys, and never paste them anywhere but this app. It keeps the
 
 The token can read and upload your models. Generating a new one on the same page retires the old one.
 
-### Lepoly API key
+### lepoly API key
 
-1. In Lepoly, open your space's settings, then **API keys**.
+1. In lepoly, open your space's settings, then **API keys**.
 2. Create a key with the **edit** or **manage** preset. A read key can be a source but not a destination; only a manage key can delete.
 
 ### Scenario API key

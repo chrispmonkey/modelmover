@@ -48,7 +48,7 @@ const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.u
 export const SETTINGS = {
   'from-dir': ['string', 'Local folder or Fab as the source: the folder (or a .zip) to read.'],
   'to-dir': ['string', 'Local folder as the destination: the folder to write into (made if missing).'],
-  library: ['string', 'Lepoly as the destination: the library, made if none has that name. As the source: only these libraries (comma-separated).'],
+  library: ['string', 'lepoly as the destination: the library, made if none has that name. As the source: only these libraries (comma-separated).'],
   's3-bucket': ['string', 'S3-compatible storage: the bucket.'],
   's3-endpoint': ['string', 'S3-compatible storage: the endpoint (leave out for AWS).'],
   's3-region': ['string', 'S3-compatible storage: the region ("auto" for Cloudflare R2).'],
@@ -1098,7 +1098,7 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'modelmover', title: 'Model Mover', version: VERSION },
           instructions:
-            'Model Mover copies a user\'s own 3D models between platforms (Sketchfab, Lepoly, Thingiverse, Google Drive, S3 and more). Start with list_platforms to see which have keys set (list_accounts names the saved accounts, when a platform has several). Before copying, run plan_copy and show the user what would happen; call start_copy only once they agree, then follow it with copy_status (or give start_copy wait_seconds and a progressToken to follow it in one call). Copies never delete or change anything on the source.',
+            'Model Mover copies a user\'s own 3D models between platforms (Sketchfab, lepoly, Thingiverse, Google Drive, S3 and more). Start with list_platforms to see which have keys set (list_accounts names the saved accounts, when a platform has several). Before copying, run plan_copy and show the user what would happen; call start_copy only once they agree, then follow it with copy_status (or give start_copy wait_seconds and a progressToken to follow it in one call). Copies never delete or change anything on the source.',
         });
       }
       case 'ping':

@@ -1,4 +1,4 @@
-// The 3D viewer's server routes, against fake Sketchfab and Lepoly servers and a fake copy of three:
+// The 3D viewer's server routes, against fake Sketchfab and lepoly servers and a fake copy of three:
 // model files come only from the export folder (or are streamed from the services), ids are checked,
 // and /vendor/three serves three's build and examples/jsm with bare imports rewritten, and nothing else.
 import { test, before, after } from 'node:test';
@@ -34,7 +34,7 @@ const REMOTE_BYTES = Buffer.alloc(3000, 3);
 const LEPOLY_BYTES = Buffer.alloc(5000, 5);
 const PACKED_GLB = Buffer.concat([Buffer.from('glTF'), Buffer.alloc(200_000, 7)]);
 
-/** A zip as Lepoly packs an original: one deflated entry, sizes in a data descriptor after it. */
+/** A zip as lepoly packs an original: one deflated entry, sizes in a data descriptor after it. */
 function zipOf(name, data) {
   const packed = deflateRawSync(data);
   const fileName = Buffer.from(name);
@@ -236,7 +236,7 @@ test('ids are checked and the viewer only reads', async () => {
   assert.equal(foreign.status, 403);
 });
 
-test('a Lepoly version streams through this server', async () => {
+test('a lepoly version streams through this server', async () => {
   const before = seen.length;
   const res = await get('/api/view/lepoly/A1/current');
   assert.equal(res.status, 200);
@@ -262,7 +262,7 @@ test('without a GLB yet, a version uploaded as a GLB shows its original; anythin
   assert.ok(!seen.some((line) => line.includes('/s3/v3.fbx')), 'the fbx was never fetched');
 });
 
-test('an original Lepoly keeps zipped is unpacked on the way through', async () => {
+test('an original lepoly keeps zipped is unpacked on the way through', async () => {
   let res = await get('/api/view/lepoly/A4/V4');
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('x-view-file'), 'original');

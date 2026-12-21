@@ -2,17 +2,17 @@
 
 *Formerly **sketchfab-to-lepoly**. The old name still works as a command, and old links redirect here.*
 
-Move your 3D models between 3D platforms, marketplaces, AI generators, cloud drives and storage: [Sketchfab](https://sketchfab.com), [Lepoly](https://lepoly.com), [Scenario](https://www.scenario.com), [Polycam](https://poly.cam), [echo3D](https://www.echo3d.com), [Fab](https://www.fab.com), [CGTrader](https://www.cgtrader.com), [Autodesk Platform Services](https://aps.autodesk.com), [Hugging Face](https://huggingface.co), [Cesium ion](https://ion.cesium.com), [Meshy](https://www.meshy.ai), [Tripo](https://www.tripo3d.ai), [Hyper3D Rodin](https://hyper3d.ai), Google Drive, Dropbox, [Unity Asset Manager](https://unity.com/products/asset-manager), [Thingiverse](https://www.thingiverse.com), [MyMiniFactory](https://www.myminifactory.com), local folders and S3-compatible storage (AWS S3, Cloudflare R2, Backblaze B2, MinIO). The files go with their names, descriptions, tags, licenses and collections. Any source can go to any destination: a folder to Google Drive, Meshy generations to Lepoly, Thingiverse to a backup on your disk, Sketchfab to Lepoly. Sketchfab → Lepoly was the first pair and has a few extras of its own.
+Move your 3D models between 3D platforms, marketplaces, AI generators, cloud drives and storage: [Sketchfab](https://sketchfab.com), [lepoly](https://lepoly.com), [Scenario](https://www.scenario.com), [Polycam](https://poly.cam), [echo3D](https://www.echo3d.com), [Fab](https://www.fab.com), [CGTrader](https://www.cgtrader.com), [Autodesk Platform Services](https://aps.autodesk.com), [Hugging Face](https://huggingface.co), [Cesium ion](https://ion.cesium.com), [Meshy](https://www.meshy.ai), [Tripo](https://www.tripo3d.ai), [Hyper3D Rodin](https://hyper3d.ai), Google Drive, Dropbox, [Unity Asset Manager](https://unity.com/products/asset-manager), [Thingiverse](https://www.thingiverse.com), [MyMiniFactory](https://www.myminifactory.com), local folders and S3-compatible storage (AWS S3, Cloudflare R2, Backblaze B2, MinIO). The files go with their names, descriptions, tags, licenses and collections. Any source can go to any destination: a folder to Google Drive, Meshy generations to lepoly, Thingiverse to a backup on your disk, Sketchfab to lepoly. Sketchfab → lepoly was the first pair and has a few extras of its own.
 
 Pick the models in a browser and watch each one travel: downloaded, uploaded, processed and ready. Everything is a copy: nothing on the source is ever deleted, changed or unpublished, unless you turn on the Beta option **Make them downloadable just for this copy, then switch back** for Sketchfab models with downloads off ([how it works](docs/help/faq.md#can-it-copy-models-sketchfab-wont-let-me-download)).
 
-![Model Mover's first step: platforms grouped and searchable on each side, popular routes above, and Sketchfab → Lepoly summed up below](docs/start.png)
+![Model Mover's first step: platforms grouped and searchable on each side, popular routes above, and Sketchfab → lepoly summed up below](docs/start.png)
 
 - **Runs on your computer.** Keys go only to the services they belong to. They are held in the program's memory, never written to a file, never sent back to the page, and forgotten when you stop it, unless you tick **Remember on this computer**, which saves them in your operating system's keychain.
 - **Shows you first.** A pre-flight check shows each side's limits, what each field becomes, and a practice run that lists what would be copied, skipped or refused. Nothing is downloaded or uploaded.
 - **Safe to stop.** Pause, stop, close the terminal, run it again tomorrow: what already arrived is skipped, and nothing is created twice.
 - **Knows what's already there.** What was copied is recorded in one place per user (not in the export folder), and the destination is looked at too: copies that name their source are **Already in**, same-name ones **Probably in**, and both start unchecked. [How](docs/help/troubleshooting.md#it-doesnt-remember-what-i-already-copied).
-- **Knows your Lepoly plan.** It checks storage, the per-file limit and the daily allowance before anything moves. Every refusal comes with what it means and what to do.
+- **Knows your lepoly plan.** It checks storage, the per-file limit and the daily allowance before anything moves. Every refusal comes with what it means and what to do.
 - **No required dependencies.** Node.js and the code in this repository. The 3D viewer and the optimizer use optional packages ([three.js](https://threejs.org), [glTF Transform](https://gltf-transform.dev), [meshoptimizer](https://github.com/zeux/meshoptimizer), [sharp](https://sharp.pixelplumbing.com)) that `npm install` adds. Without them, everything else still works.
 
 ## Contents
@@ -92,7 +92,7 @@ npm start
 
 ## Command line
 
-Every pair works from the command line too. Each platform's section in [Connecting each platform](#connecting-each-platform) has its commands, and [Common recipes](#common-recipes) has whole pairs. Sketchfab → Lepoly also has the optimizer and `upgrade` (with neither `--from` nor `--to`, that pair is used, as in 1.0):
+Every pair works from the command line too. Each platform's section in [Connecting each platform](#connecting-each-platform) has its commands, and [Common recipes](#common-recipes) has whole pairs. Sketchfab → lepoly also has the optimizer and `upgrade` (with neither `--from` nor `--to`, that pair is used, as in 1.0):
 
 ```sh
 export SKETCHFAB_API_TOKEN=… LEPOLY_API_KEY=…
@@ -106,7 +106,7 @@ modelmover upgrade
 
 | Option | |
 | --- | --- |
-| `--from`, `--to` | `sketchfab`, `lepoly`, `scenario`, `polycam` (from only), `echo3d`, `fab` (from only), `cgtrader` (to only), `aps`, `huggingface`, `cesium`, `meshy`, `tripo`, `rodin` (from only), `gdrive`, `dropbox`, `unity`, `thingiverse`, `myminifactory`, `local` or `s3`. Give both; with neither, Sketchfab → Lepoly (the 1.0 pair), and one alone is refused. |
+| `--from`, `--to` | `sketchfab`, `lepoly`, `scenario`, `polycam` (from only), `echo3d`, `fab` (from only), `cgtrader` (to only), `aps`, `huggingface`, `cesium`, `meshy`, `tripo`, `rodin` (from only), `gdrive`, `dropbox`, `unity`, `thingiverse`, `myminifactory`, `local` or `s3`. Give both; with neither, Sketchfab → lepoly (the 1.0 pair), and one alone is refused. |
 | `--scenario-project` | The Scenario project (`proj_…`), when the key reaches several. |
 | `--cgtrader-category`, `--cgtrader-subcategory`, `--cgtrader-license`, `--cgtrader-price` | CGTrader as destination: where the drafts go; `royalty_free` (default), `editorial` or `custom`; the price in USD (default 0, free). |
 | `--aps-bucket`, `--aps-prefix`, `--aps-create-bucket`, `--aps-region` | The APS bucket key and the folder in it; make the bucket, in that region, if it doesn't exist. |
@@ -120,10 +120,10 @@ modelmover upgrade
 | `--from-dir`, `--to-dir` | The folder for a local side (a `.zip` can be read). |
 | `--s3-bucket`, `--s3-endpoint`, `--s3-region`, `--s3-prefix` | The bucket for an S3 side. Leave the endpoint out for AWS; the region is `auto` for R2. |
 | `--source-account`, `--destination-account` | The saved account (its name or id, from `modelmover keys list`) to copy from and to. Needed only when several accounts of that platform are saved; with one, it is used. A saved account's settings (an S3 bucket, endpoint, region and prefix, a Drive folder…) are used when the option isn't given; an option given wins. Keys in the environment win over saved accounts. |
-| `--library` | Lepoly as destination: the library, created if none has that name. Lepoly as source: only these libraries. |
+| `--library` | lepoly as destination: the library, created if none has that name. lepoly as source: only these libraries. |
 | `--dry-run` | The practice run: what would move, be skipped or fail, and what each field becomes. |
 | `--models` | Only these models, by id or exact name. |
-| `--format` | Sketchfab `glb`, `source`, `gltf` or `usdz`. Lepoly `original` or `glb`. Polycam `glb`, `obj`, `fbx`, `usdz`, `stl`, `dae` or `ply`. echo3D `glb`, `original` or `usdz`. Meshy `glb`, `fbx`, `obj`, `usdz`, `stl` or `3mf` (those the task made). Cesium ion `glb`. The others send the files as they are. |
+| `--format` | Sketchfab `glb`, `source`, `gltf` or `usdz`. lepoly `original` or `glb`. Polycam `glb`, `obj`, `fbx`, `usdz`, `stl`, `dae` or `ply`. echo3D `glb`, `original` or `usdz`. Meshy `glb`, `fbx`, `obj`, `usdz`, `stl` or `3mf` (those the task made). Cesium ion `glb`. The others send the files as they are. |
 | `--yes`, `--wait` | Don't ask before copying (or before `remove`). Wait out daily limits instead of stopping. |
 | `--publish`, `--private` | Sketchfab as destination. `--publish` also publishes new Thingiverse things. |
 | `--out`, `--concurrency`, `--no-tags`, `--no-collections`, `--no-keep`, `--optimize`, `--port`, `--no-open` | See `--help`. |
@@ -137,7 +137,7 @@ Some platforms can only be one side. Any source can go to any destination, excep
 | Platform | Copy from | Copy to |
 | --- | --- | --- |
 | **Sketchfab** | Your models and collections (never purchases or likes) | New models, as drafts unless you publish them |
-| **Lepoly** | Every asset of the libraries your key reaches | New assets in the library you choose |
+| **lepoly** | Every asset of the libraries your key reaches | New assets in the library you choose |
 | **Scenario** | A project's 3D assets and collections | New 3D assets in the project |
 | **Polycam** (Enterprise API) | Captures with a mesh, exported as GLB or another format | No: the API can't take finished models |
 | **echo3D** | A collection's 3D models | New entries in the collection |
@@ -157,7 +157,7 @@ Some platforms can only be one side. Any source can go to any destination, excep
 | **Local folder** | Model files under a folder, or in a `.zip` | One folder per model, with a `model.json` |
 | **S3-compatible** | Model folders, or loose model files, under a bucket and prefix | One folder per model, with a `model.json` |
 
-Only your own models are read: on Sketchfab, never purchases or likes; on Thingiverse and MyMiniFactory, never likes, collections or purchases. On Sketchfab, new models arrive as drafts, and on Thingiverse unpublished, unless you ask to publish them. On CGTrader they always arrive as drafts, and on MyMiniFactory as private objects. On Lepoly they arrive in the library you choose, on Scenario and Unity in the project, and on echo3D in the collection. A folder, bucket, repo or drive gets one folder per model, with a `model.json` beside the files. What each field becomes, pair by pair, is in [docs/platforms.md](docs/platforms.md) and in the app's help.
+Only your own models are read: on Sketchfab, never purchases or likes; on Thingiverse and MyMiniFactory, never likes, collections or purchases. On Sketchfab, new models arrive as drafts, and on Thingiverse unpublished, unless you ask to publish them. On CGTrader they always arrive as drafts, and on MyMiniFactory as private objects. On lepoly they arrive in the library you choose, on Scenario and Unity in the project, and on echo3D in the collection. A folder, bucket, repo or drive gets one folder per model, with a `model.json` beside the files. What each field becomes, pair by pair, is in [docs/platforms.md](docs/platforms.md) and in the app's help.
 
 ## Connecting each platform
 
@@ -166,7 +166,7 @@ The app asks for each of these, says where to find it, and checks it before goin
 | Platform | What you need | Where to get it | Environment variables | Guide |
 | --- | --- | --- | --- | --- |
 | Sketchfab | API token | Settings → Password & API | `SKETCHFAB_API_TOKEN` | [connect-sketchfab](docs/help/connect-sketchfab.md) |
-| Lepoly | API key (`lp_…`) | Space settings → API keys. Use the edit or manage preset to upload. | `LEPOLY_API_KEY` | [connect-lepoly](docs/help/connect-lepoly.md) |
+| lepoly | API key (`lp_…`) | Space settings → API keys. Use the edit or manage preset to upload. | `LEPOLY_API_KEY` | [connect-lepoly](docs/help/connect-lepoly.md) |
 | Scenario | API key, API secret, and the project id when the key reaches several projects | The project's API settings | `SCENARIO_API_KEY`, `SCENARIO_API_SECRET`, plus `--scenario-project proj_…` | [connect-scenario](docs/help/connect-scenario.md) |
 | Polycam | API token (`poly_…`). Needs an Enterprise plan with the API add-on. | Polycam dashboard → API Keys | `POLYCAM_API_TOKEN` | [connect-polycam](docs/help/connect-polycam.md) |
 | echo3D | The collection's API key, plus an API client id and secret | Console → Collections & Sharing → API details and API clients | `ECHO3D_API_KEY`, `ECHO3D_CLIENT_ID`, `ECHO3D_CLIENT_SECRET` | [connect-echo3d](docs/help/connect-echo3d.md) |
@@ -186,9 +186,9 @@ The app asks for each of these, says where to find it, and checks it before goin
 | Thingiverse | A user access token (not the App Token) | Your own Thingiverse app's authorize link, then the address bar | `THINGIVERSE_TOKEN` | [connect-thingiverse](docs/help/connect-thingiverse.md) |
 | MyMiniFactory | A user access token. It lasts about six hours. | Your own API client's authorize link, then the address bar | `MYMINIFACTORY_TOKEN` | [connect-myminifactory](docs/help/connect-myminifactory.md) |
 
-Each platform below says what it does, what the app's connect step asks for, and one command for each direction it supports. On the command line, export the keys first (or put them in `.env`), and add `--dry-run` to see what would happen before anything moves. Every pair but Sketchfab → Lepoly asks before copying in a terminal; `--yes` skips the question.
+Each platform below says what it does, what the app's connect step asks for, and one command for each direction it supports. On the command line, export the keys first (or put them in `.env`), and add `--dry-run` to see what would happen before anything moves. Every pair but Sketchfab → lepoly asks before copying in a terminal; `--yes` skips the question.
 
-Jump to a platform: [Sketchfab](#sketchfab) · [Lepoly](#lepoly) · [Scenario](#scenario) · [Polycam](#polycam) · [echo3D](#echo3d) · [Local folder](#local-folder) · [S3-compatible storage](#s3-compatible-storage) · [Fab](#fab) · [CGTrader](#cgtrader) · [Autodesk Platform Services](#autodesk-platform-services) · [Hugging Face](#hugging-face) · [Cesium ion](#cesium-ion) · [Meshy](#meshy) · [Tripo](#tripo) · [Hyper3D Rodin](#hyper3d-rodin) · [Google Drive](#google-drive) · [Dropbox](#dropbox) · [Unity Asset Manager](#unity-asset-manager) · [Thingiverse](#thingiverse) · [MyMiniFactory](#myminifactory).
+Jump to a platform: [Sketchfab](#sketchfab) · [lepoly](#lepoly) · [Scenario](#scenario) · [Polycam](#polycam) · [echo3D](#echo3d) · [Local folder](#local-folder) · [S3-compatible storage](#s3-compatible-storage) · [Fab](#fab) · [CGTrader](#cgtrader) · [Autodesk Platform Services](#autodesk-platform-services) · [Hugging Face](#hugging-face) · [Cesium ion](#cesium-ion) · [Meshy](#meshy) · [Tripo](#tripo) · [Hyper3D Rodin](#hyper3d-rodin) · [Google Drive](#google-drive) · [Dropbox](#dropbox) · [Unity Asset Manager](#unity-asset-manager) · [Thingiverse](#thingiverse) · [MyMiniFactory](#myminifactory).
 
 ### Sketchfab
 
@@ -202,11 +202,11 @@ modelmover migrate --from sketchfab --to local --to-dir ~/sketchfab-backup --for
 modelmover migrate --from local --from-dir ~/models --to sketchfab --dry-run                           # to (--publish, --private)
 ```
 
-### Lepoly
+### lepoly
 
-As a source, the app reads every asset of the libraries the key reaches, in its original file (or `--format glb`). As a destination, each model becomes a new asset in the library you choose. Tags, categories and the license go into the description, because Lepoly searches descriptions. The app reads your plan before anything moves. Sketchfab → Lepoly also has the optimizer and the library tab (see [The app](#the-app)).
+As a source, the app reads every asset of the libraries the key reaches, in its original file (or `--format glb`). As a destination, each model becomes a new asset in the library you choose. Tags, categories and the license go into the description, because lepoly searches descriptions. The app reads your plan before anything moves. Sketchfab → lepoly also has the optimizer and the library tab (see [The app](#the-app)).
 
-**In the app:** pick **Lepoly**. The connect step asks for the **API key** (`lp_…`; the edit or manage preset to copy into Lepoly). As a destination, choose the library, or **New library…**, when you pick models. [Guide](docs/help/connect-lepoly.md).
+**In the app:** pick **lepoly**. The connect step asks for the **API key** (`lp_…`; the edit or manage preset to copy into lepoly). As a destination, choose the library, or **New library…**, when you pick models. [Guide](docs/help/connect-lepoly.md).
 
 ```sh
 export LEPOLY_API_KEY=lp_…
@@ -444,13 +444,13 @@ LEPOLY_API_KEY="$(pass show lepoly/api-key)" modelmover                         
 
 Keys from the environment also fill in the app's connect steps, so you don't paste them again.
 
-![The Accounts panel: two Sketchfab and two Lepoly accounts, each Ready, with Edit, Add another and How keys are kept](docs/accounts.png)
+![The Accounts panel: two Sketchfab and two lepoly accounts, each Ready, with Edit, Add another and How keys are kept](docs/accounts.png)
 
 ## The app
 
 The first time you open it, it walks you through five steps:
 
-1. **Route.** Where your models are now and where the copies go, side by side. Platforms are grouped (marketplaces, 3D platforms, storage, AI generators), each side has a search box, and the To side lists only platforms that can receive models. **Ready** marks platforms whose keys are already set, and popular routes such as Sketchfab → Lepoly fill in both sides with one click. A bar at the bottom shows what is copied and what arrives before you continue.
+1. **Route.** Where your models are now and where the copies go, side by side. Platforms are grouped (marketplaces, 3D platforms, storage, AI generators), each side has a search box, and the To side lists only platforms that can receive models. **Ready** marks platforms whose keys are already set, and popular routes such as Sketchfab → lepoly fill in both sides with one click. A bar at the bottom shows what is copied and what arrives before you continue.
 2. **Connect.** Each side has a step-by-step guide that links to the exact settings page, names the access the key needs, checks fields as you type, and explains every refusal in plain words. What each platform asks for is under [Connecting each platform](#connecting-each-platform).
 
    ![Connecting Sketchfab: the steps to get the API token on the left, the field to paste it into on the right](docs/connect.png)
@@ -463,29 +463,29 @@ The first time you open it, it walks you through five steps:
 
    Big catalogs come in pages: switch between **Grid** and **List**, show 24 to 200 models per page, and move between pages from the top or the bottom. **Select all** picks every model, not only the page you see.
 
-   ![Picking models: 62 Sketchfab models selected, filters above, and the Lepoly plan, destination library, quality and format on the right](docs/pick.png)
+   ![Picking models: 62 Sketchfab models selected, filters above, and the lepoly plan, destination library, quality and format on the right](docs/pick.png)
 
    ![The list view on page 2 of 3, 24 models per page, with the pager and the page-size menu at the bottom](docs/catalog-list.png)
 
 5. **Verify.** Checks that the counts match on the destination. It lists failures with **Retry failed only**, opens a sample in the 3D viewer, and exports the record as CSV.
 
-   ![62 models copied from Sketchfab to Lepoly, each card marked as in Lepoly, with Verify on the right](docs/done.png)
+   ![62 models copied from Sketchfab to lepoly, each card marked as in lepoly, with Verify on the right](docs/done.png)
 
-For example, to copy Meshy generations to Lepoly, pick **Meshy** on From and **Lepoly** on To, paste the Meshy API key and the Lepoly key, run the check, then choose a library and the models. To back up Thingiverse, pick **Thingiverse** and **Local folder**, paste the user access token, and give a folder.
+For example, to copy Meshy generations to lepoly, pick **Meshy** on From and **lepoly** on To, paste the Meshy API key and the lepoly key, run the check, then choose a library and the models. To back up Thingiverse, pick **Thingiverse** and **Local folder**, paste the user access token, and give a folder.
 
-Keys for any platform that are set in the environment when the app starts (see [Your keys](#your-keys)) are held for its connect step: its key fields say **•••••••• Leave empty to keep it**, and only the other fields, such as a bucket or folder, need filling in. A platform counts as set when all its keys are; Dropbox needs a refresh token with its app key, or an access token. If `SKETCHFAB_API_TOKEN` and `LEPOLY_API_KEY` are both set, the app skips the walkthrough and opens on the Move tab for Sketchfab → Lepoly. Change the source or destination at any time from the header.
+Keys for any platform that are set in the environment when the app starts (see [Your keys](#your-keys)) are held for its connect step: its key fields say **•••••••• Leave empty to keep it**, and only the other fields, such as a bucket or folder, need filling in. A platform counts as set when all its keys are; Dropbox needs a refresh token with its app key, or an access token. If `SKETCHFAB_API_TOKEN` and `LEPOLY_API_KEY` are both set, the app skips the walkthrough and opens on the Move tab for Sketchfab → lepoly. Change the source or destination at any time from the header.
 
 **Switching accounts.** After the first run, the header shows **From** and **To** switchers. Each lists your accounts grouped by platform (with **Ready**, **Key not working** or **Env**, and the model count when it is known), your recent routes, **Add account…** and **Manage accounts…**. Picking one switches at once, with no steps; a running copy is paused first, after asking. ⇄ swaps the two sides when models can go the other way. **Accounts**, beside Help, opens a panel where you add accounts (each key is tested before it is kept), rename them, give one a new key, turn Remember on or off, forget one, or forget every saved key. Keys from the environment show there read-only. The steps you have done stay clickable, so you can go back to Route, Connect or Check. After a restart, the app reconnects the last route used if both accounts are still there (saved, or from the environment). Recent routes are kept in this browser as account ids only, never keys.
 
-![The To switcher open: Sketchfab and Lepoly accounts grouped by platform, each marked Ready, with Add account and Manage accounts below](docs/accounts-switch.png)
+![The To switcher open: Sketchfab and lepoly accounts grouped by platform, each marked Ready, with Add account and Manage accounts below](docs/accounts-switch.png)
 
-Sketchfab → Lepoly also has:
+Sketchfab → lepoly also has:
 
-![Moving 62 models from Sketchfab to Lepoly, 22 done: each card shows where its model is](docs/moving.png)
+![Moving 62 models from Sketchfab to lepoly, 22 done: each card shows where its model is](docs/moving.png)
 
 - **Optimized now, full quality later.** Send a lighter GLB now (textures at most 2048 px, simplified meshes) and keep the full-quality file. Later, send it as a new version of the same asset.
 
-The **Lepoly library tab** appears whenever you have a Lepoly account, whatever the pair (named after the account, as **Library · name**, when you have several). Browse libraries, upload, rename and describe assets, manage versions and collections, and delete. Anything that deletes asks first.
+The **lepoly library tab** appears whenever you have a lepoly account, whatever the pair (named after the account, as **Library · name**, when you have several). Browse libraries, upload, rename and describe assets, manage versions and collections, and delete. Anything that deletes asks first.
 
 The **3D viewer** opens any model, from either side of the move, without leaving the app. It can compare the original and the copy side by side, change the lighting, inspect textures and wireframes, measure, and save a screenshot.
 
@@ -497,11 +497,11 @@ The **3D viewer** opens any model, from either side of the move, without leaving
 
 In the app, pick the first platform on **From** and the second on **To**. On the command line, set the keys named in brackets (see [Your keys](#your-keys)), run the command, and drop `--dry-run` once the practice run looks right.
 
-- **Sketchfab → Lepoly** (`SKETCHFAB_API_TOKEN`, `LEPOLY_API_KEY`): `modelmover migrate --from sketchfab --to lepoly --library my-assets --dry-run`
+- **Sketchfab → lepoly** (`SKETCHFAB_API_TOKEN`, `LEPOLY_API_KEY`): `modelmover migrate --from sketchfab --to lepoly --library my-assets --dry-run`
 - **A folder → Google Drive** (`GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`, `GDRIVE_REFRESH_TOKEN`): `modelmover migrate --from local --from-dir ~/models --to gdrive --gdrive-folder 3D/Models --dry-run`
-- **Meshy generations → Lepoly** (`MESHY_API_KEY`, `LEPOLY_API_KEY`): `modelmover migrate --from meshy --to lepoly --library meshy --dry-run`
+- **Meshy generations → lepoly** (`MESHY_API_KEY`, `LEPOLY_API_KEY`): `modelmover migrate --from meshy --to lepoly --library meshy --dry-run`
 - **Thingiverse → a local backup** (`THINGIVERSE_TOKEN`): `modelmover migrate --from thingiverse --to local --to-dir ~/thingiverse-backup --dry-run`
-- **Lepoly → Cloudflare R2** (`LEPOLY_API_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`): `modelmover migrate --from lepoly --to s3 --s3-endpoint https://<ACCOUNT_ID>.r2.cloudflarestorage.com --s3-region auto --s3-bucket models --dry-run`
+- **lepoly → Cloudflare R2** (`LEPOLY_API_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`): `modelmover migrate --from lepoly --to s3 --s3-endpoint https://<ACCOUNT_ID>.r2.cloudflarestorage.com --s3-region auto --s3-bucket models --dry-run`
 - **Polycam captures → Sketchfab drafts** (`POLYCAM_API_TOKEN`, `SKETCHFAB_API_TOKEN`): `modelmover migrate --from polycam --to sketchfab --dry-run`
 - **A Fab export → Unity Asset Manager** (`UNITY_KEY_ID`, `UNITY_SECRET_KEY`, `UNITY_ORGANIZATION_ID`): `modelmover migrate --from fab --from-dir ~/FabExports --to unity --unity-project <id> --dry-run`
 - **Dropbox → a Hugging Face dataset** (`DROPBOX_REFRESH_TOKEN`, `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET`, `HF_TOKEN`): `modelmover migrate --from dropbox --dropbox-path /3D --to huggingface --hf-repo you/3d-models --dry-run`
@@ -518,7 +518,7 @@ Press `?` anywhere in the app, or open `http://localhost:4949/help`. The help is
 - limits and plans
 - what moves between each pair
 - optimized now, full quality later
-- the Lepoly library
+- the lepoly library
 - the 3D viewer
 - [troubleshooting](docs/help/troubleshooting.md), with a table of symptoms, causes and fixes
 - privacy and security
@@ -533,13 +533,13 @@ Press `?` anywhere in the app, or open `http://localhost:4949/help`. The help is
 - **A session secret per launch.** At start the app makes a random 32-byte secret and prints it once, inside the link it opens (`http://localhost:4949/?token=…`). Opening the link turns it into an `HttpOnly`, `SameSite=Strict` cookie named after the port and redirects to the same page without it, so it leaves the address bar and history. Every `/api/` route, the 3D viewer's included, answers 401 without the cookie (or `Authorization: Bearer <secret>`, for scripts); the app's pages say to open the terminal's link. Static files (scripts, styles, icons) hold no data and stay public. The secret is compared in constant time, is new on every start (old cookies stop working), and appears in no other output, error or log. `MODELMOVER_TOKEN` sets a fixed one for automation: make it long and random. The command line and the MCP server don't use the HTTP API, so they need none of this.
 - The local server listens on `127.0.0.1` only. It rejects requests whose `Host` or `Origin` isn't its own, so other sites can't reach it and DNS rebinding doesn't work. Requests that change anything must be JSON or carry the app’s own header.
 - Keys and secrets stay in the server's memory. They are never written to a file and never sent back to the page; they are saved in the operating system's keychain only when you tick Remember on this computer, and only once the connection works. The keychain tools are run without a shell, and the key goes to them on standard input, not on the command line. They are also filtered out of every response, event stream, log line and CSV, and the tests check this.
-- The page runs under a strict Content Security Policy and loads nothing from other sites. Lepoly is reached through an allow-list of its documented API routes, on the server side.
+- The page runs under a strict Content Security Policy and loads nothing from other sites. lepoly is reached through an allow-list of its documented API routes, on the server side.
 - Markdown in the help is rendered by a small built-in renderer that allows no raw HTML and only safe links.
 
 ## Limits
 
 - **Sketchfab** limits upload size and uploads per day by plan, and rate-limits its API. Uploads are processed by Sketchfab after they arrive.
-- **Lepoly** plans limit storage, the size of one file and the number of models a day. The app reads your plan before a move. At a daily limit it waits (with `--wait`) or stops cleanly; nothing is marked failed.
+- **lepoly** plans limit storage, the size of one file and the number of models a day. The app reads your plan before a move. At a daily limit it waits (with `--wait`) or stops cleanly; nothing is marked failed.
 - **S3-compatible storage** takes objects up to 5 TiB. Large files are sent in parts.
 - **Scenario** publishes no size limit. Files are sent in 16 MiB parts, and the app waits until Scenario has imported each one.
 - **Polycam** needs an Enterprise plan with the API add-on. Each copy asks Polycam for an export, which usually takes under a minute.
@@ -562,7 +562,7 @@ Every platform passes the automated tests, which run against fake servers built 
 
 | Tested | Platforms |
 | --- | --- |
-| **With real accounts** | Sketchfab, Lepoly |
+| **With real accounts** | Sketchfab, lepoly |
 | **Automated tests only** | Local folder, S3-compatible storage, Scenario, Polycam, echo3D, Fab, CGTrader, Autodesk Platform Services, Hugging Face, Cesium ion, Meshy, Tripo, Hyper3D Rodin, Google Drive, Dropbox, Unity Asset Manager, Thingiverse, MyMiniFactory |
 
 The local-folder and Fab tests read and write real files on disk; the others talk to fake servers, so a real account may answer in ways the documentation doesn't describe. For any platform in the second row, start with `--dry-run` (or **Try a practice run** in the app), then copy a single model and check it before copying the rest. If something goes wrong, [open an issue](https://github.com/chrispmonkey/modelmover/issues) with what the app said.
@@ -580,7 +580,7 @@ The code is in [`src/`](src):
 | --- | --- |
 | `providers/` | One adapter per platform |
 | `transfer.js` | The any-to-any queue |
-| `migrator.js` | The Sketchfab → Lepoly queue |
+| `migrator.js` | The Sketchfab → lepoly queue |
 | `server.js` | The local app |
 | `cli.js` | The command line |
 
@@ -588,4 +588,4 @@ The interface is in [`web/`](web).
 
 ## License
 
-Copyright 2026 Christopher Price. Apache License 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). Not affiliated with, endorsed by or sponsored by Sketchfab, Epic Games (Fab), Lepoly, Scenario, Polycam, echo3D, CGTrader, Autodesk, Hugging Face, Cesium, Meshy, Tripo, Hyper3D (Rodin), Google, Dropbox, Unity, Thingiverse, MyMiniFactory, Amazon Web Services, Cloudflare, Backblaze or MinIO. All product names and trademarks belong to their owners and are used only to say which platforms the app works with.
+Copyright 2026 Christopher Price. Apache License 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). Not affiliated with, endorsed by or sponsored by Sketchfab, Epic Games (Fab), lepoly, Scenario, Polycam, echo3D, CGTrader, Autodesk, Hugging Face, Cesium, Meshy, Tripo, Hyper3D (Rodin), Google, Dropbox, Unity, Thingiverse, MyMiniFactory, Amazon Web Services, Cloudflare, Backblaze or MinIO. All product names and trademarks belong to their owners and are used only to say which platforms the app works with.

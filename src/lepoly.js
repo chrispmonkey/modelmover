@@ -8,7 +8,7 @@ import { planFromDetails } from './plans.js';
 
 const BASE = 'https://api.lepoly.com/v1';
 
-/** File extensions Lepoly accepts (https://api.lepoly.com/v1/quickstart, "Accepted formats"). */
+/** File extensions lepoly accepts (https://api.lepoly.com/v1/quickstart, "Accepted formats"). */
 export const LEPOLY_EXTENSIONS = ['.glb', '.gltf', '.obj', '.fbx', '.stl', '.ply', '.usdz', '.usda', '.usdc', '.zip', '.step', '.stp', '.iges', '.igs', '.blend'];
 
 /** Error codes that stop the whole queue: the plan or the daily budget, not one file, is at fault. */
@@ -23,7 +23,7 @@ export const BLOCKING_CODES = new Set([
 
 function parseError(response, body) {
   const error = body?.error ?? {};
-  return new ApiError('Lepoly', response.status, error.code ?? `HTTP_${response.status}`, error.message ?? `Lepoly answered ${response.status}.`, {
+  return new ApiError('lepoly', response.status, error.code ?? `HTTP_${response.status}`, error.message ?? `lepoly answered ${response.status}.`, {
     details: error.details,
     requestId: error.requestId ?? response.headers.get('request-id'),
   });
@@ -42,12 +42,12 @@ export function putFileRange(url, filePath, start, end, onBytes = () => {}, { si
         if (res.statusCode >= 200 && res.statusCode < 300) return resolve(res.headers.etag ?? null);
         const text = Buffer.concat(chunks).toString('utf8');
         const code = /<Code>([^<]+)<\/Code>/.exec(text)?.[1] ?? `HTTP_${res.statusCode}`;
-        reject(new ApiError('Lepoly storage', res.statusCode, code, `The file transfer was refused (${code}).`));
+        reject(new ApiError('lepoly storage', res.statusCode, code, `The file transfer was refused (${code}).`));
       });
       res.on('error', reject);
     });
     req.on('error', (error) =>
-      reject(signal?.aborted ? error : new ApiError('Lepoly storage', 0, 'NETWORK_ERROR', `The file transfer was interrupted: ${error.code ?? error.message}`)),
+      reject(signal?.aborted ? error : new ApiError('lepoly storage', 0, 'NETWORK_ERROR', `The file transfer was interrupted: ${error.code ?? error.message}`)),
     );
     if (length === 0) return req.end();
     const stream = createReadStream(filePath, { start, end: end - 1, highWaterMark: 1 << 20 });
@@ -59,7 +59,7 @@ export function putFileRange(url, filePath, start, end, onBytes = () => {}, { si
 
 export class Lepoly {
   constructor(key, { base = BASE, source = 'modelmover/1.1.0' } = {}) {
-    if (!key) throw new ApiError('Lepoly', 401, 'UNAUTHORIZED', 'A Lepoly API key is required.');
+    if (!key) throw new ApiError('lepoly', 401, 'UNAUTHORIZED', 'A lepoly API key is required.');
     this.key = key.trim();
     this.base = base;
     this.source = source;
@@ -70,7 +70,7 @@ export class Lepoly {
     const url = new URL(this.base + path);
     for (const [name, value] of Object.entries(query ?? {})) if (value !== undefined) url.searchParams.set(name, String(value));
     const response = await fetchWithRetry(
-      'Lepoly',
+      'lepoly',
       url,
       {
         method,
@@ -210,9 +210,9 @@ export class Lepoly {
       if (version.processing === 'ready') return version;
       if (version.processing === 'failed') {
         const failure = version.failure ?? {};
-        throw new ApiError('Lepoly', 422, failure.code ?? 'ingest.failed', failure.message ?? 'Lepoly could not process this file.');
+        throw new ApiError('lepoly', 422, failure.code ?? 'ingest.failed', failure.message ?? 'lepoly could not process this file.');
       }
-      if (Date.now() > deadline) throw new ApiError('Lepoly', 0, 'PROCESSING_TIMEOUT', 'Lepoly is still processing this file. It may finish on its own; check the asset in Lepoly.');
+      if (Date.now() > deadline) throw new ApiError('lepoly', 0, 'PROCESSING_TIMEOUT', 'lepoly is still processing this file. It may finish on its own; check the asset in lepoly.');
       await sleep(Math.max(2, Number(headers.get('retry-after')) || retryAfter) * 1000, signal);
     }
   }

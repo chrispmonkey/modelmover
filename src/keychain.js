@@ -544,7 +544,7 @@ export function createKeychain({ platform = process.platform, spawn = nodeSpawn,
   }
 }
 
-/** Saved accounts as the start-up line names them: "Sketchfab (Studio), Lepoly". */
+/** Saved accounts as the start-up line names them: "Sketchfab (Studio), lepoly". */
 export const savedNames = (accounts, providers) => accounts.map((a) => `${providers[a.provider]?.name ?? a.provider}${a.label ? ` (${a.label})` : ''}`).join(', ');
 
 /** A new account id: stable once made, random, and a plain word the tools take without quoting. */

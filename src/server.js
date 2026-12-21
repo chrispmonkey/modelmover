@@ -78,7 +78,7 @@ const CSP = [
   "connect-src 'self' blob: data:",
 ].join('; ');
 
-// Every route of the Lepoly API (v1), so the app can do anything the API can. The browser reaches them
+// Every route of the lepoly API (v1), so the app can do anything the API can. The browser reaches them
 // through /api/lepoly/… on this machine; the key never leaves this process. Anything else is refused.
 const ID = '[A-Za-z0-9_-]{1,128}';
 const LEPOLY_ROUTES = [
@@ -122,7 +122,7 @@ const csv = (rows) => rows.map((row) => row.map((cell) => `"${String(cell ?? '')
  * steps, the environment (one account per platform, "from environment"), or the OS keychain, where an
  * account is saved only when the user asks ("Remember on this computer") and its connection worked
  * (`keychain`, see ./keychain.js). Two layers share them:
- *   - the Sketchfab → Lepoly move (session, migrator: optimize, full quality later, the Lepoly tab);
+ *   - the Sketchfab → lepoly move (session, migrator: optimize, full quality later, the lepoly tab);
  *   - any other source → destination pair (sides, transfer: ./providers/ and ./transfer.js).
  */
 // `bases` points the clients at other API roots, `providerConfig` adds settings per provider and
@@ -248,11 +248,11 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     });
   }
 
-  // Lepoly clients for accounts that are not a side (the Library tab can browse any Lepoly account held).
-  const libraryClients = new Map(); // key → Lepoly
+  // lepoly clients for accounts that are not a side (the Library tab can browse any lepoly account held).
+  const libraryClients = new Map(); // key → lepoly
   /**
-   * The Lepoly account the Library tab (and the Lepoly routes) use: a Lepoly destination, else a
-   * Lepoly source, else the default Lepoly account held (one whose key wasn't refused). Null with none.
+   * The lepoly account the Library tab (and the lepoly routes) use: a lepoly destination, else a
+   * lepoly source, else the default lepoly account held (one whose key wasn't refused). Null with none.
    */
   function libraryTarget() {
     for (const side of ['destination', 'source']) {
@@ -267,10 +267,10 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     if (!client) libraryClients.set(account.credentials.key, (client = new Lepoly(account.credentials.key, bases.lepoly ? { base: bases.lepoly } : undefined)));
     return { account, client };
   }
-  /** The Lepoly client of whatever is connected: the move's, a Lepoly side, else a Lepoly account held. */
+  /** The lepoly client of whatever is connected: the move's, a lepoly side, else a lepoly account held. */
   const lepolyClient = () => libraryTarget()?.client ?? null;
 
-  /** What the page needs for the Library tab: whose library, and whether several Lepoly accounts are held. */
+  /** What the page needs for the Library tab: whose library, and whether several lepoly accounts are held. */
   function publicLibrary() {
     const target = libraryTarget();
     if (!target) return null;
@@ -281,7 +281,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
 
   async function plan(libraryId, refresh) {
     const lepoly = lepolyClient();
-    // The plan belongs to one account: another Lepoly account in use means asking again.
+    // The plan belongs to one account: another lepoly account in use means asking again.
     if (session.plan && !refresh && session.planOf === lepoly) return session.plan;
     session.planOf = lepoly;
     const target = libraryId ?? (await lepoly.libraries())[0]?.id;
@@ -290,7 +290,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     return session.plan;
   }
 
-  // ---- the Sketchfab → Lepoly move ------------------------------------------------------------------
+  // ---- the Sketchfab → lepoly move ------------------------------------------------------------------
 
   async function connect({ sketchfabToken, lepolyKey }, { mirror = true } = {}) {
     remember({ token: sketchfabToken, key: lepolyKey });
@@ -299,10 +299,10 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     const lepoly = lepolyKey ? new Lepoly(lepolyKey, bases.lepoly ? { base: bases.lepoly } : undefined) : null;
     const [me, key] = await Promise.all([
       sketchfab ? sketchfab.me().catch((error) => ((errors.sketchfab = message(error, 'sketchfab')), null)) : ((errors.sketchfab = 'Paste your Sketchfab API token.'), null),
-      lepoly ? lepoly.keyInfo().catch((error) => ((errors.lepoly = message(error, 'lepoly')), null)) : ((errors.lepoly = 'Paste your Lepoly API key.'), null),
+      lepoly ? lepoly.keyInfo().catch((error) => ((errors.lepoly = message(error, 'lepoly')), null)) : ((errors.lepoly = 'Paste your lepoly API key.'), null),
     ]);
     if (key && !WRITE_SCOPES.every((scope) => key.scopes?.includes(scope))) {
-      errors.lepoly = 'This Lepoly key can only read. Create a key with the edit or manage preset.';
+      errors.lepoly = 'This lepoly key can only read. Create a key with the edit or manage preset.';
     }
     if (Object.keys(errors).length) return { ok: false, errors };
     Object.assign(session, { sketchfab, lepoly, me, key, models: null, collectionsCount: null, plan: null });
@@ -325,7 +325,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
   }
 
   function message(error, service) {
-    if (error.status === 401) return service === 'sketchfab' ? 'Sketchfab did not accept this token.' : 'Lepoly did not accept this key: it may be mistyped, expired or revoked.';
+    if (error.status === 401) return service === 'sketchfab' ? 'Sketchfab did not accept this token.' : 'lepoly did not accept this key: it may be mistyped, expired or revoked.';
     return error.message;
   }
 
@@ -336,7 +336,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
 
   // ---- any source → any destination ---------------------------------------------------------------
 
-  /** 'migrator' for Sketchfab → Lepoly (optimize, full quality later), 'transfer' for any other pair. */
+  /** 'migrator' for Sketchfab → lepoly (optimize, full quality later), 'transfer' for any other pair. */
   const pairKind = () => (!sides.source || !sides.destination ? null : sides.source.id === 'sketchfab' && sides.destination.id === 'lepoly' ? 'migrator' : 'transfer');
   const busy = () => Boolean(migrator?.busy || transfer?.busy);
 
@@ -655,7 +655,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
       if (code === 'RATE_LIMITED') return { _: 'Sketchfab asked to slow down. Wait a minute and try again.' };
     }
     if (id === 'lepoly') {
-      if (status === 401 || code === 'UNAUTHORIZED') return { key: 'Lepoly didn’t accept this key: it may be mistyped, expired or revoked. Make a new one in your space’s settings → API keys.' };
+      if (status === 401 || code === 'UNAUTHORIZED') return { key: 'lepoly didn’t accept this key: it may be mistyped, expired or revoked. Make a new one in your space’s settings → API keys.' };
       if (status === 403) return { key: 'This key may not do that. Make a key with the edit or manage preset.' };
     }
     if (id === 's3') {
@@ -819,7 +819,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     }
     const { provider, options } = tried;
     if (id === 'lepoly' && side === 'destination' && provider.account?.canUpload === false) {
-      return { ok: false, errors: { key: 'This key can only read. To copy models into Lepoly, make a key with the edit or manage preset.' }, help: entry.guide.help };
+      return { ok: false, errors: { key: 'This key can only read. To copy models into lepoly, make a key with the edit or manage preset.' }, help: entry.guide.help };
     }
     if (['aps', 'huggingface', 'gdrive', 'dropbox'].includes(id) && side === 'destination' && sides.source?.id === id && sides.source.provider.scope === provider.scope) {
       return { ok: false, errors: { [{ gdrive: 'folder', dropbox: 'path' }[id] ?? 'prefix']: 'This is where the models come from. Choose another folder or prefix.' }, help: entry.guide.help };
@@ -913,7 +913,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
   }
   const defaultLabel = (provider) => provider.account?.username ?? provider.account?.name ?? provider.scope ?? null;
 
-  /** Keeps the Sketchfab → Lepoly move bound to the connected pair, or lets it go. */
+  /** Keeps the Sketchfab → lepoly move bound to the connected pair, or lets it go. */
   async function syncMove() {
     if (pairKind() === 'migrator') {
       const token = sideAccount('source')?.credentials.token;
@@ -1124,7 +1124,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     requirePair();
     const kind = pairKind();
     if (kind === 'migrator') requireSession();
-    if (kind === 'migrator' && !libraryId) throw new ApiError('app', 400, 'NO_LIBRARY', 'Choose the Lepoly library to look in.');
+    if (kind === 'migrator' && !libraryId) throw new ApiError('app', 400, 'NO_LIBRARY', 'Choose the lepoly library to look in.');
     const key = checkKey(libraryId);
     const fresh = check.key === key && (check.status === 'checking' || (['done', 'unavailable'].includes(check.status) && Date.now() - check.doneAt < CHECK_TTL_MS));
     if (fresh && !refresh) return publicCheck();
@@ -1181,7 +1181,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     if (verdict === 'copied') {
       if (kind === 'migrator') {
         const lib = libraryId ?? check.libraryId;
-        if (!lib) throw new ApiError('app', 400, 'NO_LIBRARY', 'Choose the Lepoly library first.');
+        if (!lib) throw new ApiError('app', 400, 'NO_LIBRARY', 'Choose the lepoly library first.');
         migrated = await migrator.markCopied(id, { libraryId: lib, assetId: destId, name: source.name, viewerUrl: httpUrl(destUrl), sketchfabUrl: source.viewerUrl ?? null });
       } else {
         const entry = await bindTransfer().markCopied(canonical, { destId, url: httpUrl(destUrl), name: destName ?? source.name });
@@ -1220,7 +1220,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
       sides.destination.provider.libraryId = libraryId;
       sides.destination.options = { ...sides.destination.options, libraryId };
     }
-    if (sides.destination.id === 'lepoly' && !sides.destination.provider.libraryId) throw new ApiError('app', 400, 'NO_LIBRARY', 'Choose the Lepoly library to copy into.');
+    if (sides.destination.id === 'lepoly' && !sides.destination.provider.libraryId) throw new ApiError('app', 400, 'NO_LIBRARY', 'Choose the lepoly library to copy into.');
     return clientSnapshot(await t.start(chosen, transferOptions(body.options ?? body)));
   }
 
@@ -1324,7 +1324,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     return req.headers['x-modelmover'] === '1';
   }
 
-  /** Streams a file from the browser to Lepoly: a new asset in a library, or a new version of an asset. */
+  /** Streams a file from the browser to lepoly: a new asset in a library, or a new version of an asset. */
   async function uploadFile(req, url) {
     const lepoly = requireLepoly();
     const fileName = String(url.searchParams.get('fileName') ?? '').replace(/[\\/]/g, '').slice(0, 200);
@@ -1370,7 +1370,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
       requireSession();
       const list = await models(url.searchParams.has('refresh'));
       await migrator.loadManifest();
-      // Only what is in this Lepoly account's libraries counts as moved (records keep every account's).
+      // Only what is in this lepoly account's libraries counts as moved (records keep every account's).
       const ids = await session.lepoly.libraries().then((list) => new Set(list.map((l) => l.id)), () => null);
       return list.map((model) => ({ ...model, migrated: migrator.recordIn(model.uid, ids?.size ? ids : null), switchable: !model.available && !model.forSale && !model.isPrivate && Boolean(model.publishedAt) }));
     },
@@ -1444,7 +1444,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     },
     'POST /api/migration/remove': async (body) => {
       requireSession();
-      if (body.confirm !== true) throw new ApiError('app', 400, 'CONFIRM', 'Removing deletes the assets from Lepoly; confirm it.');
+      if (body.confirm !== true) throw new ApiError('app', 400, 'CONFIRM', 'Removing deletes the assets from lepoly; confirm it.');
       if (!Array.isArray(body.uids) || !body.uids.length) throw new ApiError('app', 400, 'NOTHING_SELECTED', 'Select the models to remove.');
       const result = await migrator.removeFromLepoly(body.uids);
       session.plan = null; // storage was freed
@@ -1484,7 +1484,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
       return list.map((c) => ({ id: c.id, name: c.name, models: c.modelIds.length }));
     },
     'GET /api/destination/libraries': async () => {
-      if (sides.destination?.id !== 'lepoly') throw new ApiError('app', 400, 'NOT_LEPOLY', 'Only a Lepoly destination has libraries.');
+      if (sides.destination?.id !== 'lepoly') throw new ApiError('app', 400, 'NOT_LEPOLY', 'Only a lepoly destination has libraries.');
       const libraries = (await sides.destination.provider.client.libraries()).map((l) => ({ id: l.id, name: l.name, slug: l.slug ?? null, assetCount: l.assetCount ?? null }));
       sides.destination.libraries = libraries;
       return libraries;
@@ -1650,12 +1650,12 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
   const viewer = createViewerRoutes({ get: () => ({ session, migrator, lepoly: lepolyClient(), lepolyOf: (side) => (SIDES.includes(side) && sides[side]?.id === 'lepoly' ? sides[side].provider.client : null) }) });
 
   function requireSession() {
-    if (!session.sketchfab || !session.lepoly) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect Sketchfab and Lepoly first.');
+    if (!session.sketchfab || !session.lepoly) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect Sketchfab and lepoly first.');
   }
 
   function requireLepoly() {
     const lepoly = lepolyClient();
-    if (!lepoly) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect Lepoly first.');
+    if (!lepoly) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect lepoly first.');
     return lepoly;
   }
 
@@ -1667,7 +1667,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     stream.pipe(res);
   }
 
-  /** A local source model's thumbnail (Sketchfab and Lepoly thumbnails are links the page loads itself). */
+  /** A local source model's thumbnail (Sketchfab and lepoly thumbnails are links the page loads itself). */
   async function sourceThumbnail(res, url) {
     const s = sides.source;
     const entry = FOLDER_SOURCES.has(s?.id) ? s.provider.index.get(url.searchParams.get('id')) : null;
@@ -1776,12 +1776,12 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
       try {
         const lepoly = requireLepoly();
         const path = url.pathname.slice('/api/lepoly'.length);
-        if (!allowedLepolyRoute(req.method, path)) return json(res, 404, { error: { code: 'NOT_FOUND', message: `Lepoly has no ${req.method} ${path}.` } });
+        if (!allowedLepolyRoute(req.method, path)) return json(res, 404, { error: { code: 'NOT_FOUND', message: `lepoly has no ${req.method} ${path}.` } });
         const body = ['POST', 'PATCH', 'PUT'].includes(req.method) ? await readBody(req) : undefined;
         const query = Object.fromEntries(url.searchParams);
         const answer = await lepoly.call(req.method, path, { query, body: body && Object.keys(body).length ? body : undefined });
         if (req.method === 'DELETE' || req.method === 'PATCH' || req.method === 'POST') session.plan = null;
-        // A model deleted here is no longer "in Lepoly" for the Move tab, which can then move it again.
+        // A model deleted here is no longer "in lepoly" for the Move tab, which can then move it again.
         const deleted = req.method === 'DELETE' && path.match(/^\/assets\/([^/]+)$/);
         if (deleted) await migrator?.forgetAsset(decodeURIComponent(deleted[1]));
         res.writeHead(answer.status === 204 ? 200 : answer.status, {

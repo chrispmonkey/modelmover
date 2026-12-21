@@ -3,7 +3,7 @@
 // Licenses: one canonical id per license (SPDX for Creative Commons), and how each platform names it.
 //
 // Sketchfab slugs and labels are those of GET https://api.sketchfab.com/v3/licenses (December 2026).
-// Lepoly has no license field: the license goes in the description footer and the local sidecar.
+// lepoly has no license field: the license goes in the description footer and the local sidecar.
 
 export const LICENSES = [
   { id: 'CC-BY-4.0', label: 'CC Attribution', fullName: 'Creative Commons Attribution 4.0', url: 'https://creativecommons.org/licenses/by/4.0/', sketchfab: 'by' },

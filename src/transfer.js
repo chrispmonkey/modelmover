@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Christopher Price
 // Moves models from any source provider to any destination provider (./providers/), a few at a time:
-// download → upload → process, then collections. The Sketchfab → Lepoly move of migrator.js, made
+// download → upload → process, then collections. The Sketchfab → lepoly move of migrator.js, made
 // generic.
 //
 // Resumable: every model that lands is recorded in <recordsDir>/transfers.json (the per-user records
@@ -64,7 +64,7 @@ export class Transfer extends EventEmitter {
     this.manifestPath = join(this.recordsDir, 'transfers.json');
     this.legacyDirs = legacyDirs;
     this.removed = new Set(); // "sourceKey\u0000destKey" forgotten here: not brought back from another process's write
-    this.moved = {}; // Sketchfab → Lepoly: the app's move records (manifest.json), which count too
+    this.moved = {}; // Sketchfab → lepoly: the app's move records (manifest.json), which count too
     this.found = null; // what checkDestination() found: { matches: Map(sourceId → match), looked, capped, at }
     this.workRoot = join(this.stateDir, 'work');
     this.concurrency = concurrency;

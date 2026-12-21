@@ -1,5 +1,5 @@
-// The Library tab follows the Lepoly accounts held, not the pair: none with no Lepoly account, the
-// Lepoly side's account when there is one, else the default one; named after it when there are several.
+// The Library tab follows the lepoly accounts held, not the pair: none with no lepoly account, the
+// lepoly side's account when there is one, else the default one; named after it when there are several.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -38,14 +38,14 @@ async function call(method, path, body) {
 }
 const library = async () => (await call('GET', '/api/session')).data.library;
 
-test('the tab name: "Lepoly library" with one Lepoly account, whose library it is with several', () => {
-  assert.equal(libraryTabLabel({ label: 'Space', several: false }), 'Lepoly library');
+test('the tab name: "lepoly library" with one lepoly account, whose library it is with several', () => {
+  assert.equal(libraryTabLabel({ label: 'Space', several: false }), 'lepoly library');
   assert.equal(libraryTabLabel({ label: 'Studio North', several: true }), 'Library · Studio North');
-  assert.equal(libraryTabLabel({ label: null, several: true }), 'Lepoly library');
+  assert.equal(libraryTabLabel({ label: null, several: true }), 'lepoly library');
 });
 
-test('the Library tab follows the Lepoly accounts held, whatever the pair', async () => {
-  // Local folder → local folder, no Lepoly account: no tab, and the Lepoly routes refuse.
+test('the Library tab follows the lepoly accounts held, whatever the pair', async () => {
+  // Local folder → local folder, no lepoly account: no tab, and the lepoly routes refuse.
   for (const side of ['source', 'destination']) {
     const r = await call('POST', '/api/connections', { side, provider: 'local', credentials: { path: join(root, side === 'source' ? 'in' : 'out') } });
     assert.equal(r.data.ok, true, JSON.stringify(r.data));
@@ -54,7 +54,7 @@ test('the Library tab follows the Lepoly accounts held, whatever the pair', asyn
   assert.equal(await library(), null);
   assert.equal((await call('GET', '/api/lepoly/libraries')).status, 401);
 
-  // A Lepoly account held, though neither side is Lepoly: the tab shows its library.
+  // A lepoly account held, though neither side is lepoly: the tab shows its library.
   const first = await call('POST', '/api/accounts/add', { provider: 'lepoly', credentials: { key: 'lp_fake-key-for-tests' } });
   assert.equal(first.data.ok, true, JSON.stringify(first.data));
   assert.deepEqual(await library(), { account: first.data.account, label: 'Space', several: false });
@@ -62,20 +62,20 @@ test('the Library tab follows the Lepoly accounts held, whatever the pair', asyn
   assert.equal(listed.status, 200);
   assert.equal(listed.data.data[0].id, 'L1');
 
-  // A second Lepoly account: the tab says whose library it shows.
+  // A second lepoly account: the tab says whose library it shows.
   const second = await call('POST', '/api/accounts/add', { provider: 'lepoly', credentials: { key: 'lp_studio-key-for-tests' } });
   assert.equal(second.data.ok, true, JSON.stringify(second.data));
   assert.notEqual(second.data.account, first.data.account);
   assert.equal((await library()).several, true);
 
-  // Lepoly as the destination: the tab shows that account's library.
+  // lepoly as the destination: the tab shows that account's library.
   const used = await call('POST', '/api/accounts/use', { account: second.data.account, side: 'destination' });
   assert.equal(used.data.ok, true, JSON.stringify(used.data));
   assert.deepEqual(await library(), { account: second.data.account, label: 'Studio', several: true });
   await call('POST', '/api/accounts/use', { account: first.data.account, side: 'destination' });
   assert.equal((await library()).label, 'Space');
 
-  // Back to local → local, with both Lepoly accounts forgotten: the tab goes.
+  // Back to local → local, with both lepoly accounts forgotten: the tab goes.
   const local = await call('POST', '/api/connections', { side: 'destination', provider: 'local', credentials: { path: join(root, 'out') } });
   assert.equal(local.data.ok, true, JSON.stringify(local.data));
   for (const account of [first.data.account, second.data.account]) {

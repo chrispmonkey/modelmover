@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Christopher Price
-// The catalog's controls, shared by the Copy tab (web/app.js) and the Lepoly library (web/library.js):
+// The catalog's controls, shared by the Copy tab (web/app.js) and the lepoly library (web/library.js):
 // Grid | List, the pagers, models per page, the list's sortable header and its page checkbox, the
 // select-all / this page / none row, checkbox picking with Shift ranges, and what a page change does
 // (announce, scroll, focus). Each screen keeps its own state and passes callbacks; the numbers come

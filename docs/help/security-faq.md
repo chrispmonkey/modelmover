@@ -13,7 +13,7 @@ In the program's memory, while it runs. Nothing else, unless you ask:
 ## Are my keys encrypted?
 
 - **Saved keys** are encrypted by the operating system's keychain, which unlocks with your login.
-- **To the platforms**, every key travels over HTTPS, to that platform only: the Sketchfab token to Sketchfab, the Lepoly key to Lepoly, and so on.
+- **To the platforms**, every key travels over HTTPS, to that platform only: the Sketchfab token to Sketchfab, the lepoly key to lepoly, and so on.
 - **Between your browser and the app**, keys don't travel at all: you type a key into the page once, and it goes over the loopback connection (`127.0.0.1`) to the program on the same computer, which keeps it. Loopback traffic never leaves the computer and never touches a network card, so there is nothing on the wire to intercept. That is why local tools such as Jupyter and code-server use plain `http://localhost` too: a certificate for `localhost` can't be issued by a public authority, and a self-signed one would only train you to click through browser warnings.
 
 ## Can other websites use the app?
@@ -54,7 +54,7 @@ Revoking the key on the platform itself also works, and stops it everywhere.
 
 ## What happens to my files?
 
-Every pair is a copy: nothing at the source is deleted, changed or unpublished, unless you turn on the Beta option that makes Sketchfab models downloadable for a moment each and switches them back. On the destination, new models arrive as drafts, unpublished or private where the platform has that choice (Sketchfab, Thingiverse, CGTrader), unless you ask otherwise. The app deletes only what you ask for in the Lepoly library, and files it wrote itself when a model is copied again into the same folder. [Privacy and security](/help/privacy-security#copy-not-move) lists every case.
+Every pair is a copy: nothing at the source is deleted, changed or unpublished, unless you turn on the Beta option that makes Sketchfab models downloadable for a moment each and switches them back. On the destination, new models arrive as drafts, unpublished or private where the platform has that choice (Sketchfab, Thingiverse, CGTrader), unless you ask otherwise. The app deletes only what you ask for in the lepoly library, and files it wrote itself when a model is copied again into the same folder. [Privacy and security](/help/privacy-security#copy-not-move) lists every case.
 
 ## Environment variables or saved keys: which wins?
 

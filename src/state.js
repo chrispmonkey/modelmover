@@ -9,10 +9,10 @@
 //   MODELMOVER_STATE_DIR overrides all three.
 //
 // In it:
-//   manifest.json   Sketchfab → Lepoly moves (uid → library, asset)
+//   manifest.json   Sketchfab → lepoly moves (uid → library, asset)
 //   transfers.json  every other pair: (provider|scope|id) → (provider|scope) → destination id
 //   matches.json    what the user said about a model found on the destination ("not the same model")
-// Scopes carry the account (a Sketchfab username, a Lepoly library, a bucket and prefix…), so one
+// Scopes carry the account (a Sketchfab username, a lepoly library, a bucket and prefix…), so one
 // file holds every account pair without mixing them. No key or token is ever written here.
 //
 // Before this, the records sat in the copies folder (--out, default ./modelmover-export, relative to

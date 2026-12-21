@@ -31,7 +31,7 @@ export const ICON_SEARCH = '<svg width="16" height="16" viewBox="0 0 16 16" fill
 export function bytes(n) {
   if (!Number.isFinite(n) || n <= 0) return '0 MB';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  // Binary units, as Lepoly's plans count them (its "500 MB" is 500 × 1024² bytes).
+  // Binary units, as lepoly's plans count them (its "500 MB" is 500 × 1024² bytes).
   const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
   const v = n / 1024 ** i;
   return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
@@ -40,11 +40,11 @@ export const plural = (n, one, many = `${one}s`) => `${n.toLocaleString()} ${n =
 export const compact = (n) => (n >= 999_500 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
 /**
- * The Library tab's name: "Lepoly library" with one Lepoly account, else whose library it is
- * ("Library · Chris Price"), so two Lepoly accounts can't be confused.
+ * The Library tab's name: "lepoly library" with one lepoly account, else whose library it is
+ * ("Library · Chris Price"), so two lepoly accounts can't be confused.
  */
 export function libraryTabLabel(library) {
-  return library?.several && library.label ? `Library · ${library.label}` : 'Lepoly library';
+  return library?.several && library.label ? `Library · ${library.label}` : 'lepoly library';
 }
 
 /**

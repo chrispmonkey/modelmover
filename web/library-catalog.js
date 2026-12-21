@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Christopher Price
-// The Lepoly library's catalog, with no DOM: an asset from the API in the shape the cards and rows
+// The lepoly library's catalog, with no DOM: an asset from the API in the shape the cards and rows
 // read, the filters (state, format, size, date, versions), their counts, and the sorts. Only fields
 // the API returns are used; a filter whose field no asset carries offers nothing.
 // web/library.js draws them; test/library-catalog.test.js checks them.
@@ -8,7 +8,7 @@
 const MB = 1024 ** 2;
 const DAY = 24 * 60 * 60 * 1000;
 
-/** The file format of a version: what Lepoly says, else the original file's extension; upper case. */
+/** The file format of a version: what lepoly says, else the original file's extension; upper case. */
 export function formatOf(version) {
   const stated = version?.original?.format;
   if (stated) return String(stated).replace(/^\./, '').toUpperCase();
@@ -45,7 +45,7 @@ export function asCard(asset, extra = {}) {
 /** The state of the current version, for the chips: ready, processing (queued too) or failed. */
 export const stateOf = (card) => (!card.version ? 'none' : card.processing === 'failed' ? 'failed' : card.processing && card.processing !== 'ready' ? 'processing' : 'ready');
 
-// The chips: one state at a time. "Has drafts" only shows when Lepoly said how many drafts there are.
+// The chips: one state at a time. "Has drafts" only shows when lepoly said how many drafts there are.
 export const STATES = [
   ['all', 'All'],
   ['ready', 'Ready'],
@@ -69,7 +69,7 @@ export const DATE_BUCKETS = {
   older: { label: 'Over a year ago', test: (age) => age > 365 * DAY },
 };
 
-// Versions: from the count when Lepoly gives one, else from the current version's number (a v3 has
+// Versions: from the count when lepoly gives one, else from the current version's number (a v3 has
 // had at least three versions).
 const versionsOf = (card) => card.versions ?? card.number;
 export const VERSION_BUCKETS = {
@@ -89,7 +89,7 @@ const ageOf = (card, now) => {
 };
 
 /**
- * Whether a card passes the filters. The search matches the name, or Lepoly's own search found it
+ * Whether a card passes the filters. The search matches the name, or lepoly's own search found it
  * (`hits`: ids, from /search, which also matches descriptions and meaning).
  */
 export function matches(card, f, { now = Date.now(), hits = null, skip = null } = {}) {
@@ -169,13 +169,13 @@ export const SORT_COLUMNS = {
   date: { asc: 'updated-oldest', desc: 'updated', first: 'desc' },
 };
 
-/** The cards in `sort` order; ties keep Lepoly's order (newest created first). */
+/** The cards in `sort` order; ties keep lepoly's order (newest created first). */
 export const sortCards = (cards, sort) => {
   const compare = SORTS[validSort(sort)][1];
   return cards.map((card, i) => [card, i]).sort((a, b) => compare(a[0], b[0]) || a[1] - b[1]).map(([card]) => card);
 };
 
-// How much of a library the page reads at once. Lepoly lists 100 at a time with a cursor and no
+// How much of a library the page reads at once. lepoly lists 100 at a time with a cursor and no
 // total or offset, so pages, filters and sorts can only be exact over what has been read: up to this
 // many are read straight away (a few seconds even at the limit); past it the page says how many it
 // has and offers to read the rest.

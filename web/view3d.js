@@ -75,7 +75,7 @@ function notice(text) {
 
 /**
  * A Sketchfab model on the Move tab: its original (from this computer when it's there) and, once
- * moved, its copy in Lepoly.
+ * moved, its copy in lepoly.
  */
 export function moveSources(model, item) {
   const sources = [];
@@ -94,17 +94,17 @@ export function moveSources(model, item) {
   }
   if (assetId) {
     const optimized = entry?.quality === 'optimized' && !entry?.upgradedAt;
-    sources.push({ id: 'lepoly', label: optimized ? 'In Lepoly, optimized' : 'In Lepoly', detail: 'The current version', url: `/api/view/lepoly/${assetId}/current` });
+    sources.push({ id: 'lepoly', label: optimized ? 'In lepoly, optimized' : 'In lepoly', detail: 'The current version', url: `/api/view/lepoly/${assetId}/current` });
   }
   return sources;
 }
 
-/** Whether a Move-tab model is in Lepoly yet, so both sides can be compared. */
+/** Whether a Move-tab model is in lepoly yet, so both sides can be compared. */
 export function inLepoly(model, item) {
   return moveSources(model, item).length > 1;
 }
 
-/** A Lepoly asset's versions, newest first, as viewer sources. */
+/** A lepoly asset's versions, newest first, as viewer sources. */
 export function versionSources(asset, versions) {
   return [...versions]
     .sort((a, b) => b.number - a.number)

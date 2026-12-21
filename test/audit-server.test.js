@@ -1,4 +1,4 @@
-// Regressions found in an audit of the local app and the Sketchfab → Lepoly move: each test failed
+// Regressions found in an audit of the local app and the Sketchfab → lepoly move: each test failed
 // before its fix.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,7 +13,7 @@ import { createApp } from '../src/server.js';
 import { AUTH, SESSION } from './fakes.js';
 import { safeName } from '../src/util.js';
 
-/** A fake Sketchfab and Lepoly; each model's file is already in the export folder, so nothing is fetched. */
+/** A fake Sketchfab and lepoly; each model's file is already in the export folder, so nothing is fetched. */
 async function fakeMove(outDir, { failFirstDownload = new Set(), rateLimitProcessing = new Set() } = {}) {
   const gates = new Map(); // uid → { promise, open }
   const gate = (uid) => {
@@ -54,7 +54,7 @@ async function fakeMove(outDir, { failFirstDownload = new Set(), rateLimitProces
       await gate(uid).promise;
       if (rateLimitProcessing.has(uid) && !rateLimited.has(uid)) {
         rateLimited.add(uid);
-        throw new ApiError('Lepoly', 429, 'RATE_LIMITED', 'Slow down.');
+        throw new ApiError('lepoly', 429, 'RATE_LIMITED', 'Slow down.');
       }
       return { id: 'v1', processing: 'ready' };
     },
@@ -86,7 +86,7 @@ test('a model retried while the last one is still processing is moved, and the r
     const { sketchfab, lepoly, models, gate } = await fakeMove(outDir, { failFirstDownload: new Set(['b']) });
     const migrator = new Migrator({ sketchfab, lepoly, outDir, concurrency: 1 });
     await migrator.start(models, { libraryId: 'L', keepFiles: true, mapCollections: false });
-    // a is processing at Lepoly, b failed, and the only worker has stopped.
+    // a is processing at lepoly, b failed, and the only worker has stopped.
     assert.ok(await waitFor(() => migrator.items.get('b').stage === 'failed' && migrator.activeWorkers === 0));
     migrator.retry(['b']);
     gate('a').open();
@@ -106,7 +106,7 @@ test('a model put back after a rate limit while processing is moved again, and t
     const migrator = new Migrator({ sketchfab, lepoly, outDir, concurrency: 1 });
     Object.defineProperty(migrator, 'cooldownUntil', { get: () => 0, set() {} }); // don't wait out the rest in a test
     await migrator.start(models.slice(1), { libraryId: 'L', keepFiles: true, mapCollections: false });
-    // b is processing at Lepoly and the only worker has stopped; then Lepoly asks to slow down.
+    // b is processing at lepoly and the only worker has stopped; then lepoly asks to slow down.
     assert.ok(await waitFor(() => migrator.items.get('b').stage === 'processing' && migrator.activeWorkers === 0));
     gate('b').open();
     const ended = await waitFor(() => migrator.status === 'done');

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Christopher Price
-// Lepoly's plans, and plain-language explanations of every limit the API can refuse with.
+// lepoly's plans, and plain-language explanations of every limit the API can refuse with.
 //
 // The API has no route that reports a plan, so the numbers below are the ones published on
-// lepoly.com/pricing (December 2026). They are only used to warn before a move starts: Lepoly's own
+// lepoly.com/pricing (December 2026). They are only used to warn before a move starts: lepoly's own
 // refusal is always the final word, and when one arrives its error.details win over this table.
 
 const MiB = 1024 ** 2;
@@ -21,7 +21,7 @@ export const PLANS = {
 
 export const planName = (tier) => PLANS[tier]?.name ?? (tier ? tier[0].toUpperCase() + tier.slice(1) : 'your');
 
-/** The plan a space is on, read from the details Lepoly attaches to a plan refusal. */
+/** The plan a space is on, read from the details lepoly attaches to a plan refusal. */
 export function planFromDetails(details = {}) {
   const tier = details.tier ?? null;
   const base = PLANS[tier] ?? {};
@@ -37,7 +37,7 @@ export function planFromDetails(details = {}) {
     overPlanReasons: details.overPlanReasons ?? [],
     raw: details,
   };
-  // Lepoly's own numbers beat the published table.
+  // lepoly's own numbers beat the published table.
   if (details.storage?.quotaBytes) plan.storageBytes = details.storage.quotaBytes;
   const limit = details.limit;
   if (limit?.name && Number.isFinite(limit.value)) {
@@ -82,18 +82,18 @@ export function explainLimit(error) {
     case 'PLAN_SPACE_OVER_PLAN': {
       const why = plan.overPlanReasons.map((reason) => REASONS[reason]?.(plan)).filter(Boolean).join(' and ') || 'has outgrown it';
       return {
-        title: 'Your Lepoly space is read-only',
-        detail: `Your space is on ${on} and ${why}, so Lepoly accepts no new models until that changes.`,
+        title: 'Your lepoly space is read-only',
+        detail: `Your space is on ${on} and ${why}, so lepoly accepts no new models until that changes.`,
         action: upgrade
-          ? `Upgrade to ${upgrade.name}, or remove models from Lepoly to make room, then check again.`
-          : 'Remove models from Lepoly to make room, or change plan, then check again.',
+          ? `Upgrade to ${upgrade.name}, or remove models from lepoly to make room, then check again.`
+          : 'Remove models from lepoly to make room, or change plan, then check again.',
         upgrade,
         waits: false,
       };
     }
     case 'PLAN_STORAGE_QUOTA_EXCEEDED':
       return {
-        title: 'Lepoly storage is full',
+        title: 'lepoly storage is full',
         detail: `This file would take the space past the ${fmt(plan.storageBytes)} that ${on} holds.`,
         action: upgrade ? `Upgrade to ${upgrade.name}, send optimized files, or remove models you no longer need.` : 'Send optimized files, or remove models you no longer need.',
         upgrade,
@@ -111,14 +111,14 @@ export function explainLimit(error) {
       return {
         title: 'Today’s models are used up',
         detail: `${on[0].toUpperCase()}${on.slice(1)} takes ${plan.modelsPerDay ?? 'a set number of'} models a day, and today’s are in.`,
-        action: 'The move carries on by itself when Lepoly accepts models again, as long as this program keeps running. You can also close it and resume later: nothing is lost.',
+        action: 'The move carries on by itself when lepoly accepts models again, as long as this program keeps running. You can also close it and resume later: nothing is lost.',
         upgrade,
         waits: true,
       };
     case 'API_QUOTA_EXCEEDED':
       return {
         title: 'Today’s API requests are used up',
-        detail: 'Lepoly’s daily API budget for this key is spent; it resets at 00:00 UTC.',
+        detail: 'lepoly’s daily API budget for this key is spent; it resets at 00:00 UTC.',
         action: 'The move carries on by itself after the reset while this program keeps running.',
         upgrade,
         waits: true,
@@ -127,15 +127,15 @@ export function explainLimit(error) {
       return {
         title: 'Too many unfinished uploads',
         detail: 'This key holds 20 uploads that never became models.',
-        action: 'Let the models in flight finish, then resume. If it stays stuck, create a new key in Lepoly: unfinished uploads belong to the key that started them.',
+        action: 'Let the models in flight finish, then resume. If it stays stuck, create a new key in lepoly: unfinished uploads belong to the key that started them.',
         upgrade: null,
         waits: false,
       };
     case 'UNAUTHORIZED':
       return {
-        title: 'Lepoly no longer accepts this key',
+        title: 'lepoly no longer accepts this key',
         detail: 'It may have expired or been revoked.',
-        action: 'Create a new key in Lepoly, disconnect, and connect again.',
+        action: 'Create a new key in lepoly, disconnect, and connect again.',
         upgrade: null,
         waits: false,
       };
@@ -164,7 +164,7 @@ export function preflight(plan, files) {
       notes.push({
         level: 'warn',
         code: 'PLAN_UPLOAD_TOO_LARGE',
-        text: `${tooLarge === 1 ? '1 file is' : `${tooLarge} files are`} over the ${plan.name} plan’s ${fmt(plan.maxUploadBytes)} per file. Optimizing may bring ${tooLarge === 1 ? 'it' : 'them'} under; otherwise Lepoly refuses ${tooLarge === 1 ? 'it' : 'them'}.`,
+        text: `${tooLarge === 1 ? '1 file is' : `${tooLarge} files are`} over the ${plan.name} plan’s ${fmt(plan.maxUploadBytes)} per file. Optimizing may bring ${tooLarge === 1 ? 'it' : 'them'} under; otherwise lepoly refuses ${tooLarge === 1 ? 'it' : 'them'}.`,
       });
     }
   }

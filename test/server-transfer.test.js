@@ -1,6 +1,6 @@
 // The app's any-to-any routes against the fakes: providers, connecting each side (credentials held in
 // memory, never echoed), listing, the practice run, a transfer with a failure and "retry failed only",
-// verifying, the CSV, the Sketchfab → Lepoly pair delegating to the move, help, and the CSRF guard.
+// verifying, the CSV, the Sketchfab → lepoly pair delegating to the move, help, and the CSRF guard.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
@@ -225,7 +225,7 @@ test('Local → Local: the copy can be opened in the viewer from the destination
   assert.equal(r.status, 200);
 });
 
-test('Sketchfab → Lepoly: the pair uses the move (migrator), with its practice run', async () => {
+test('Sketchfab → lepoly: the pair uses the move (migrator), with its practice run', async () => {
   let r = await call('POST', '/api/connections', { side: 'source', provider: 'sketchfab', credentials: { token: 'bad-token-xyz' } });
   assert.equal(r.data.ok, false);
   assert.match(r.data.errors.token, /didn’t accept/);

@@ -10,16 +10,16 @@ A platform that says "slow down" puts the model back in the queue; the app rests
 
 | You see | What to do |
 | --- | --- |
-| "Over plan limit" on a card | The file is larger than the destination takes. For Sketchfab → Lepoly, choose **Optimized now, full quality later**; otherwise upgrade the destination's plan or leave the model out. |
+| "Over plan limit" on a card | The file is larger than the destination takes. For Sketchfab → lepoly, choose **Optimized now, full quality later**; otherwise upgrade the destination's plan or leave the model out. |
 | The move waits at a daily limit | Nothing to do: it carries on by itself when the platform accepts models again. Leave the app running, or run it again later. |
 | The move stops on storage | Upgrade, optimize or remove models in the destination, then **Resume**. Nothing was marked failed. |
-| "This space is over its plan" | Lepoly made the space read-only. Remove models or upgrade, then **Check again**. |
+| "This space is over its plan" | lepoly made the space read-only. Remove models or upgrade, then **Check again**. |
 
 See [limits and plans](/help/limits-and-plans) for the numbers.
 
 ## Expired links
 
-Sketchfab's download links last about five minutes, and Lepoly's fifteen. The app asks for a fresh link on every attempt, so an expired link only shows up as a failure if the platform refuses again: press **Retry failed only**.
+Sketchfab's download links last about five minutes, and lepoly's fifteen. The app asks for a fresh link on every attempt, so an expired link only shows up as a failure if the platform refuses again: press **Retry failed only**.
 
 ## Failed items
 
@@ -29,9 +29,9 @@ Sketchfab's download links last about five minutes, and Lepoly's fifteen. The ap
 | "No view-only credits left" | Switching a model back uses a Sketchfab view-only credit, and none is left this month, so the app didn't switch it. | Wait for the date given, when Sketchfab renews them, and retry. |
 | "Can't make it downloadable: …" (Store, private, draft, still processing) | The Beta option only switches your published, public models that aren't for sale. Nothing was changed. | Download it on Sketchfab yourself, if you can. |
 | "Sketchfab is still preparing the file" | The model was switched and back, but Sketchfab hadn't made the file within two minutes. | Retry later: it is switched again just for its download. |
-| `ingest.*` failures from Lepoly | Lepoly couldn't read the file. Try another format for that model; GLB is the most reliable. |
+| `ingest.*` failures from lepoly | lepoly couldn't read the file. Try another format for that model; GLB is the most reliable. |
 | Sketchfab processing failed | Sketchfab couldn't read the file. Try another format from the source. |
-| "Lepoly is processing" for a long time | Large models take a while. The next run picks it up where it is. |
+| "lepoly is processing" for a long time | Large models take a while. The next run picks it up where it is. |
 | A model is skipped | It is already at the destination. Delete it there to copy it again. |
 
 ## A Sketchfab model is still downloadable
@@ -73,7 +73,7 @@ Setting Download back to No uses one view-only credit ([Sketchfab's credit syste
 
 ## Connecting
 
-Each connect step checks the key and says which field is wrong. See [Sketchfab](/help/connect-sketchfab#if-it-doesnt-connect), [Lepoly](/help/connect-lepoly#if-it-doesnt-connect), [Scenario](/help/connect-scenario#if-it-doesnt-connect), [Polycam](/help/connect-polycam#if-it-doesnt-connect), [echo3D](/help/connect-echo3d#if-it-doesnt-connect), [Fab](/help/connect-fab#if-it-doesnt-work), [CGTrader](/help/connect-cgtrader#if-something-goes-wrong), [Autodesk Platform Services](/help/connect-aps#if-it-doesnt-connect), [Hugging Face](/help/connect-huggingface#if-it-doesnt-connect), [Cesium ion](/help/connect-cesium#if-it-doesnt-connect), [Meshy](/help/connect-meshy#if-it-doesnt-connect), [Tripo](/help/connect-tripo#if-it-doesnt-connect), [Rodin](/help/connect-rodin#if-it-doesnt-connect), [Google Drive](/help/connect-gdrive#if-it-doesnt-connect), [Dropbox](/help/connect-dropbox#if-it-doesnt-connect), [Unity](/help/connect-unity#if-it-doesnt-connect), [Thingiverse](/help/connect-thingiverse#if-it-doesnt-connect), [MyMiniFactory](/help/connect-myminifactory#if-it-doesnt-connect), [local folder](/help/connect-local#if-it-doesnt-connect) and [S3](/help/connect-s3#if-it-doesnt-connect).
+Each connect step checks the key and says which field is wrong. See [Sketchfab](/help/connect-sketchfab#if-it-doesnt-connect), [lepoly](/help/connect-lepoly#if-it-doesnt-connect), [Scenario](/help/connect-scenario#if-it-doesnt-connect), [Polycam](/help/connect-polycam#if-it-doesnt-connect), [echo3D](/help/connect-echo3d#if-it-doesnt-connect), [Fab](/help/connect-fab#if-it-doesnt-work), [CGTrader](/help/connect-cgtrader#if-something-goes-wrong), [Autodesk Platform Services](/help/connect-aps#if-it-doesnt-connect), [Hugging Face](/help/connect-huggingface#if-it-doesnt-connect), [Cesium ion](/help/connect-cesium#if-it-doesnt-connect), [Meshy](/help/connect-meshy#if-it-doesnt-connect), [Tripo](/help/connect-tripo#if-it-doesnt-connect), [Rodin](/help/connect-rodin#if-it-doesnt-connect), [Google Drive](/help/connect-gdrive#if-it-doesnt-connect), [Dropbox](/help/connect-dropbox#if-it-doesnt-connect), [Unity](/help/connect-unity#if-it-doesnt-connect), [Thingiverse](/help/connect-thingiverse#if-it-doesnt-connect), [MyMiniFactory](/help/connect-myminifactory#if-it-doesnt-connect), [local folder](/help/connect-local#if-it-doesnt-connect) and [S3](/help/connect-s3#if-it-doesnt-connect).
 
 Common ones with the newer platforms:
 
@@ -91,10 +91,10 @@ Everything that arrived is recorded on this computer, in one place for you whate
 
 ## It doesn't remember what I already copied
 
-Since this version the app also **looks at the destination** when the catalog opens ("Checking what's already in Lepoly…"), so copies made before, from another folder or by hand are found too:
+Since this version the app also **looks at the destination** when the catalog opens ("Checking what's already in lepoly…"), so copies made before, from another folder or by hand are found too:
 
-- **Already in Lepoly**: the copy there says which model it came from (the *Imported from* line Model Mover writes in a Lepoly description, a folder's `model.json`, echo3D's `sourceId`). These start unchecked.
-- **Probably in Lepoly**: same name (ignoring case, spacing, punctuation and an id at the end) and, where both sides know it, the same size within 5 %. A guess, so it says which copy it means: **Same model** records it as copied, **Not the same** stops offering that copy for it.
+- **Already in lepoly**: the copy there says which model it came from (the *Imported from* line Model Mover writes in a lepoly description, a folder's `model.json`, echo3D's `sourceId`). These start unchecked.
+- **Probably in lepoly**: same name (ignoring case, spacing, punctuation and an id at the end) and, where both sides know it, the same size within 5 %. A guess, so it says which copy it means: **Same model** records it as copied, **Not the same** stops offering that copy for it.
 
 **Re-check** looks again (a check is kept for ten minutes). Records from earlier versions, kept in `modelmover-export` or `sketchfab-export` next to where the app was started (or in your home, Downloads, Desktop or Documents folder), are brought in automatically the first time.
 
@@ -110,7 +110,7 @@ Since this version the app also **looks at the destination** when the catalog op
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | "Open Model Mover from the link in your terminal" | The page has no session: it was opened from a bookmark, an old tab, or after the app restarted. Each start makes a new secret link ([why](/help/security-faq#can-other-programs-or-people-on-my-computer-use-it)). | Open the link the terminal printed this time (`http://localhost:4949/?token=…`). If the terminal is closed, start the app again with `modelmover`. |
-| An account shows **Key not working** | The platform refused its key: it was revoked, expired or replaced by a newer one. | **Accounts**, then **Update key** on that account, and paste a new key. Each platform's connect article says where to make one: [Sketchfab](/help/connect-sketchfab), [Lepoly](/help/connect-lepoly), [Dropbox](/help/connect-dropbox), [Google Drive](/help/connect-gdrive) and the rest under Connecting. A key from the environment shows **Env**: change the variable and restart. |
+| An account shows **Key not working** | The platform refused its key: it was revoked, expired or replaced by a newer one. | **Accounts**, then **Update key** on that account, and paste a new key. Each platform's connect article says where to make one: [Sketchfab](/help/connect-sketchfab), [lepoly](/help/connect-lepoly), [Dropbox](/help/connect-dropbox), [Google Drive](/help/connect-gdrive) and the rest under Connecting. A key from the environment shows **Env**: change the variable and restart. |
 | **Remember on this computer** is missing | The app found no keychain it can use. On Linux that means `secret-tool` or a Secret Service isn't there, which is common on servers and minimal desktops. | Install libsecret's tool (`sudo apt install libsecret-tools` on Debian and Ubuntu, `sudo dnf install libsecret` on Fedora) and run a Secret Service such as GNOME Keyring or KWallet, then restart the app. Or keep keys in a `.env` file or a password manager: see [Keeping your keys](/help/keys). |
 | macOS asks for your password, or asks to allow `security` | macOS protects the login keychain, and asks when it is locked or when a program first reads an item. | Enter your login password. **Always Allow** stops it asking for that item; **Allow** asks again next time; **Deny** keeps the key in memory only, for this run. |
 | "This key is too long for the keychain" | The keychain holds about 1,900 characters per key on macOS and 1,280 on Windows; some tokens are longer. | Nothing is lost: the key is used from memory until the app stops. To keep it between runs, put it in a `.env` file or pass it from a password manager ([how](/help/keys)). |

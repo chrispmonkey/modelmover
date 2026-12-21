@@ -34,7 +34,7 @@ test('the step bar: done steps lead back, Connect once both are picked, Check on
   const none = { source: null, destination: null };
   assert.deepEqual([...reachableSteps({ at: 'route', from: null, to: null, session: none })], []);
   assert.deepEqual([...reachableSteps({ at: 'route', from: 'sketchfab', to: 'lepoly', session: none })], ['connect']);
-  // On the Lepoly screen with Sketchfab connected: back to the route, nothing ahead yet.
+  // On the lepoly screen with Sketchfab connected: back to the route, nothing ahead yet.
   assert.deepEqual([...reachableSteps({ at: 'connect', from: 'sketchfab', to: 'lepoly', session: { source: sf, destination: null } })], ['route']);
   // Both connected, back on a connect screen: Check is ahead and reachable, later progress kept.
   const both = { source: sf, destination: lp };
@@ -48,8 +48,8 @@ test('the step bar: done steps lead back, Connect once both are picked, Check on
 
 test('Back leads one screen back, named after the platform there', () => {
   assert.equal(backOf('route'), null);
-  assert.deepEqual(backOf('source', { from: 'Sketchfab', to: 'Lepoly' }), { screen: 'route', label: 'Back to the route' });
-  assert.deepEqual(backOf('destination', { from: 'Sketchfab', to: 'Lepoly' }), { screen: 'source', label: 'Back to Sketchfab' });
+  assert.deepEqual(backOf('source', { from: 'Sketchfab', to: 'lepoly' }), { screen: 'route', label: 'Back to the route' });
+  assert.deepEqual(backOf('destination', { from: 'Sketchfab', to: 'lepoly' }), { screen: 'source', label: 'Back to Sketchfab' });
   assert.deepEqual(backOf('check', { from: 'Local folder', to: 'S3-compatible storage' }), { screen: 'destination', label: 'Back to S3-compatible storage' });
   assert.deepEqual(backOf('destination'), { screen: 'source', label: 'Back' });
 });
@@ -65,14 +65,14 @@ test('a changed key: the same account says so; another account says what it clea
   assert.equal(changeNote({ name: 'Sketchfab', side: 'source', before: sf, after: { ...sf } }), 'Sketchfab reconnected as ann. The new key works.');
   const bob = { ...sf, account: { id: 'me2', username: 'bob' } };
   assert.match(changeNote({ name: 'Sketchfab', side: 'source', before: sf, after: bob }), /^Now connected to Sketchfab as bob instead of ann\. .*picked from the other one is cleared/);
-  assert.equal(changeNote({ name: 'Lepoly', side: 'destination', before: lp, after: { ...lp, scope: 'studio', account: { name: 'Studio' } } }), 'Now connected to Lepoly as Studio instead of Space. Copies go to this account now.');
+  assert.equal(changeNote({ name: 'lepoly', side: 'destination', before: lp, after: { ...lp, scope: 'studio', account: { name: 'Studio' } } }), 'Now connected to lepoly as Studio instead of Space. Copies go to this account now.');
   assert.match(changeNote({ name: 'Local folder', side: 'source', before: local, after: { ...local, scope: '/tmp/other' } }), /as \/tmp\/other instead of \/Users\/me\/3D/);
 });
 
 test('a refused new key says the old connection still works', () => {
   assert.equal(keptNote('Sketchfab', sf), 'Nothing changed: Sketchfab is still connected as ann with the key it had.');
   assert.equal(keptNote('Local folder', local, { folder: true }), 'Nothing changed: Local folder is still connected as /Users/me/3D, to the same folder.');
-  assert.equal(keptNote('Lepoly', null), 'Nothing changed: Lepoly is still connected with the key it had.');
+  assert.equal(keptNote('lepoly', null), 'Nothing changed: lepoly is still connected with the key it had.');
 });
 
 test('a value the program holds is never asked for again', () => {

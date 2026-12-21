@@ -1,4 +1,4 @@
-// Fake Sketchfab, Lepoly and S3 on one localhost server, for the provider and transfer tests.
+// Fake Sketchfab, lepoly and S3 on one localhost server, for the provider and transfer tests.
 // Not a test file itself (the glob is test/*.test.js).
 import { createServer } from 'node:http';
 import { brotliCompressSync, deflateRawSync } from 'node:zlib';
@@ -18,7 +18,7 @@ const read = (req) =>
     req.on('end', () => resolve(Buffer.concat(chunks)));
   });
 
-/** A one-entry zip, deflated, built by hand (the way Lepoly packs an original). */
+/** A one-entry zip, deflated, built by hand (the way lepoly packs an original). */
 export function deflatedZip(name, content) {
   const data = deflateRawSync(content);
   const nameBuf = Buffer.from(name);
@@ -122,11 +122,11 @@ export async function startFakes() {
       return res.end();
     }
 
-    // ---- Lepoly ------------------------------------------------------------------------------
+    // ---- lepoly ------------------------------------------------------------------------------
     if (p.startsWith('/lp/')) {
       const lp = p.slice(3);
       const L = state.lepoly;
-      // A key with "studio" in it belongs to a second space, for two Lepoly accounts at once.
+      // A key with "studio" in it belongs to a second space, for two lepoly accounts at once.
       if (lp === '/key') return json(200, { name: 'k', preset: 'manage', scopes: ['asset.create', 'asset.update', 'asset.delete'], space: String(req.headers.authorization).includes('studio') ? { name: 'Studio', slug: 'studio' } : { name: 'Space', slug: 'space' } });
       if (lp === '/libraries') return json(200, { data: [{ id: 'L1', slug: 'lib-one', name: 'Lib One' }] });
       if (lp === '/libraries/L1/collections' && req.method === 'GET') return json(200, { data: [{ id: 'C1', name: 'Furniture', description: 'Things to sit on' }] });

@@ -1,5 +1,5 @@
-// The local server's Lepoly proxy, as the Lepoly tab uses it, against a fake Lepoly: the edits,
-// publishing and deleting reach Lepoly as sent; refusals come back explained; anything off the
+// The local server's lepoly proxy, as the lepoly tab uses it, against a fake lepoly: the edits,
+// publishing and deleting reach lepoly as sent; refusals come back explained; anything off the
 // allow-list, from another origin, or without a JSON body or our header never leaves this machine.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -62,7 +62,7 @@ before(async () => {
   fakeBase = `http://127.0.0.1:${fake.address().port}`;
 
   outDir = await mkdtemp(join(tmpdir(), 'sf2lp-server-'));
-  // One model moved by an earlier run, whose asset the Lepoly tab will delete.
+  // One model moved by an earlier run, whose asset the lepoly tab will delete.
   await writeFile(join(outDir, 'manifest.json'), JSON.stringify({ version: 1, items: { m1: { uid: 'm1', name: 'Shoe', assetId: 'A9', libraryId: 'L' }, m2: { uid: 'm2', name: 'Cake', assetId: 'A8', libraryId: 'L' } } }));
   app = createApp({ sessionToken: SESSION,  outDir, bases: { sketchfab: `${fakeBase}/sf`, lepoly: `${fakeBase}/lp` } });
   const listening = await app.listen(40000 + Math.floor(Math.random() * 20000));
@@ -91,7 +91,7 @@ async function call(method, path, body, headers = {}) {
 
 const last = () => seen.at(-1);
 
-test('edits, publishing, versions and collections reach Lepoly as sent', async () => {
+test('edits, publishing, versions and collections reach lepoly as sent', async () => {
   let r = await call('PATCH', '/api/lepoly/assets/A1', { name: 'Renamed', description: 'New words' });
   assert.equal(r.status, 200);
   assert.deepEqual(last(), { method: 'PATCH', path: '/lp/assets/A1', body: { name: 'Renamed', description: 'New words' } });
@@ -103,7 +103,7 @@ test('edits, publishing, versions and collections reach Lepoly as sent', async (
   assert.equal(last().path, '/lp/assets/A1/versions/V2/make-current');
 
   r = await call('DELETE', '/api/lepoly/assets/A1/versions/V3', {});
-  assert.equal(r.status, 200, 'a 204 from Lepoly comes back as 200 null');
+  assert.equal(r.status, 200, 'a 204 from lepoly comes back as 200 null');
   assert.equal(r.body, null);
   assert.deepEqual([last().method, last().path], ['DELETE', '/lp/assets/A1/versions/V3']);
 
@@ -120,11 +120,11 @@ test('a refusal comes back with what it means', async () => {
   const r = await call('PATCH', '/api/lepoly/assets/LOCKED', { name: 'x' });
   assert.equal(r.status, 403);
   assert.equal(r.body.error.code, 'PLAN_SPACE_OVER_PLAN');
-  assert.equal(r.body.error.explained.title, 'Your Lepoly space is read-only');
+  assert.equal(r.body.error.explained.title, 'Your lepoly space is read-only');
   assert.equal(r.body.error.explained.upgrade.tier, 'starter');
 });
 
-test('deleting a moved model in the Lepoly tab lets the Move tab move it again', async () => {
+test('deleting a moved model in the lepoly tab lets the Move tab move it again', async () => {
   const r = await call('DELETE', '/api/lepoly/assets/A9', {});
   assert.equal(r.status, 200);
   assert.deepEqual([last().method, last().path], ['DELETE', '/lp/assets/A9']);
@@ -132,7 +132,7 @@ test('deleting a moved model in the Lepoly tab lets the Move tab move it again',
   assert.deepEqual(Object.keys(manifest.items), ['m2']);
 });
 
-test('a file from the browser becomes a Lepoly asset', async () => {
+test('a file from the browser becomes a lepoly asset', async () => {
   const bytes = Buffer.alloc(64, 7);
   const res = await fetch(`${appUrl}/api/files?libraryId=L&fileName=chair.glb&name=Chair`, { method: 'POST', headers: { 'x-modelmover': '1', 'content-type': 'application/octet-stream' }, body: bytes });
   assert.equal(res.status, 202);
@@ -147,7 +147,7 @@ test('a file from the browser becomes a Lepoly asset', async () => {
 
 test('nothing off the allow-list, from another site, or a plain form leaves this machine', async () => {
   const before = seen.length;
-  assert.equal((await call('POST', '/api/lepoly/key', {})).status, 404, 'not a Lepoly route');
+  assert.equal((await call('POST', '/api/lepoly/key', {})).status, 404, 'not a lepoly route');
   assert.equal((await call('GET', '/api/lepoly/assets/A1%2F..%2F..%2Fkey')).status, 404, 'no path traversal');
   const bare = await fetch(`${appUrl}/api/lepoly/assets/A2`, { method: 'DELETE' });
   assert.equal(bare.status, 403, 'a delete without a JSON body, which an <img> or form could not send anyway');
@@ -156,5 +156,5 @@ test('nothing off the allow-list, from another site, or a plain form leaves this
   assert.equal(form.status, 403, 'a body a cross-site form could send');
   const upload = await fetch(`${appUrl}/api/files?libraryId=L&fileName=x.glb`, { method: 'POST', body: Buffer.alloc(4) });
   assert.equal(upload.status, 403, 'an upload without our header');
-  assert.equal(seen.length, before, 'Lepoly heard none of it');
+  assert.equal(seen.length, before, 'lepoly heard none of it');
 });

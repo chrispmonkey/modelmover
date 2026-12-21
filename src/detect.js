@@ -5,7 +5,7 @@
 //
 //   exact     The copy says where it came from, in what Model Mover writes on every upload: the line
 //             "*Imported from [Sketchfab](https://sketchfab.com/3d-models/…-<uid>) · …*" at the end
-//             of a description (Lepoly, Sketchfab, Cesium ion, echo3D, Thingiverse, MyMiniFactory,
+//             of a description (lepoly, Sketchfab, Cesium ion, echo3D, Thingiverse, MyMiniFactory,
 //             Scenario, Unity), or "source": { provider, id, url } in the model.json beside a folder
 //             copy (a local folder, S3, Google Drive, Dropbox, Hugging Face, APS). The source's id or
 //             address has to be in it: a name alone is never exact.
@@ -205,7 +205,7 @@ export async function lookAtDestination(provider, { signal, onProgress = () => {
 }
 
 /**
- * The key of a source and destination (their accounts and scopes; for Lepoly, the library) in
+ * The key of a source and destination (their accounts and scopes; for lepoly, the library) in
  * matches.json, the same in the app, the CLI and the MCP server.
  */
 export const pairKey = (source, destination, destScope = destination.scope) => `${source.id}|${source.scope ?? ''}=>${destination.id}|${destScope ?? ''}`;

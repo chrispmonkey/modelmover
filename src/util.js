@@ -15,7 +15,7 @@ export function defaultOutDir(exists = existsSync) {
 export function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  // Binary units, as Lepoly's plans count them (its "500 MB" is 500 × 1024² bytes).
+  // Binary units, as lepoly's plans count them (its "500 MB" is 500 × 1024² bytes).
   const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
   const value = bytes / 1024 ** i;
   return `${value >= 100 || i === 0 ? Math.round(value) : value.toFixed(1)} ${units[i]}`;
@@ -59,8 +59,8 @@ export async function writeJsonAtomic(path, value) {
 const DESCRIPTION_LIMIT = 5000;
 
 /**
- * The Lepoly description of a Sketchfab model: its own description, then a footer that keeps
- * what Lepoly has no field for (tags, license, where it came from). Stays within Lepoly's 5000 characters.
+ * The lepoly description of a Sketchfab model: its own description, then a footer that keeps
+ * what lepoly has no field for (tags, license, where it came from). Stays within lepoly's 5000 characters.
  */
 export function buildDescription(model, { includeTags = true } = {}) {
   const facts = [`Imported from [Sketchfab](${model.viewerUrl})`];

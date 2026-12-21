@@ -20,7 +20,7 @@ export const statusCode = (status) => (status === 401 ? 'UNAUTHORIZED' : status 
  * Streams `url` into `filePath` (through `<filePath>.part`, renamed at the end).
  *
  *   expectedBytes:   the decoded size, when known; a shorter file is an error
- *   contentEncoding: what the provider said the stored bytes are ('br' for Lepoly's GLBs). fetch
+ *   contentEncoding: what the provider said the stored bytes are ('br' for lepoly's GLBs). fetch
  *                    decodes a response that says Content-Encoding itself; one that doesn't is
  *                    decoded here. Anything else unknown is refused rather than saved as a model.
  * Resolves with the size written.

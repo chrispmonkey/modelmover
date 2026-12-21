@@ -64,7 +64,7 @@ test('root cause: a move recorded once is remembered with another --out, after a
   await third.loadManifest();
   assert.equal(third.migratedEntry('u2', 'L1')?.assetId, 'A2');
   assert.equal(third.migratedEntry('u1', 'L1')?.assetId, 'A1', 'what the records have wins');
-  // Forgotten here (deleted from Lepoly): not brought back from the old file while it is unchanged.
+  // Forgotten here (deleted from lepoly): not brought back from the old file while it is unchanged.
   await third.forgetAsset('A2');
   const fourth = new Migrator({ sketchfab: null, lepoly: null, outDir: join(root, 'out-c'), recordsDir: records, legacyDirs: [old] });
   await fourth.loadManifest();
@@ -102,10 +102,10 @@ test('importLegacy reads an old file again only once it changed', async () => {
   assert.equal(await importLegacy(record, { file: 'manifest.json', dirs: [dir], merge: mergeItems }), 2);
 });
 
-test('transfer records are per account pair, and the move’s records count for Sketchfab → Lepoly', async () => {
+test('transfer records are per account pair, and the move’s records count for Sketchfab → lepoly', async () => {
   const records = join(root, 'records-3');
   const source = { id: 'sketchfab', name: 'Sketchfab', scope: 'ann', capabilities: { source: true }, account: { id: 'ann' } };
-  const dest = (scope) => ({ id: 'lepoly', name: 'Lepoly', scope, capabilities: { destination: true, idempotent: true }, mapFields: () => ({ fields: [], warnings: [], payload: null }) });
+  const dest = (scope) => ({ id: 'lepoly', name: 'lepoly', scope, capabilities: { destination: true, idempotent: true }, mapFields: () => ({ fields: [], warnings: [], payload: null }) });
   await writeFile(join(await mkdir(records, { recursive: true }).then(() => records), 'manifest.json'), JSON.stringify({ version: 1, items: { [UID(1)]: { name: 'Boat', libraryId: 'L1', assetId: 'A1', viewerUrl: 'https://lepoly.test/A1' } } }));
   const t1 = new Transfer({ source, destination: dest('L1'), stateDir: join(root, 'work-a'), recordsDir: records });
   const report = await t1.dryRun([sf(UID(1), 'Boat')]);
@@ -137,7 +137,7 @@ test('exact needs an origin; a name alone is only ever "probably"', () => {
   const boat = sf(UID('b'), 'Boat', 5000);
   const lamp = sf(UID('c'), 'Lamp', 2000);
   const index = buildIndex([
-    // Lepoly: the footer Model Mover writes, with the Sketchfab address (and the uid in it).
+    // lepoly: the footer Model Mover writes, with the Sketchfab address (and the uid in it).
     canonicalModel({ sourceProvider: 'lepoly', sourceId: 'A1', name: 'Renamed boat', description: `*Imported from [Sketchfab](${boat.url}) · Tags: sea*`, sizeBytes: 1 }),
     // Same name as the lamp, but it names another origin: never a match for the lamp.
     canonicalModel({ sourceProvider: 'lepoly', sourceId: 'A2', name: 'Lamp', extra: { importedFrom: `https://sketchfab.com/3d-models/lamp-${UID('d')}` }, sizeBytes: 2000 }),
@@ -166,8 +166,8 @@ test('probable: size tolerance, face counts, generic names and rejected copies',
 
 const pick = (m) => (m ? { kind: m.kind, destId: m.destId, ...(m.strength ? { strength: m.strength } : {}) } : null);
 
-test('exact per destination kind: Lepoly footer and version note, folder model.json, echo3D metadata', async () => {
-  // Lepoly, through the provider with a fake client: the footer, and the version note for a source with no address.
+test('exact per destination kind: lepoly footer and version note, folder model.json, echo3D metadata', async () => {
+  // lepoly, through the provider with a fake client: the footer, and the version note for a source with no address.
   const pages = {
     '/libraries/L1/assets': [
       { id: 'A1', name: 'Boat copy', description: `Mine.\n\n*Imported from [Sketchfab](https://sketchfab.com/3d-models/boat-${UID('e')}) · License: CC0*`, currentVersion: { id: 'V1', original: { sizeBytes: 10 } } },
@@ -205,15 +205,15 @@ test('the practice run reports exact and probable copies, and skips them unless 
     canonicalModel({ sourceProvider: 'lepoly', sourceId: 'A1', name: 'x', description: `*Imported from [Sketchfab](https://sketchfab.com/3d-models/x-${UID(5)})*` }),
     canonicalModel({ sourceProvider: 'lepoly', sourceId: 'A2', name: 'Lamp', sizeBytes: 300 }),
   ];
-  const destination = { id: 'lepoly', name: 'Lepoly', scope: 'L1', capabilities: { destination: true }, existingModels: async () => listing, mapFields: () => ({ fields: [], warnings: [], payload: null }) };
+  const destination = { id: 'lepoly', name: 'lepoly', scope: 'L1', capabilities: { destination: true }, existingModels: async () => listing, mapFields: () => ({ fields: [], warnings: [], payload: null }) };
   const t = new Transfer({ source, destination, stateDir: join(root, 'work-4'), recordsDir: records });
   const models = [sf(UID(5), 'Boat'), sf(UID(6), 'Lamp', 300), sf(UID(7), 'Rock')];
   const found = await t.checkDestination(models);
   assert.equal(found.matches.size, 2);
   const report = await t.dryRun(models);
   assert.deepEqual(report.models.map((m) => [m.action, m.copied?.how ?? null]), [['skip', 'exact'], ['skip', 'probable'], ['transfer', null]]);
-  assert.match(report.models[0].reason, /Already in Lepoly as “x” \(A1\)/);
-  assert.match(report.models[1].reason, /Probably already in Lepoly/);
+  assert.match(report.models[0].reason, /Already in lepoly as “x” \(A1\)/);
+  assert.match(report.models[1].reason, /Probably already in lepoly/);
   const again = await t.dryRun(models, { copyAgain: true });
   assert.deepEqual(again.models.map((m) => m.action), ['transfer', 'transfer', 'transfer']);
   // A destination that can't be listed, or fails: no matches, and the run doesn't depend on it.

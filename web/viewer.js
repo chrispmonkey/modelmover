@@ -1092,7 +1092,7 @@ class Slot {
     if (!o) return this.source?.detail ?? '';
     if (o.origin === 'local') return 'From the copy on this computer';
     if (o.origin === 'sketchfab') return 'Downloaded from Sketchfab; a copy is kept in the export folder for next time';
-    if (o.origin === 'lepoly') return o.file === 'original' ? `The version’s original file, from Lepoly${o.packedBytes ? ` (${bytes(o.packedBytes)} packed)` : ''}` : 'Lepoly’s GLB of this version';
+    if (o.origin === 'lepoly') return o.file === 'original' ? `The version’s original file, from lepoly${o.packedBytes ? ` (${bytes(o.packedBytes)} packed)` : ''}` : 'lepoly’s GLB of this version';
     return this.source?.detail ?? '';
   }
 

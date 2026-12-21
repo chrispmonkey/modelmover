@@ -1,4 +1,4 @@
-// The Beta download window from each surface, against the fakes: the Sketchfab → Lepoly move
+// The Beta download window from each surface, against the fakes: the Sketchfab → lepoly move
 // (Migrator), the app's routes (start-up recovery, the notice, Switch back, the practice run), the
 // command line's flag and restore-downloads, and the MCP server's argument, status and tool.
 import { test, before, after } from 'node:test';
@@ -44,7 +44,7 @@ async function crashedJournal(dir, uid, license = 'by') {
   await writeFile(join(dir, JOURNAL_FILE), JSON.stringify({ schema: 'modelmover/download-window@1', owner: { id: 'me1', username: 'ann' }, entries: { [uid]: entry } }));
 }
 
-test('Sketchfab → Lepoly move (Migrator): models with no download are switched one at a time and back', async () => {
+test('Sketchfab → lepoly move (Migrator): models with no download are switched one at a time and back', async () => {
   const W = windowFake(fakes.state.sketchfab, [
     { uid: 'mv1', name: 'Move one', downloadMs: 40 },
     { uid: 'mv2', name: 'Move two', license: 'by-nc', downloadMs: 40 },

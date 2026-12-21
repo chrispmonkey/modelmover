@@ -40,7 +40,7 @@ after(async () => {
 test('pair, side configs and model choice', async () => {
   assert.deepEqual(pickPair({}), { from: 'sketchfab', to: 'lepoly', legacy: true, defaulted: true });
   assert.equal(pickPair({ from: 'sketchfab', to: 'lepoly' }).defaulted, false);
-  // One side alone isn't completed with the old pair: --from dropbox doesn't quietly go to Lepoly.
+  // One side alone isn't completed with the old pair: --from dropbox doesn't quietly go to lepoly.
   assert.throws(() => pickPair({ from: 'dropbox' }), /--to as well/);
   assert.throws(() => pickPair({ to: 's3' }), /--from as well/);
   assert.equal(pickPair({ from: 'local' }, { listing: true }).from, 'local', '`list` only reads the source');
@@ -64,7 +64,7 @@ test('pair, side configs and model choice', async () => {
   const list = [{ sourceId: 'a1', name: 'Chair' }, { sourceId: 'b2', name: 'Lamp' }];
   assert.deepEqual(chooseModels(list, 'Lamp, a1').map((m) => m.sourceId), ['b2', 'a1']);
   assert.throws(() => chooseModels(list, 'Sofa'), /"Sofa"/);
-  const provider = { name: 'Lepoly', capabilities: { formats: { out: ['original', 'glb'] } } };
+  const provider = { name: 'lepoly', capabilities: { formats: { out: ['original', 'glb'] } } };
   assert.equal(chooseFormat(provider), 'original');
   assert.throws(() => chooseFormat(provider, 'usdz'), UsageError);
   assert.equal(concurrencyOf('9', 2), 4);
@@ -148,7 +148,7 @@ test('saved accounts and `keys` on the command line: checked before anything run
   assert.match(envWins.stderr, /come from the environment \(S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY\)/);
   assert.equal(envWins.out.includes('secret-value-xyz'), false);
 
-  // `list --from sketchfab` reads Sketchfab only: it asks for that key alone, not Lepoly's too.
+  // `list --from sketchfab` reads Sketchfab only: it asks for that key alone, not lepoly's too.
   const sf = await cli(['list', '--from', 'sketchfab']);
   assert.equal(sf.code, 2, sf.out);
   assert.match(sf.stderr, /Set SKETCHFAB_API_TOKEN \(/);

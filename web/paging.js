@@ -2,7 +2,7 @@
 // Copyright 2026 Christopher Price
 // Paging and sorting for the catalog, with no DOM: which models a page holds, the page numbers to
 // offer (with gaps), the range a shift-click covers, and how the list's column headers map onto the
-// sort menu. web/catalog-ui.js draws them for the Copy tab and the Lepoly library; test/catalog-paging.test.js
+// sort menu. web/catalog-ui.js draws them for the Copy tab and the lepoly library; test/catalog-paging.test.js
 // checks them.
 
 export const PAGE_SIZES = [24, 48, 96, 200];

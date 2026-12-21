@@ -31,7 +31,7 @@ const { redactor } = await import('../src/mcp.js');
 
 const HELP = `
 modelmover: copy your own 3D models between platforms, folders and storage
-(Sketchfab, Lepoly, Scenario, echo3D, Thingiverse, MyMiniFactory, Unity, Cesium ion, Autodesk APS,
+(Sketchfab, lepoly, Scenario, echo3D, Thingiverse, MyMiniFactory, Unity, Cesium ion, Autodesk APS,
 Hugging Face, Google Drive, Dropbox, S3; from Polycam, Fab, Meshy, Tripo, Rodin; to CGTrader as drafts)
 (The old command name, sketchfab-to-lepoly, still works.)
 
@@ -48,9 +48,9 @@ Usage
                                       Remove saved keys (keys forget-all: every one)
   modelmover restore-downloads        Switch back Sketchfab models a run made downloadable and couldn't
                                       switch back (it also happens by itself before the next run)
-  modelmover upgrade                  Sketchfab → Lepoly: send the full-quality files of optimized models
+  modelmover upgrade                  Sketchfab → lepoly: send the full-quality files of optimized models
   modelmover remove --models <id,…> --yes
-                                      Sketchfab → Lepoly: delete those moved models from Lepoly
+                                      Sketchfab → lepoly: delete those moved models from lepoly
 
 Choosing the pair (give both; with neither, the original pair --from sketchfab --to lepoly)
   --from <provider>, --to <provider>  sketchfab, lepoly, scenario, polycam (source only), echo3d, fab (source only),
@@ -78,8 +78,8 @@ Choosing the pair (give both; with neither, the original pair --from sketchfab -
                                       CGTrader destination: where the drafts go
   --cgtrader-license <license>        royalty_free (default), editorial or custom
   --cgtrader-price <usd>              0 (free) by default
-  --library <id|slug|name>            Lepoly destination: the library (created if none has that name)
-                                      Lepoly source: only these libraries (comma-separated)
+  --library <id|slug|name>            lepoly destination: the library (created if none has that name)
+                                      lepoly source: only these libraries (comma-separated)
   --publish, --private                Sketchfab destination: publish once processed; make it private.
                                       Thingiverse destination: --publish publishes new things
 
@@ -91,7 +91,7 @@ keychain from the app's "Remember on this computer". The environment wins over a
                                       endpoint, region and prefix…) are used too; an option given wins.
   --no-keychain                       Don't read or save keys in the keychain (or MODELMOVER_NO_KEYCHAIN=1)
   SKETCHFAB_API_TOKEN                 https://sketchfab.com/settings/password (API token)
-  LEPOLY_API_KEY                      In Lepoly: space settings → API keys (edit or manage to upload)
+  LEPOLY_API_KEY                      In lepoly: space settings → API keys (edit or manage to upload)
   S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY
   SCENARIO_API_KEY, SCENARIO_API_SECRET  In Scenario: the project's API settings
   POLYCAM_API_TOKEN                   In the Polycam dashboard: API Keys (Enterprise plan)
@@ -122,11 +122,11 @@ Moving
                             their own download. While switched (seconds), anyone who can see the model can
                             download it. Each switch back uses a Sketchfab view-only credit on plans that
                             count them. Off by default; the practice run (--dry-run) changes nothing.
-  --format <format>         Sketchfab: glb (default), source, gltf, usdz. Lepoly: original (default), glb
-  --yes                     Don't ask before copying (any pair but Sketchfab → Lepoly asks in a terminal),
+  --format <format>         Sketchfab: glb (default), source, gltf, usdz. lepoly: original (default), glb
+  --yes                     Don't ask before copying (any pair but Sketchfab → lepoly asks in a terminal),
                             and confirm \`remove\`
   --wait                    At a daily limit, wait and carry on (default: stop)
-  --concurrency <n>         Models in flight (default 3 for Sketchfab → Lepoly, 2 otherwise; at most 4)
+  --concurrency <n>         Models in flight (default 3 for Sketchfab → lepoly, 2 otherwise; at most 4)
   --out <dir>               Where local copies go (default ./modelmover-export)
   --copy-again              Copy models found already on the destination too (each becomes a new copy)
   --no-check                Don't look at the destination for models already copied; only the records
@@ -136,8 +136,8 @@ Moving
                             on Windows, ~/.local/state/modelmover on Linux)
   --no-tags                 Don't add tags to descriptions
   --no-collections          Don't recreate collections
-  --no-keep                 Sketchfab → Lepoly: don't keep a copy of each file on this computer
-  --optimize                Sketchfab → Lepoly: send a lighter GLB now (textures ≤ 2048 px, simplified
+  --no-keep                 Sketchfab → lepoly: don't keep a copy of each file on this computer
+  --optimize                Sketchfab → lepoly: send a lighter GLB now (textures ≤ 2048 px, simplified
                             meshes), keep the full-quality file here, send it later with \`upgrade\`
   --port <n>                Port for the app (default 4949)
   MODELMOVER_TOKEN          A fixed session secret for the app's link, for automation (default: a new
@@ -248,7 +248,7 @@ const bold = (text) => (process.stdout.isTTY ? `\x1b[1m${text}\x1b[0m` : text);
 // The keys of saved accounts, once read: hidden from error messages like the environment's.
 let savedKeys = [];
 
-/** Sketchfab → Lepoly's clients. `list` reads Sketchfab only, so it doesn't need the Lepoly key. */
+/** Sketchfab → lepoly's clients. `list` reads Sketchfab only, so it doesn't need the lepoly key. */
 async function keys({ lepolyToo = true } = {}) {
   const { env } = await keyEnv();
   const sketchfabToken = env.SKETCHFAB_API_TOKEN || env.SKETCHFAB_TOKEN;
@@ -256,9 +256,9 @@ async function keys({ lepolyToo = true } = {}) {
   if (!lepolyToo && sketchfabToken) return { sketchfab: new Sketchfab(sketchfabToken), lepoly: null };
   if (!lepolyToo) throw new UsageError('Set SKETCHFAB_API_TOKEN (or put it in a .env file). Run with --help for details.');
   if (!sketchfabToken || !lepolyKey) {
-    // No --from or --to: the original Sketchfab → Lepoly pair, which needs both keys. Without them,
+    // No --from or --to: the original Sketchfab → lepoly pair, which needs both keys. Without them,
     // the likelier mistake is a missing --from/--to, so say that first.
-    if (args.from === undefined && args.to === undefined) throw new UsageError('Say which platforms to copy between: --from <platform> --to <platform> (modelmover --help lists them). Without them, the original pair, Sketchfab → Lepoly, is used, which needs SKETCHFAB_API_TOKEN and LEPOLY_API_KEY.');
+    if (args.from === undefined && args.to === undefined) throw new UsageError('Say which platforms to copy between: --from <platform> --to <platform> (modelmover --help lists them). Without them, the original pair, Sketchfab → lepoly, is used, which needs SKETCHFAB_API_TOKEN and LEPOLY_API_KEY.');
     throw new UsageError('Set SKETCHFAB_API_TOKEN and LEPOLY_API_KEY (or put them in a .env file). Run with --help for details.');
   }
   return { sketchfab: new Sketchfab(sketchfabToken), lepoly: new Lepoly(lepolyKey) };
@@ -325,7 +325,7 @@ async function runMigrate() {
   args.format ??= 'glb';
   if (!FORMATS[args.format]) throw new UsageError(`Unknown --format ${args.format}. Use glb, source, gltf or usdz.`);
   const [me, key] = await Promise.all([sketchfab.me(), lepoly.keyInfo()]);
-  if (!key.scopes?.includes('asset.create')) throw new Error('This Lepoly key can only read. Create a key with the edit or manage preset.');
+  if (!key.scopes?.includes('asset.create')) throw new Error('This lepoly key can only read. Create a key with the edit or manage preset.');
   const library = await resolveLibrary(lepoly);
   let models = await sketchfab.listModels();
   models = chooseModels(models, args.models, (m) => m.uid);
@@ -339,13 +339,13 @@ async function runMigrate() {
   // looking, said, and left out unless --copy-again.
   let found = new Map();
   if (!args['no-check'] && library.id !== '(new)') {
-    console.log(dim('Checking what’s already in Lepoly…'));
+    console.log(dim('Checking what’s already in lepoly…'));
     try {
       const looked = await lookAtDestination(new LepolyProvider({ client: lepoly, libraryId: library.id, checkPlan: false }), { libraryId: library.id });
       const rejected = await new MatchVerdicts(RECORDS).rejected(pairKey({ id: 'sketchfab', scope: me.username ?? me.uid }, { id: 'lepoly' }, library.id));
       found = findCopies(looked.index, models.filter((m) => !migrator.migratedEntry(m.uid, library.id)).map(canonicalFromMove), { sourceProvider: 'sketchfab', rejected });
     } catch (error) {
-      console.log(dim(`Couldn’t look in Lepoly (${error.message}); only the records on this computer say what is already there.`));
+      console.log(dim(`Couldn’t look in lepoly (${error.message}); only the records on this computer say what is already there.`));
     }
   }
   if (args['copy-again']) found = new Map();
@@ -356,16 +356,16 @@ async function runMigrate() {
   const switchable = locked.filter((m) => !m.isPrivate && !m.forSale && m.publishedAt);
   const sizes = pending.map((m) => ({ sizeBytes: m.archives[format]?.size ?? m.archives.glb?.size ?? 0 }));
   const bytes = sizes.reduce((sum, f) => sum + f.sizeBytes, 0);
-  console.log(`\n${bold(`${me.username}`)} on Sketchfab → ${bold(library.name)} in ${key.space?.name ?? 'Lepoly'}`);
+  console.log(`\n${bold(`${me.username}`)} on Sketchfab → ${bold(library.name)} in ${key.space?.name ?? 'lepoly'}`);
   console.log(`${models.length + found.size} models, ${pending.length} to move (${formatBytes(bytes)} as ${FORMATS[format].label}${args.optimize ? ', before optimizing' : ''}), ${models.length - pending.length + found.size} already there.`);
   if (found.size) {
     console.log(`Found in ${library.name}, so left out (--copy-again moves them anyway):`);
-    for (const [uid, match] of found) console.log(`  ${uid}  ${dim(matchLine(match, 'Lepoly'))}`);
+    for (const [uid, match] of found) console.log(`  ${uid}  ${dim(matchLine(match, 'lepoly'))}`);
   }
   const plan = library.id === '(new)' ? null : await lepoly.plan(library.id).catch(() => null);
   if (plan) {
     const limits = [plan.storageBytes && `${formatBytes(plan.storageBytes)} storage`, plan.maxUploadBytes && `${formatBytes(plan.maxUploadBytes)} per file`, plan.modelsPerDay && `${plan.modelsPerDay} models a day`].filter(Boolean);
-    console.log(dim(`Lepoly ${plan.name} plan${limits.length ? `: ${limits.join(', ')}` : ''}.`));
+    console.log(dim(`lepoly ${plan.name} plan${limits.length ? `: ${limits.join(', ')}` : ''}.`));
     let notes = preflight(plan, sizes);
     if (args.optimize) notes = notes.filter((n) => n.code !== 'PLAN_UPLOAD_TOO_LARGE' && n.code !== 'PLAN_STORAGE_QUOTA_EXCEEDED');
     for (const note of notes) console.log(`${note.level === 'info' ? dim('·') : '!'} ${note.text}`);
@@ -422,7 +422,7 @@ async function runMigrate() {
           item.stage === 'failed'
             ? `  ${item.error.explained ? `${item.error.explained.title}. ${item.error.explained.action}` : `${item.error.code}: ${item.error.message}`}`
             : item.stage === 'skipped'
-              ? dim('  already in Lepoly')
+              ? dim('  already in lepoly')
               : dim(`  ${item.optimized ? `${formatBytes(item.optimized.fromBytes)} → ${formatBytes(item.optimized.toBytes)} optimized` : `${formatBytes(item.sizeBytes)} ${item.format}`}`);
         console.log(`${String(finished).padStart(width)}/${models.length}  ${mark} ${item.name}${tail}`);
       }
@@ -518,12 +518,12 @@ async function runRemove() {
   if (!known.length) throw new Error(`None of these models is in ${migrator.manifestPath}.`);
   for (const uid of known) console.log(`  ${migrator.manifest.items[uid].name}  ${dim(migrator.manifest.items[uid].viewerUrl ?? '')}`);
   if (!args.yes) {
-    console.log(`\nThis deletes ${known.length === 1 ? 'this asset' : `these ${known.length} assets`} from Lepoly, with all ${known.length === 1 ? 'its' : 'their'} versions. It can't be undone. Add --yes to do it.`);
+    console.log(`\nThis deletes ${known.length === 1 ? 'this asset' : `these ${known.length} assets`} from lepoly, with all ${known.length === 1 ? 'its' : 'their'} versions. It can't be undone. Add --yes to do it.`);
     process.exitCode = 1;
     return;
   }
   const { removed, failed } = await migrator.removeFromLepoly(known);
-  console.log(`\n${bold(`${removed.length} removed from Lepoly`)}${failed.length ? `, ${failed.length} failed` : ''}. Local copies stay in ${migrator.outDir}.`);
+  console.log(`\n${bold(`${removed.length} removed from lepoly`)}${failed.length ? `, ${failed.length} failed` : ''}. Local copies stay in ${migrator.outDir}.`);
   for (const f of failed) console.log(`✗ ${f.uid}  ${f.explained?.title ?? f.code}: ${f.message}`);
   process.exitCode = failed.length ? 1 : 0;
 }
@@ -599,7 +599,7 @@ async function main() {
   if (command === 'app') return runApp();
   const pair = pickPair(args, { listing: command === 'list' });
   if (pair.legacy) return commands[command]();
-  if (command === 'upgrade' || command === 'remove') throw new UsageError(`\`${command}\` is for Sketchfab → Lepoly only.`);
+  if (command === 'upgrade' || command === 'remove') throw new UsageError(`\`${command}\` is for Sketchfab → lepoly only.`);
   const { env } = await keyEnv(pair);
   if (command === 'list') return runPairList(pair, args, env);
   process.exitCode = await runTransfer(pair, args, env, { recordsDir: RECORDS, legacyDirs: LEGACY_DIRS });
