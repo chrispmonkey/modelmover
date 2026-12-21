@@ -23,6 +23,7 @@ import { defaultOutDir } from './util.js';
 import { MatchVerdicts } from './state.js';
 import { canLook, findCopies, findCopy, lookAtDestination, pairKey } from './detect.js';
 import { DISCLOSURE, DownloadWindow, cannotSwitch, changesCsv, readCredits, switchPlan } from './download-window.js';
+import { createRemote, remoteRoutes, unavailableRoutes } from './remote.js';
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.hdr': 'application/octet-stream' };
@@ -131,7 +132,10 @@ const csv = (rows) => rows.map((row) => row.map((cell) => `"${String(cell ?? '')
 // `sessionToken` fixes the session secret (the tests); else MODELMOVER_TOKEN, else a new random one.
 // `recordsDir` is where the copy records live (bin/ passes the per-user folder of ./state.js; without
 // it, outDir), `legacyDirs` the folders older versions kept them in (brought in once).
-export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, env = process.env, bases = {}, providerConfig = {}, threeDir = findThree(), keychain = null, sessionToken } = {}) {
+// `remote` turns on the Phone remote section (./remote.js): { dir } is its folder (bin/ passes
+// <state folder>/remote), `hosts` and `port` fix where it listens (the tests). Without it, the
+// section says it isn't available.
+export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, env = process.env, bases = {}, providerConfig = {}, threeDir = findThree(), keychain = null, sessionToken, remote: remoteOptions = null } = {}) {
   // The session secret: only a browser that opened the link printed in the terminal (or a script
   // sending it as a Bearer token) may use the API. New on every launch, so old cookies stop working.
   const secret = String(sessionToken ?? (env.MODELMOVER_TOKEN?.trim() || randomBytes(32).toString('base64url')));
@@ -168,9 +172,16 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
   }
   const scrub = (text) => secrets().reduce((out, secret) => out.split(secret).join('[hidden]'), text);
 
+  // Others that follow the app's events in-process (the phone remote): (event, data) => ….
+  const taps = new Set();
   const broadcast = (event, data) => {
     const payload = scrub(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     for (const res of listeners) res.write(payload);
+    for (const tap of taps) {
+      try {
+        tap(event, data);
+      } catch {}
+    }
   };
 
   // ---- the download window (Beta): models made downloadable for a moment, and switching them back ----
@@ -1866,10 +1877,67 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
   // The CSV route is answered by recordsCsv(); it is listed so unknown-route checks find it.
   routes['GET /api/transfer/records.csv'] = async () => null;
 
+  // ---- the phone remote (./remote.js): what it may reach of the app, and nothing else ---------------
+  // A fixed set of functions, never the routes table: status by platform name, the source's models,
+  // start / pause / resume / stop, progress. No account, key, setting or folder is reachable from here.
+  const remoteBridge = {
+    scrub,
+    subscribe: (fn) => (taps.add(fn), () => taps.delete(fn)),
+    status() {
+      const kind = pairKind();
+      const platform = (side) => ({ provider: sides[side].id, name: PROVIDERS[sides[side].id].name });
+      return {
+        pair: kind
+          ? {
+              kind,
+              source: platform('source'),
+              destination: platform('destination'),
+              libraryId: sides.destination.id === 'lepoly' ? sides.destination.options?.libraryId ?? sides.destination.provider.libraryId ?? null : null,
+              libraries: sides.destination.id === 'lepoly' ? (sides.destination.libraries ?? []).map((l) => ({ id: l.id, name: l.name })) : [],
+              formats: kind === 'migrator' ? Object.keys(FORMATS) : sides.source.provider.capabilities.formats?.out ?? [],
+            }
+          : null,
+        busy: busy(),
+        run: activeSnapshot()?.run ?? null,
+      };
+    },
+    async catalog({ refresh = false } = {}) {
+      requirePair();
+      if (pairKind() === 'migrator') {
+        requireSession();
+        const list = await models(refresh);
+        await migrator.loadManifest();
+        return list.map((m) => ({ id: m.uid, name: m.name, sizeBytes: m.archives?.glb?.size ?? null, format: 'glb', thumbnail: m.thumbnail, available: m.available, copied: Boolean(migrator.manifest.items[m.uid]) }));
+      }
+      return (await clientModels(await sourceList(refresh))).map((m) => ({ id: m.id, name: m.name, sizeBytes: m.sizeBytes, format: m.format, thumbnail: m.thumbnail, available: m.available, copied: Boolean(m.transferred) }));
+    },
+    snapshot: () => activeSnapshot(),
+    // The options were checked against the protocol's schema; the app's own checks run as for the page.
+    async start({ ids, options = {} }) {
+      requirePair();
+      const { temporarilyDownloadable, ...chosen } = options; // never from the phone: it needs its confirmation here
+      if (sides.destination.id === 'lepoly' && !chosen.libraryId) chosen.libraryId = sides.destination.options?.libraryId ?? sides.destination.provider.libraryId ?? undefined;
+      if (pairKind() === 'migrator') {
+        if (!chosen.libraryId) throw new ApiError('app', 400, 'NO_LIBRARY', 'Choose the lepoly library on the computer first, or send options.libraryId.');
+        return routes['POST /api/migration']({ ...chosen, uids: ids, temporarilyDownloadable: false });
+      }
+      // Ids arrive as text; a source may number its models.
+      const wanted = new Set(ids.map(String));
+      const chosenIds = (await sourceList()).filter((m) => wanted.has(String(m.sourceId))).map((m) => m.sourceId);
+      return startTransfer({ ids: chosenIds, options: { ...chosen, temporarilyDownloadable: false } });
+    },
+    control: (action) => routes[`POST /api/transfer/${action === 'stop' ? 'stop' : action === 'resume' ? 'resume' : 'pause'}`](),
+  };
+  const remote = remoteOptions?.dir ? createRemote({ ...remoteOptions, bridge: remoteBridge }) : null;
+  Object.assign(routes, remote ? remoteRoutes(remote) : unavailableRoutes());
+  remote?.on('change', (state) => broadcast('remote', state));
+
   return {
     connect,
     connectSide,
     loadSaved,
+    /** The phone remote (./remote.js), or null when the app was made without a remote folder. */
+    remote,
     /** At start-up: what an earlier run left downloadable, switched back when a Sketchfab account is at hand. */
     async recoverDownloads() {
       await windowRead;
@@ -1889,7 +1957,11 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
           server.listen(candidate, host, () => resolve(true));
         });
         // `link` carries the session secret: print it once for the person, and nowhere else.
-        if (ok) return { server, port: candidate, url: `http://localhost:${candidate}`, link: `http://localhost:${candidate}/?token=${encodeURIComponent(secret)}` };
+        if (ok) {
+          // The phone remote comes back on if it was on (it says why not in its section if it can't).
+          await remote?.resume();
+          return { server, port: candidate, url: `http://localhost:${candidate}`, link: `http://localhost:${candidate}/?token=${encodeURIComponent(secret)}` };
+        }
       }
       throw new Error(`No free port between ${port} and ${port + 19}.`);
     },
