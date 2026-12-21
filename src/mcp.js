@@ -33,7 +33,8 @@ import { PROVIDERS } from './providers/index.js';
 import { ENV_CREDENTIALS, ENV_KEY_NAMES } from './server.js';
 import { withSavedKeys } from './keychain.js';
 import { UsageError, checkDestination, connectSource, pickPair, prepareTransfer, recoverWindow, useSavedAccounts } from './cli.js';
-import { legacyRecordDirs } from './state.js';
+import { legacyRecordDirs, remoteDir as remoteDirFor } from './state.js';
+import { RemoteStore, publicDevice, revokeDevice } from './remote.js';
 import { DISCLOSURE, DownloadWindow, FIX_HELP, guardSignals, readCredits, switchBackSteps, switchPlan } from './download-window.js';
 import { Sketchfab } from './sketchfab.js';
 import { formatBytes } from './util.js';
@@ -251,6 +252,14 @@ export const OUTPUT_SCHEMAS = {
     note: T.str,
   }),
 };
+// The phone remote: listing the paired phones and removing one. Pairing and turning the remote on are
+// not tools: pairing needs a person at the computer (the code is on its screen) and a phone in hand,
+// and turning it on opens a network listener, which a person should decide. Listing reads names
+// and dates only; revoking only takes access away (the worst it can do is make someone pair again).
+const deviceSchema = shape({ id: T.str, name: T.str, platform: T.str, app: T.strOrNull, pairedAt: T.strOrNull, lastSeenAt: T.strOrNull });
+OUTPUT_SCHEMAS.list_phone_remotes = shape({ enabled: { type: 'boolean', description: 'Whether Phone remote is turned on.' }, listening: { type: 'boolean', description: 'Whether a running Model Mover is listening for phones now.' }, devices: { type: 'array', items: deviceSchema }, note: T.str });
+OUTPUT_SCHEMAS.revoke_phone_remote = shape({ revoked: shape({ id: T.str, name: T.str }), note: T.str });
+
 // outputSchema's root must be an object schema: copy_status's two shapes go under it.
 OUTPUT_SCHEMAS.copy_status = { type: 'object', ...OUTPUT_SCHEMAS.copy_status };
 
@@ -387,6 +396,20 @@ export const TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
+  {
+    name: 'list_phone_remotes',
+    title: 'List paired phones',
+    description: 'The phones paired with Model Mover\'s Phone remote on this computer (they can watch and start, pause or stop copies from the same Wi-Fi): id, name, platform, when paired and last seen; and whether Phone remote is on. Never a token. Pairing a phone or turning Phone remote on can only be done by the person at the computer (the app\'s Accounts → Phone remote, or `modelmover remote pair`).',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'revoke_phone_remote',
+    title: 'Remove a paired phone',
+    description: 'Removes a phone from Phone remote (by the id or exact name list_phone_remotes gives). It can no longer reach this computer, and a running app closes its connections at once. It only takes access away; pairing it again needs the person at the computer. Confirm with the user first.',
+    inputSchema: { type: 'object', properties: { device: { type: 'string', description: 'The phone\'s id, or its exact name.' } }, required: ['device'], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
 ].map((tool) => ({ ...tool, outputSchema: OUTPUT_SCHEMAS[tool.name] }));
 
 // ---- input checking (the subset of JSON Schema the tools use) -----------------------------------
@@ -482,7 +505,7 @@ class Cancelled extends Error {}
  */
 // `recordsDir`: where the copy records live (runMcpServer passes the per-user folder of ./state.js,
 // the app's and the CLI's too); without it, outDir. `legacyDirs`: where older versions kept them.
-export function createMcpServer({ env = process.env, keySources = {}, keyAccounts = {}, keyChoices = {}, loadKeys = null, keychain = null, sketchfab = (token) => new Sketchfab(token), prepare = prepareTransfer, outDir = env.MODELMOVER_OUT || join(homedir(), 'modelmover-export'), recordsDir = null, legacyDirs = [], send, log = (text) => process.stderr.write(`${text}\n`), now = () => Date.now() } = {}) {
+export function createMcpServer({ env = process.env, keySources = {}, keyAccounts = {}, keyChoices = {}, loadKeys = null, keychain = null, sketchfab = (token) => new Sketchfab(token), prepare = prepareTransfer, outDir = env.MODELMOVER_OUT || join(homedir(), 'modelmover-export'), recordsDir = null, remoteDir = null, legacyDirs = [], send, log = (text) => process.stderr.write(`${text}\n`), now = () => Date.now() } = {}) {
   const records = resolve(recordsDir ?? outDir);
   const prepareWith = (pair, args, options) => prepare(pair, args, { ...options, recordsDir: records, legacyDirs });
   // The download window's journal: with the records, adopting any an older version left in an export folder.
@@ -994,6 +1017,26 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
       };
     },
 
+    async list_phone_remotes() {
+      if (!remoteDir) throw new UsageError('Phone remote isn\'t available to this server.');
+      const store = new RemoteStore(remoteDir);
+      const devices = store.devices().map((d) => {
+        const { connected, ...rest } = publicDevice(d);
+        return rest;
+      });
+      return { enabled: store.config().enabled, listening: Boolean(store.listener()), devices, note: devices.length ? 'revoke_phone_remote removes one (ask the user first).' : 'No phone is paired. The user pairs one in the app (Accounts → Phone remote) or with `modelmover remote pair`.' };
+    },
+
+    async revoke_phone_remote({ device }) {
+      if (!remoteDir) throw new UsageError('Phone remote isn\'t available to this server.');
+      const store = new RemoteStore(remoteDir);
+      const named = store.devices().filter((d) => d.name.toLowerCase() === String(device).toLowerCase());
+      if (!store.devices().some((d) => d.id === device) && named.length > 1) throw new UsageError(`${named.length} phones are called "${device}": use one of their ids (${named.map((d) => d.id).join(', ')}).`);
+      const removed = revokeDevice(store, device, { by: 'mcp' });
+      if (!removed) throw new UsageError(`No paired phone has the id or name "${device}". list_phone_remotes lists them.`);
+      return { revoked: { id: removed.id, name: removed.name }, note: 'Removed. A running Model Mover closes its connections within a second; to use it again, the user pairs it again at the computer.' };
+    },
+
     async stop_copy({ job_id }) {
       const job = jobs.get(job_id);
       if (!job) throw new UsageError(`No copy has the id ${job_id}.`);
@@ -1132,7 +1175,7 @@ export async function runMcpServer({ env = process.env, keychain = null, records
     return saved;
   };
   const outDir = env.MODELMOVER_OUT || join(homedir(), 'modelmover-export');
-  const server = createMcpServer({ env, loadKeys, keychain, send: write, recordsDir, legacyDirs: legacyRecordDirs({ outDir }) });
+  const server = createMcpServer({ env, loadKeys, keychain, send: write, recordsDir, remoteDir: remoteDirFor(env), legacyDirs: legacyRecordDirs({ outDir }) });
   // Said at start-up: Sketchfab models an earlier copy left downloadable (switched back by
   // restore_downloads, or by the next start_copy from Sketchfab).
   DownloadWindow.for(recordsDir ?? outDir, { outDir, legacyDirs: legacyRecordDirs({ outDir }) })

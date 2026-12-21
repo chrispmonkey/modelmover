@@ -84,7 +84,7 @@ test('the handshake does not wait for the keychain; tool calls do', async () => 
   const s = server({ loadKeys: () => loading, keychain: fakeKeychain(LISTED) });
   const init = await s.request('initialize', { protocolVersion: '2025-11-25', capabilities: {} });
   assert.equal(init.result.protocolVersion, '2025-11-25');
-  assert.equal((await s.request('tools/list')).result.tools.length, 9);
+  assert.equal((await s.request('tools/list')).result.tools.length, 11);
   let answered = false;
   const pending = s.call('list_platforms').then((r) => ((answered = true), r));
   await new Promise((r) => setTimeout(r, 20));

@@ -19,7 +19,7 @@ const { PROVIDERS, LepolyProvider } = await import('../src/providers/index.js');
 const { Sketchfab } = await import('../src/sketchfab.js');
 const { Lepoly } = await import('../src/lepoly.js');
 const { Migrator, FORMATS, canonicalFromMove } = await import('../src/migrator.js');
-const { MatchVerdicts, appStateDir, legacyRecordDirs, recordsDir: recordsDirFor } = await import('../src/state.js');
+const { MatchVerdicts, appStateDir, legacyRecordDirs, recordsDir: recordsDirFor, remoteDir: remoteDirFor } = await import('../src/state.js');
 const { findRunning, removeRuntimeSync, runtimePath, writeRuntime } = await import('../src/runtime.js');
 const { findCopies, lookAtDestination, matchLine, pairKey } = await import('../src/detect.js');
 const { defaultOutDir, formatBytes } = await import('../src/util.js');
@@ -52,6 +52,9 @@ Usage
   modelmover upgrade                  Sketchfab → lepoly: send the full-quality files of optimized models
   modelmover remove --models <id,…> --yes
                                       Sketchfab → lepoly: delete those moved models from lepoly
+  modelmover remote [status|on|off|pair|devices|revoke <id|name>]
+                                      Phone remote: watch and control copies from a phone on the same
+                                      Wi-Fi. pair shows a QR code to scan; revoke removes a phone
 
 Choosing the pair (give both; with neither, the original pair --from sketchfab --to lepoly)
   --from <provider>, --to <provider>  sketchfab, lepoly, scenario, polycam (source only), echo3d, fab (source only),
@@ -146,6 +149,8 @@ Moving
   --no-open                 Don't open the browser
   --new                     Start another copy of the app even when one is already running (by default,
                             \`modelmover\` opens the one that runs)
+  --remote                  Turn Phone remote on (it stays on until turned off; see modelmover remote)
+  --remote-port <n>         The port Phone remote listens on (default 47470)
 
 Exit code: 0 when every model arrived, 1 when some failed or the move stopped, 2 for a mistake in the command.
 `;
@@ -211,6 +216,8 @@ try {
     port: { type: 'string', default: '4949' },
     'no-open': { type: 'boolean', default: false },
     new: { type: 'boolean', default: false },
+    remote: { type: 'boolean', default: false },
+    'remote-port': { type: 'string' },
     'no-keychain': { type: 'boolean', default: false },
     'source-account': { type: 'string' },
     'destination-account': { type: 'string' },
@@ -287,7 +294,7 @@ async function runApp() {
     console.log(dim('  To start another copy anyway, add --new.\n'));
     return;
   }
-  const app = createApp({ outDir: args.out, recordsDir: RECORDS, legacyDirs: LEGACY_DIRS, concurrency: concurrencyOf(args.concurrency, 3), keychain });
+  const app = createApp({ outDir: args.out, recordsDir: RECORDS, legacyDirs: LEGACY_DIRS, concurrency: concurrencyOf(args.concurrency, 3), keychain, remote: { dir: remoteDirFor(process.env), port: args['remote-port'] ? Number(args['remote-port']) : null } });
   const env = await app.connectFromEnv().catch(() => null);
   const saved = await app.loadSaved({ check: true }).catch(() => null);
   const { link, port } = await app.listen(Number(args.port) || 4949);
@@ -306,6 +313,10 @@ async function runApp() {
   if (saved?.loaded.length) console.log(dim(`  Using keys saved ${keychain.where} for ${savedNames(saved.loaded, PROVIDERS)}.`));
   for (const [id, error] of Object.entries(saved?.errors ?? {})) console.log(dim(`  Saved keys for ${PROVIDERS[id]?.name ?? id} weren't read: ${error}`));
   if (!findThree()) console.log(dim('  The 3D viewer is off: it needs the optional package three. Run npm install in the app folder, then start again.'));
+  // Phone remote: on with --remote, or already on from before (it came back on in listen()).
+  const remote = args.remote ? await app.remote.enable({ by: 'cli' }).catch((error) => ({ error: error.message })) : app.remote.state();
+  if (remote.listening) console.log(dim(`  Phone remote is on (${remote.addresses.map((a) => `${a}:${remote.port}`).join(', ')}). Pair a phone in Accounts → Phone remote, or: modelmover remote pair`));
+  else if (args.remote || remote.enabled) console.log(dim(`  Phone remote didn't start: ${remote.error}`));
   console.log(dim('  Keep this window open while models move. Press Ctrl+C to stop.\n'));
   if (!args['no-open']) openBrowser(link);
   // A copy can make Sketchfab models downloadable for a moment: Ctrl+C switches back what is open first.
@@ -611,13 +622,21 @@ async function main() {
     return runMcpServer({ env: { ...process.env, ...(outGiven ? { MODELMOVER_OUT: args.out } : {}) }, keychain, recordsDir: RECORDS });
   }
   if (command === 'keys') return runKeys();
+  if (command === 'remote') {
+    const { runRemoteCommand } = await import('../src/remote-cli.js');
+    const [action, target] = positionals.slice(1);
+    const controller = new AbortController();
+    process.once('SIGINT', () => controller.abort());
+    process.exitCode = await runRemoteCommand({ action, target, dir: remoteDirFor(process.env), port: args['remote-port'] ?? null, dim, signal: controller.signal });
+    return;
+  }
   if (command === 'restore-downloads') {
     const { sketchfab } = await keys({ lepolyToo: false });
     process.exitCode = await runRestoreDownloads({ recordsDir: RECORDS, outDir: args.out, legacyDirs: LEGACY_DIRS }, sketchfab);
     return;
   }
   const commands = { app: runApp, list: runList, migrate: runMigrate, upgrade: runUpgrade, remove: runRemove };
-  if (!commands[command]) throw new UsageError(`Unknown command "${command}". Use app, list, migrate, upgrade, remove, restore-downloads, keys or mcp (--help shows them all).`);
+  if (!commands[command]) throw new UsageError(`Unknown command "${command}". Use app, list, migrate, upgrade, remove, restore-downloads, keys, remote or mcp (--help shows them all).`);
   if (command === 'app') return runApp();
   const pair = pickPair(args, { listing: command === 'list' });
   if (pair.legacy) return commands[command]();

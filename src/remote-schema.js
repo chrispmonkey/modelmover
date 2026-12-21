@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
+// The phone remote's contract, modelmover-remote/1, as JSON Schemas (draft 2020-12 keywords, a small
+// subset: see ./json-schema.js). docs/remote-protocol.md explains it in words; this file is what a
+// phone app validates against. The computer checks every request body with these schemas and the
+// tests check every response.
+//
+//   node src/remote-schema.js > modelmover-remote-1.json   writes them all as one JSON document.
+//
+// Compatibility (see the spec): within version 1, fields may be added to responses and events, and
+// new endpoints and events may appear; nothing is removed or changes meaning. A phone ignores fields
+// and events it doesn't know. Requests are strict (additionalProperties: false), so a phone sending a
+// field the computer doesn't know gets 400 instead of having it silently ignored.
+
+import { pathToFileURL } from 'node:url';
+
+export const PROTOCOL = 'modelmover-remote/1';
+export const PROTOCOLS = [PROTOCOL];
+export const URI_SCHEME = 'modelmover';
+export const ENVELOPE_ALG = 'X25519-HKDF-SHA256-A256GCM';
+
+const B64URL = '^[A-Za-z0-9_-]+$';
+const ID = '^[A-Za-z0-9_-]{22}$'; // 16 random bytes, base64url
+const KEY32 = '^[A-Za-z0-9_-]{43}$'; // 32 bytes, base64url
+const str = (maxLength, extra = {}) => ({ type: 'string', maxLength, ...extra });
+const obj = (properties, required = Object.keys(properties), extra = {}) => ({ type: 'object', properties, required, ...extra });
+const ref = (name) => ({ $ref: `#/$defs/${name}` });
+const nullable = (schema) => ({ anyOf: [schema, { type: 'null' }] });
+const time = { type: 'string', maxLength: 40, description: 'An ISO 8601 date and time, in UTC.' };
+
+/** Error codes, with the HTTP status each comes with. */
+export const ERRORS = {
+  BAD_REQUEST: [400, 'The body is not JSON, or doesn’t match the request schema.'],
+  UNSUPPORTED_PROTOCOL: [400, 'The request names a protocol version this computer doesn’t speak.'],
+  PAIRING_FAILED: [403, 'No pairing offer has that id and code.'],
+  PAIRING_EXPIRED: [410, 'The pairing code is right but has expired (2 minutes).'],
+  PAIRING_USED: [410, 'The pairing code is right but was already used.'],
+  UNAUTHORIZED: [401, 'No device token, or one that isn’t (or is no longer) paired.'],
+  FORBIDDEN: [403, 'The request came from a browser (it has Origin or Sec-Fetch-* headers), or from outside the local network.'],
+  NOT_FOUND: [404, 'No such endpoint. Every route the protocol doesn’t name answers this, the app’s own /api routes included.'],
+  METHOD_NOT_ALLOWED: [405, 'The endpoint exists, with another method.'],
+  TOO_LARGE: [413, 'The body is over 16 KiB.'],
+  UNSUPPORTED_MEDIA_TYPE: [415, 'A body that isn’t application/json.'],
+  RATE_LIMITED: [429, 'Too many tries; wait retryAfter seconds.'],
+  NOT_CONNECTED: [409, 'No source and destination are connected on the computer.'],
+  NO_LIBRARY: [400, 'The copy needs a lepoly library and none is chosen.'],
+  NOTHING_SELECTED: [400, 'None of the ids is a model of the source.'],
+  BUSY: [409, 'A copy is already running.'],
+  UNAVAILABLE: [503, 'The phone remote is being turned off.'],
+  ERROR: [500, 'Something else went wrong; the message says what.'],
+};
+
+const DEFS = {
+  error: obj(
+    {
+      error: obj(
+        {
+          code: str(40, { pattern: '^[A-Z_]+$', description: `Known codes: ${Object.keys(ERRORS).join(', ')}. A phone treats an unknown code by its HTTP status.` }),
+          message: str(500, { description: 'Plain words for a person. Never holds a key.' }),
+          retryAfter: { type: 'integer', minimum: 1, maximum: 3600, description: 'With RATE_LIMITED: seconds to wait (also the Retry-After header).' },
+        },
+        ['code', 'message'],
+      ),
+    },
+    ['error'],
+  ),
+  platform: obj(
+    {
+      provider: str(32, { pattern: '^[a-z0-9]+$', description: 'The platform id, such as sketchfab, lepoly, s3, local.' }),
+      name: str(64, { description: 'Its display name, such as Sketchfab or Google Drive.' }),
+    },
+    ['provider', 'name'],
+    { description: 'A connected platform, by name only: never an account, a key, or anything about a key.' },
+  ),
+  counts: obj(Object.fromEntries(['queued', 'downloading', 'uploading', 'processing', 'done', 'failed', 'skipped'].map((k) => [k, { type: 'integer', minimum: 0 }])), ['queued', 'downloading', 'uploading', 'processing', 'done', 'failed', 'skipped']),
+  problem: obj({ code: str(64), message: str(500) }, ['code', 'message']),
+  run: obj(
+    {
+      id: nullable(str(64, { description: 'The run’s start time; the same run keeps the same id.' })),
+      status: str(32, { pattern: '^[a-z-]+$', description: 'idle, running, pausing, paused, organizing, done or blocked; a phone shows an unknown status as it is.' }),
+      total: { type: 'integer', minimum: 0 },
+      counts: ref('counts'),
+      totalBytes: { type: 'integer', minimum: 0 },
+      downloadedBytes: { type: 'integer', minimum: 0 },
+      uploadedBytes: { type: 'integer', minimum: 0 },
+      startedAt: nullable(time),
+      finishedAt: nullable(time),
+      blocked: nullable(ref('problem')),
+      source: nullable(ref('platform')),
+      destination: nullable(ref('platform')),
+    },
+    ['id', 'status', 'total', 'counts', 'totalBytes', 'downloadedBytes', 'uploadedBytes', 'startedAt', 'finishedAt', 'blocked', 'source', 'destination'],
+  ),
+  item: obj(
+    {
+      id: str(256),
+      name: str(300),
+      stage: str(32, { pattern: '^[a-z-]+$', description: 'queued, downloading, uploading, processing, done, failed or skipped.' }),
+      progress: { type: 'number', minimum: 0, maximum: 1 },
+      sizeBytes: nullable({ type: 'integer', minimum: 0 }),
+      error: nullable(ref('problem')),
+    },
+    ['id', 'name', 'stage', 'progress', 'sizeBytes', 'error'],
+  ),
+  model: obj(
+    {
+      id: str(256),
+      name: str(300),
+      sizeBytes: nullable({ type: 'integer', minimum: 0 }),
+      format: nullable(str(32)),
+      thumbnail: nullable(str(2048, { pattern: '^https://', description: 'An https image the phone may load; local thumbnails are not offered.' })),
+      available: { type: 'boolean', description: 'False when the source has no file to give for it.' },
+      copied: { type: 'boolean', description: 'Already at this destination, by this computer’s records.' },
+    },
+    ['id', 'name', 'sizeBytes', 'format', 'thumbnail', 'available', 'copied'],
+  ),
+  library: obj({ id: str(128), name: str(200) }, ['id', 'name']),
+};
+
+const MESSAGES = {
+  helloResponse: obj(
+    {
+      protocol: { const: PROTOCOL, type: 'string' },
+      protocols: { type: 'array', items: str(64), minItems: 1, description: 'Every version this computer speaks.' },
+      app: { const: 'Model Mover', type: 'string' },
+    },
+    ['protocol', 'protocols', 'app'],
+  ),
+  pairRequest: obj(
+    {
+      protocol: { type: 'string', const: PROTOCOL },
+      offer: str(22, { pattern: ID, description: 'The QR code’s o.' }),
+      code: str(43, { pattern: KEY32, description: 'The QR code’s c.' }),
+      device: obj(
+        {
+          name: str(64, { minLength: 1, description: 'What the computer lists it as, such as “Chris’s iPhone”.' }),
+          platform: { type: 'string', enum: ['ios', 'android', 'other'] },
+          app: str(64, { description: 'The phone app and its version, for the list of devices.' }),
+        },
+        ['name', 'platform'],
+        { additionalProperties: false },
+      ),
+      publicKey: str(43, { pattern: KEY32, description: 'The phone’s X25519 public key, for the envelope.' }),
+    },
+    ['protocol', 'offer', 'code', 'device', 'publicKey'],
+    { additionalProperties: false },
+  ),
+  pairResponse: obj({
+    protocol: { type: 'string', const: PROTOCOL },
+    device: obj({ id: str(22, { pattern: ID }), name: str(64) }),
+    token: str(100, { pattern: '^mmr1\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}$', description: 'The device token. Keep it in the phone’s secure storage; it is shown once.' }),
+    computer: obj({ id: str(22, { pattern: ID }), name: str(64) }),
+    envelope: obj({ alg: { type: 'string', const: ENVELOPE_ALG }, publicKey: str(43, { pattern: KEY32 }) }),
+  }),
+  statusResponse: obj({
+    protocol: { type: 'string', const: PROTOCOL },
+    computer: obj({ id: str(22, { pattern: ID }), name: str(64) }),
+    device: obj({ id: str(22, { pattern: ID }), name: str(64) }),
+    pair: nullable(
+      obj(
+        {
+          kind: { type: 'string', enum: ['migrator', 'transfer'], description: 'migrator: Sketchfab → lepoly with its extra options; transfer: any other pair.' },
+          source: ref('platform'),
+          destination: ref('platform'),
+          libraryId: nullable(str(128)),
+          libraries: { type: 'array', items: ref('library'), maxItems: 500, description: 'A lepoly destination’s libraries, when the computer has listed them.' },
+          formats: { type: 'array', items: str(32), maxItems: 32, description: 'The formats the source can give.' },
+        },
+        ['kind', 'source', 'destination', 'libraryId', 'libraries', 'formats'],
+      ),
+    ),
+    busy: { type: 'boolean' },
+    run: nullable(ref('run')),
+  }),
+  catalogResponse: obj({
+    models: { type: 'array', items: ref('model'), maxItems: 200 },
+    page: { type: 'integer', minimum: 1 },
+    perPage: { type: 'integer', minimum: 1, maximum: 200 },
+    total: { type: 'integer', minimum: 0 },
+    pages: { type: 'integer', minimum: 0 },
+  }),
+  copyStartRequest: obj(
+    {
+      ids: { type: 'array', items: str(256, { minLength: 1 }), minItems: 1, maxItems: 5000 },
+      options: obj(
+        {
+          format: str(32, { pattern: '^[a-z0-9-]+$' }),
+          libraryId: str(128, { pattern: B64URL }),
+          quality: { type: 'string', enum: ['full', 'optimized'], description: 'Sketchfab → lepoly only.' },
+          includeTags: { type: 'boolean' },
+          mapCollections: { type: 'boolean' },
+          publish: { type: 'boolean' },
+          private: { type: 'boolean' },
+        },
+        [],
+        { additionalProperties: false, description: 'The same options the app on the computer checks. The Beta “temporarily downloadable” option is not offered: it needs its confirmation on the computer.' },
+      ),
+    },
+    ['ids'],
+    { additionalProperties: false },
+  ),
+  emptyRequest: { type: 'object', properties: {}, additionalProperties: false, description: 'An empty object, or no body.' },
+  copyResponse: obj({ run: nullable(ref('run')), items: { type: 'array', items: ref('item'), maxItems: 5000 } }),
+  controlResponse: obj({ run: nullable(ref('run')) }),
+  runsResponse: obj({ runs: { type: 'array', items: ref('run'), maxItems: 20, description: 'Newest first.' } }),
+  unpairResponse: obj({ ok: { type: 'boolean', const: true } }),
+  errorResponse: ref('error'),
+
+  // ---- events on GET /v1/events (text/event-stream: `event: <name>` and `data: <JSON>`) ----
+  helloEvent: obj({ run: nullable(ref('run')), items: { type: 'array', items: ref('item'), maxItems: 5000 } }),
+  runEvent: ref('run'),
+  itemsEvent: { type: 'array', items: ref('item'), maxItems: 5000 },
+  revokedEvent: obj({ reason: { type: 'string', enum: ['revoked', 'remote-off'] } }),
+
+  // ---- the pairing URI's query, as a phone parses it (each key once, h repeated) ----
+  pairingUri: obj(
+    {
+      v: { type: 'string', const: '1' },
+      h: { type: 'array', items: str(45, { pattern: '^[0-9a-fA-F:.]+$' }), minItems: 1, maxItems: 8, description: 'The computer’s LAN addresses (IPv4), in order to try.' },
+      p: { type: 'integer', minimum: 1, maximum: 65535 },
+      fp: str(43, { pattern: KEY32, description: 'SHA-256 of the computer’s TLS certificate (DER), base64url: the pin.' }),
+      c: str(43, { pattern: KEY32, description: 'The one-time pairing code.' }),
+      o: str(22, { pattern: ID, description: 'The offer id.' }),
+      e: { type: 'integer', minimum: 0, description: 'When the code expires, in Unix seconds.' },
+      n: str(64, { description: 'The computer’s name, to show while pairing.' }),
+    },
+    ['v', 'h', 'p', 'fp', 'c', 'o', 'e'],
+  ),
+
+  // ---- the envelope, for a relay (src/remote-envelope.js) ----
+  envelope: obj(
+    {
+      v: { type: 'integer', const: 1 },
+      kid: str(64, { pattern: '^[A-Za-z0-9_-]{8,64}$', description: 'The device id.' }),
+      dir: { type: 'string', enum: ['d2p', 'p2d'] },
+      seq: { type: 'integer', minimum: 1 },
+      iv: str(16, { pattern: '^[A-Za-z0-9_-]{16}$' }),
+      ct: str(1_000_000, { pattern: B64URL, description: 'AES-256-GCM ciphertext, then the 16-byte tag.' }),
+    },
+    ['v', 'kid', 'dir', 'seq', 'iv', 'ct'],
+    { additionalProperties: false },
+  ),
+  envelopeRequest: obj(
+    { type: { const: 'request', type: 'string' }, id: str(64), method: { type: 'string', enum: ['GET', 'POST'] }, path: str(512, { pattern: '^/v1/' }), body: {} },
+    ['type', 'id', 'method', 'path'],
+    { additionalProperties: false },
+  ),
+  envelopeResponse: obj({ type: { const: 'response', type: 'string' }, id: str(64), status: { type: 'integer', minimum: 100, maximum: 599 }, body: {} }, ['type', 'id', 'status', 'body']),
+  envelopeEvent: obj({ type: { const: 'event', type: 'string' }, event: str(32), data: {} }, ['type', 'event', 'data']),
+};
+
+/** Every schema, each standalone (with the $defs it uses), by name. */
+export const SCHEMAS = Object.fromEntries(
+  Object.entries(MESSAGES).map(([name, schema]) => [
+    name,
+    { $schema: 'https://json-schema.org/draft/2020-12/schema', $id: `urn:modelmover:remote:1:${name}`, title: `${PROTOCOL} ${name}`, ...schema, $defs: DEFS },
+  ]),
+);
+
+/** The endpoints: method, path, whether a device token is needed, and the schemas of each side. */
+export const ENDPOINTS = [
+  { method: 'GET', path: '/v1/hello', auth: false, request: null, response: 'helloResponse', status: 200 },
+  { method: 'POST', path: '/v1/pair', auth: false, request: 'pairRequest', response: 'pairResponse', status: 201 },
+  { method: 'GET', path: '/v1/status', auth: true, request: null, response: 'statusResponse', status: 200 },
+  { method: 'GET', path: '/v1/catalog', auth: true, request: null, response: 'catalogResponse', status: 200, query: { page: 'integer ≥ 1 (default 1)', perPage: 'integer 1–200 (default 50)', refresh: '1 to list the source again' } },
+  { method: 'GET', path: '/v1/copy', auth: true, request: null, response: 'copyResponse', status: 200 },
+  { method: 'POST', path: '/v1/copy/start', auth: true, request: 'copyStartRequest', response: 'copyResponse', status: 200 },
+  { method: 'POST', path: '/v1/copy/pause', auth: true, request: 'emptyRequest', response: 'controlResponse', status: 200 },
+  { method: 'POST', path: '/v1/copy/resume', auth: true, request: 'emptyRequest', response: 'controlResponse', status: 200 },
+  { method: 'POST', path: '/v1/copy/stop', auth: true, request: 'emptyRequest', response: 'controlResponse', status: 200 },
+  { method: 'GET', path: '/v1/runs', auth: true, request: null, response: 'runsResponse', status: 200 },
+  { method: 'GET', path: '/v1/events', auth: true, request: null, response: null, status: 200, events: { hello: 'helloEvent', run: 'runEvent', items: 'itemsEvent', revoked: 'revokedEvent' } },
+  { method: 'POST', path: '/v1/unpair', auth: true, request: 'emptyRequest', response: 'unpairResponse', status: 200 },
+];
+
+/** Everything, as one JSON document. */
+export const bundle = () => ({ protocol: PROTOCOL, protocols: PROTOCOLS, envelope: ENVELOPE_ALG, errors: Object.fromEntries(Object.entries(ERRORS).map(([code, [status, meaning]]) => [code, { status, meaning }])), endpoints: ENDPOINTS, schemas: SCHEMAS });
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.stdout.write(`${JSON.stringify(bundle(), null, 2)}\n`);

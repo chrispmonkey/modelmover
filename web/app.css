@@ -1331,6 +1331,27 @@ button, .btn, .tab, .chip, .dd { white-space: nowrap; }
 @media (hover: hover) and (pointer: fine) { .acct-pick:hover { background: var(--fill); } .acct-opt.acct-chip:hover { color: var(--ink); } }
 .acct-pick:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .acct-panel-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding-top: 4px; }
+/* Phone remote (web/remote.js), a card under the accounts. The QR code stays black on white in dark
+   mode too: scanners need dark modules on a light ground. */
+.remote-card .acct-card-head > svg { flex: none; color: var(--ink-2); }
+.remote-body { display: grid; gap: 12px; padding: 12px 14px 14px; border-bottom: 1px solid var(--line); }
+.remote-note { margin: 0; color: var(--ink-2); font-size: 13.5px; }
+.remote-note b { color: var(--ink); font-weight: 600; }
+.remote-body .error-text { margin: 0; }
+.remote-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.remote-offer { display: grid; grid-template-columns: minmax(0, 200px) minmax(0, 1fr); align-items: start; gap: 14px; }
+.remote-qr { padding: 0; border-radius: 8px; background: #fff; box-shadow: inset 0 0 0 1px var(--line); line-height: 0; outline: none; }
+.remote-qr svg { display: block; width: 100%; height: auto; border-radius: 8px; }
+.remote-qr:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.remote-offer-text { display: grid; gap: 8px; }
+.remote-offer-text p { margin: 0; }
+.remote-step { font-weight: 500; }
+.remote-countdown { font-variant-numeric: tabular-nums; color: var(--ink); }
+.remote-fp { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; color: var(--ink-2); }
+.remote-device .acct-av svg { width: 16px; height: 16px; }
+.remote-empty, .remote-foot { margin: 0; padding: 10px 14px; }
+.remote-empty { border-bottom: 1px solid var(--line); }
+@media (max-width: 480px) { .remote-offer { grid-template-columns: minmax(0, 1fr); } .remote-qr { max-width: 240px; } }
 .switch-error { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; max-width: 1200px; margin: 16px auto 0; padding: 10px 14px; border-radius: var(--r-control); background: var(--bad-fill); }
 .boot-note { padding: 48px 24px; color: var(--ink-2); text-align: center; }
 @media (max-width: 900px) { .acct-switch { max-width: 170px; } }

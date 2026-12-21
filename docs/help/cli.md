@@ -21,6 +21,11 @@ npx github:chrispmonkey/modelmover <command> [options]
 | `keys rename <account> <name>` | Gives a saved account (its id, or its current name) another name |
 | `keys forget <account\|platform>` | Removes a saved account, or every saved account of a platform |
 | `keys forget-all` | Removes every key Model Mover saved |
+| `remote [status]` | Whether [Phone remote](/help/phone-remote) is on, where the running app listens, how many phones are paired |
+| `remote on` / `remote off` | Turns Phone remote on or off (kept; a running app follows within a second). `--remote-port <n>` with `on` picks the port |
+| `remote pair` | Shows a pairing QR code in the terminal (the app must be running with Phone remote on) and waits up to 2 minutes for the phone. Ctrl+C cancels the code |
+| `remote devices` | The paired phones: id, name, platform, when paired and last seen |
+| `remote revoke <id\|name>` | Removes a phone; its connections close at once |
 
 ## Choosing the pair
 

@@ -36,6 +36,9 @@ export function appStateDir(env = process.env, platform = process.platform, home
 /** The records folder inside the state folder. */
 export const recordsDir = (env = process.env, platform = process.platform, home = homedir()) => join(appStateDir(env, platform, home), 'records');
 
+/** The phone remote's folder inside the state folder (./remote.js): its certificate, paired phones, audit log. */
+export const remoteDir = (env = process.env, platform = process.platform, home = homedir()) => join(appStateDir(env, platform, home), 'remote');
+
 /**
  * The folders older versions may have left records in: the copies folder in use, the default
  * folders relative to where the app was started, and the same names in the home folder and its

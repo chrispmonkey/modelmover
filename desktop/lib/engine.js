@@ -38,7 +38,7 @@ export const defaultOutDir = (env = process.env, home = homedir()) => env.MODELM
 export async function startEngine({ packaged, env = process.env, keychain: useKeychain = true, legacy = true, log = () => {} }) {
   const root = engineRoot({ packaged });
   const load = (path) => import(pathToFileURL(join(root, 'src', path)).href);
-  const [{ createApp }, { appStateDir, recordsDir: recordsDirFor, legacyRecordDirs }, { createKeychain, keychainDisabled }, { switchBackOpen }] = await Promise.all([
+  const [{ createApp }, { appStateDir, recordsDir: recordsDirFor, remoteDir, legacyRecordDirs }, { createKeychain, keychainDisabled }, { switchBackOpen }] = await Promise.all([
     load('server.js'),
     load('state.js'),
     load('keychain.js'),
@@ -50,7 +50,7 @@ export async function startEngine({ packaged, env = process.env, keychain: useKe
   // The same keychain items as the command line (service "Model Mover"), so keys saved in either work in both.
   const keychain = useKeychain && !keychainDisabled(env) ? createKeychain({ env }) : null;
   const secret = randomBytes(32).toString('base64url');
-  const app = createApp({ outDir, recordsDir, legacyDirs: legacy ? legacyRecordDirs({ outDir, cwd: homedir() }) : [], concurrency: 3, env, keychain, sessionToken: secret, threeDir: threeDir() });
+  const app = createApp({ outDir, recordsDir, legacyDirs: legacy ? legacyRecordDirs({ outDir, cwd: homedir() }) : [], concurrency: 3, env, keychain, sessionToken: secret, threeDir: threeDir(), remote: { dir: remoteDir(env) } });
   await app.connectFromEnv().catch(() => null);
   const saved = await app.loadSaved({ check: true }).catch(() => null);
   if (saved?.loaded?.length) log(`Using saved keys for ${saved.loaded.length} account(s).`);

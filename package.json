@@ -13,6 +13,7 @@
     "web",
     "docs/help",
     "docs/platforms.md",
+    "docs/remote-protocol.md",
     "NOTICE"
   ],
   "scripts": {

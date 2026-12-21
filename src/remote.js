@@ -1,0 +1,1033 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Christopher Price
+// Phone remote: a phone on the same Wi-Fi watches and controls copies running on this computer.
+// The contract is modelmover-remote/1 (docs/remote-protocol.md; schemas in ./remote-schema.js).
+//
+// - Off by default. Turned on from the app (Accounts → Phone remote), `modelmover --remote` or
+//   `modelmover remote on`; the choice is kept, so it comes back on with the app.
+// - Its own listener, separate from the app's 127.0.0.1 server: HTTPS (TLS 1.3 only) on this
+//   computer's local network addresses (10.x, 172.16–31.x, 192.168.x), never 0.0.0.0. Connections
+//   from anywhere else are closed before TLS starts.
+// - The certificate is self-signed (./x509.js), made the first time and kept in the per-user state
+//   folder (remote/key.pem, mode 0600). The phone pins its SHA-256, read from the pairing QR code.
+// - Pairing: the computer makes a one-time offer (2 minutes, single use) shown as a QR code:
+//   modelmover://pair?v=1&h=<address>&p=<port>&fp=<pin>&c=<code>&o=<offer>&e=<expiry>&n=<name>
+//   The phone connects, checks the pin before sending anything, and sends the code inside that TLS
+//   connection (POST /v1/pair). Only a hash of the code is kept. The phone gets a device id and a
+//   long random token; only the token's SHA-256 is kept. Tries are rate-limited, and three wrong
+//   codes cancel the offer.
+// - The remote API is a short, fixed list of routes (ENDPOINTS). It names platforms (never accounts,
+//   keys or anything about keys), lists the source's models, starts / pauses / resumes / stops a copy
+//   with the options the app already checks, streams progress (server-sent events) and lists recent
+//   runs. Nothing else of the app is reachable: every other path is 404.
+// - Revoking a device removes it and closes its connections at once, also when another process (the
+//   CLI, the MCP server) revoked it: the files are watched.
+// - An audit log (remote/audit.log, JSON lines, no secrets) records pairing, revoking and every action.
+//
+// Files in <state folder>/remote/ (folder 0700, files 0600):
+//   config.json   { enabled, port, computerId }
+//   key.pem, cert.pem
+//   devices.json  paired phones: id, name, token hash, envelope keys (for a future relay)
+//   offers.json   pairing offers: id, SHA-256 of the code, expiry, used / cancelled
+//   listener.json while listening: pid, port, addresses, pin (so `modelmover remote pair` can make an offer)
+//   runs.json     the last 20 runs, as the remote shows them
+//   audit.log     what happened
+
+import { EventEmitter } from 'node:events';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unwatchFile, watchFile, writeFileSync, appendFileSync } from 'node:fs';
+import { createServer } from 'node:https';
+import { hostname, networkInterfaces } from 'node:os';
+import { join, resolve } from 'node:path';
+import { X509Certificate } from 'node:crypto';
+import { selfSignedCertificate, pinOfPem } from './x509.js';
+import { deriveKeys, isPublicKey, newKeyPair } from './remote-envelope.js';
+import { ENDPOINTS, ENVELOPE_ALG, ERRORS, PROTOCOL, PROTOCOLS, SCHEMAS, URI_SCHEME } from './remote-schema.js';
+import { schemaProblems } from './json-schema.js';
+
+export const DEFAULT_REMOTE_PORT = 47470;
+export const OFFER_TTL_MS = 2 * 60 * 1000;
+export const MAX_DEVICES = 20;
+const MAX_BODY = 16 * 1024;
+const WRONG_CODES_PER_OFFER = 3;
+// Sliding windows: [limit, window in ms].
+export const LIMITS = {
+  pairPerAddress: [10, 60_000], // any pairing try, per phone address
+  pairFailuresPerAddress: [5, 60_000], // wrong codes, per address
+  pairFailures: [20, 60_000], // wrong codes, from anywhere
+  authFailuresPerAddress: [20, 60_000], // wrong device tokens, per address
+};
+const MAX_STREAMS_PER_DEVICE = 3;
+const MAX_STREAMS = 32;
+
+// ---- addresses ----------------------------------------------------------------------------------
+
+/** IPv4 as a number, or null. */
+function ipv4(text) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(text ?? ''));
+  if (!m) return null;
+  const parts = m.slice(1).map(Number);
+  if (parts.some((p) => p > 255)) return null;
+  return parts;
+}
+
+/** A private (RFC 1918) IPv4 address: where a phone on the same Wi-Fi is. */
+export function isPrivateIPv4(address) {
+  const p = ipv4(address);
+  if (!p) return false;
+  return p[0] === 10 || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168);
+}
+
+/**
+ * Whether a peer is on the local network: private IPv4, link-local, loopback (the tests, and a phone
+ * emulator on this computer), or the IPv6 equivalents. Everything else is closed at once.
+ */
+export function isLanAddress(address) {
+  let a = String(address ?? '').toLowerCase();
+  if (a.startsWith('::ffff:')) a = a.slice(7);
+  const p = ipv4(a);
+  if (p) return isPrivateIPv4(a) || p[0] === 127 || (p[0] === 169 && p[1] === 254);
+  if (a === '::1') return true;
+  return /^f[cd][0-9a-f]{2}:/.test(a) || /^fe[89ab][0-9a-f]:/.test(a);
+}
+
+/** This computer's local network addresses (IPv4, private), from its network interfaces. */
+export function lanAddresses(interfaces = networkInterfaces()) {
+  const out = [];
+  for (const list of Object.values(interfaces ?? {})) for (const i of list ?? []) if ((i.family === 'IPv4' || i.family === 4) && !i.internal && isPrivateIPv4(i.address)) out.push(i.address);
+  return [...new Set(out)].slice(0, 8);
+}
+
+/** The computer's name for the phone: the host name without ".local", 64 characters at most. */
+export const computerName = (name = hostname()) => String(name || 'Computer').replace(/\.local\.?$/i, '').replace(/[\u0000-\u001f]/g, ' ').slice(0, 64) || 'Computer';
+
+// ---- the pairing URI ----------------------------------------------------------------------------
+
+/** The QR code's text. */
+export function pairingUri({ hosts, port, pin, code, offer, expiresAt, name }) {
+  const q = new URLSearchParams();
+  q.set('v', '1');
+  for (const h of hosts) q.append('h', h);
+  q.set('p', String(port));
+  q.set('fp', pin);
+  q.set('c', code);
+  q.set('o', offer);
+  q.set('e', String(Math.floor(expiresAt / 1000)));
+  if (name) q.set('n', name);
+  return `${URI_SCHEME}://pair?${q}`;
+}
+
+/** A pairing URI read back, as SCHEMAS.pairingUri describes; null when it isn't one. */
+export function parsePairingUri(text) {
+  let url;
+  try {
+    url = new URL(String(text));
+  } catch {
+    return null;
+  }
+  if (url.protocol !== `${URI_SCHEME}:` || url.hostname !== 'pair') return null;
+  const q = url.searchParams;
+  const one = (k) => (q.getAll(k).length === 1 ? q.get(k) : undefined);
+  const value = { v: one('v'), h: q.getAll('h'), p: Number(one('p')), fp: one('fp'), c: one('c'), o: one('o'), e: Number(one('e')) };
+  if (one('n') !== undefined) value.n = one('n');
+  for (const k of Object.keys(value)) if (value[k] === undefined) delete value[k];
+  return schemaProblems(SCHEMAS.pairingUri, value).length ? null : value;
+}
+
+/** A pin (base64url SHA-256) as people compare it: the first 8 bytes in hex pairs. */
+export const pinWords = (pin) => Buffer.from(String(pin ?? ''), 'base64url').subarray(0, 8).toString('hex').toUpperCase().match(/../g)?.join(':') ?? '';
+
+// ---- files ------------------------------------------------------------------------------------
+
+const sha256 = (text) => createHash('sha256').update(String(text)).digest();
+const newId = () => randomBytes(16).toString('base64url');
+
+function readJsonSync(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+let tmpCount = 0;
+/** Writes a file only this user can read, atomically (a temporary file, then a rename). */
+function writePrivate(path, text) {
+  const tmp = `${path}.${process.pid}.${++tmpCount}.tmp`;
+  writeFileSync(tmp, text, { mode: 0o600 });
+  chmodSync(tmp, 0o600); // the mode above is masked by the umask; this isn't
+  renameSync(tmp, path);
+}
+
+/** The remote's files (see the top of this file). Synchronous: they are small and rarely written. */
+export class RemoteStore {
+  constructor(dir) {
+    this.dir = resolve(dir);
+    this.paths = Object.fromEntries(['config.json', 'key.pem', 'cert.pem', 'devices.json', 'offers.json', 'listener.json', 'runs.json', 'audit.log'].map((f) => [f.replace(/\..*$/, ''), join(this.dir, f)]));
+    this.cache = { devices: null, devicesMtime: -1 };
+  }
+
+  ensureDir() {
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    try {
+      chmodSync(this.dir, 0o700);
+    } catch {}
+  }
+
+  config() {
+    const c = readJsonSync(this.paths.config) ?? {};
+    return { enabled: c.enabled === true, port: Number.isInteger(c.port) ? c.port : null, computerId: typeof c.computerId === 'string' ? c.computerId : null };
+  }
+
+  setConfig(changes) {
+    this.ensureDir();
+    const next = { ...this.config(), ...changes };
+    next.computerId ??= newId();
+    writePrivate(this.paths.config, JSON.stringify(next, null, 2));
+    return next;
+  }
+
+  computerId() {
+    return this.config().computerId ?? this.setConfig({}).computerId;
+  }
+
+  /** The certificate and key, made the first time. { keyPem, certPem, pin, fingerprint256 }. */
+  certificate() {
+    if (existsSync(this.paths.key) && existsSync(this.paths.cert)) {
+      try {
+        const keyPem = readFileSync(this.paths.key, 'utf8');
+        const certPem = readFileSync(this.paths.cert, 'utf8');
+        const x = new X509Certificate(certPem);
+        return { keyPem, certPem, pin: pinOfPem(certPem), fingerprint256: x.fingerprint256 };
+      } catch {
+        // Unreadable: make a new one (phones paired with the old one must pair again).
+      }
+    }
+    this.ensureDir();
+    const made = selfSignedCertificate();
+    writePrivate(this.paths.key, made.keyPem);
+    writePrivate(this.paths.cert, made.certPem);
+    return { keyPem: made.keyPem, certPem: made.certPem, pin: made.pin, fingerprint256: made.fingerprint256 };
+  }
+
+  hasCertificate() {
+    return existsSync(this.paths.cert);
+  }
+
+  /** Paired devices, read again whenever the file changed (another process may have revoked one). */
+  devices() {
+    let mtime = -1;
+    try {
+      mtime = statSync(this.paths.devices).mtimeMs;
+    } catch {}
+    if (mtime !== this.cache.devicesMtime || !this.cache.devices) {
+      const data = readJsonSync(this.paths.devices);
+      this.cache.devices = Array.isArray(data?.devices) ? data.devices.filter((d) => d && typeof d.id === 'string' && typeof d.tokenHash === 'string') : [];
+      this.cache.devicesMtime = mtime;
+    }
+    return this.cache.devices;
+  }
+
+  /** Changes the devices as they are on disk now, so another process's change isn't undone. */
+  changeDevices(change) {
+    this.ensureDir();
+    this.cache.devicesMtime = -1;
+    const next = change(this.devices().map((d) => ({ ...d })));
+    writePrivate(this.paths.devices, JSON.stringify({ version: 1, devices: next }, null, 2));
+    this.cache.devicesMtime = -1;
+    return next;
+  }
+
+  offers() {
+    const data = readJsonSync(this.paths.offers);
+    return Array.isArray(data?.offers) ? data.offers : [];
+  }
+
+  changeOffers(change, now = Date.now()) {
+    this.ensureDir();
+    // Offers gone for over 10 minutes are dropped: their hash is of no use to anyone.
+    const kept = this.offers().filter((o) => now - Date.parse(o.expiresAt) < 10 * 60 * 1000);
+    const next = change(kept.map((o) => ({ ...o })));
+    writePrivate(this.paths.offers, JSON.stringify({ version: 1, offers: next }, null, 2));
+    return next;
+  }
+
+  listener() {
+    const l = readJsonSync(this.paths.listener);
+    if (!l || !Number.isInteger(l.pid)) return null;
+    try {
+      process.kill(l.pid, 0); // still running?
+    } catch (error) {
+      if (error.code === 'ESRCH') return null;
+    }
+    return l;
+  }
+
+  setListener(info) {
+    if (info) {
+      this.ensureDir();
+      writePrivate(this.paths.listener, JSON.stringify(info, null, 2));
+    } else if (readJsonSync(this.paths.listener)?.pid === process.pid) rmSync(this.paths.listener, { force: true });
+  }
+
+  runs() {
+    const data = readJsonSync(this.paths.runs);
+    return Array.isArray(data?.runs) ? data.runs : [];
+  }
+
+  saveRuns(runs) {
+    this.ensureDir();
+    writePrivate(this.paths.runs, JSON.stringify({ version: 1, runs: runs.slice(0, 20) }, null, 2));
+  }
+
+  /** One line in the audit log. Never a code, token or key: only what happened, to which device, from where. */
+  audit(event, fields = {}) {
+    try {
+      this.ensureDir();
+      try {
+        if (statSync(this.paths.audit).size > 1_000_000) renameSync(this.paths.audit, `${this.paths.audit}.1`);
+      } catch {}
+      appendFileSync(this.paths.audit, `${JSON.stringify({ at: new Date().toISOString(), event, ...fields })}\n`, { mode: 0o600 });
+    } catch {
+      // An audit line that can't be written must not stop the remote.
+    }
+  }
+
+  auditLines() {
+    try {
+      return readFileSync(this.paths.audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    } catch {
+      return [];
+    }
+  }
+}
+
+/** A device as the computer lists it (never its token's hash or its keys). */
+export const publicDevice = (d, connected = false) => ({ id: d.id, name: d.name, platform: d.platform ?? 'other', app: d.app ?? null, pairedAt: d.pairedAt ?? null, lastSeenAt: d.lastSeenAt ?? null, connected });
+
+/** Makes a one-time pairing offer in `store`. The code is returned once and only its hash is kept. */
+export function makeOffer(store, { by = 'app', now = Date.now() } = {}) {
+  const code = randomBytes(32).toString('base64url');
+  const offer = { id: newId(), codeHash: sha256(code).toString('hex'), createdAt: new Date(now).toISOString(), expiresAt: new Date(now + OFFER_TTL_MS).toISOString(), by, failures: 0, usedAt: null, cancelled: null };
+  // One live offer at a time: a new one replaces any still open.
+  store.changeOffers((list) => [...list.map((o) => (o.usedAt || o.cancelled || Date.parse(o.expiresAt) <= now ? o : { ...o, cancelled: 'replaced' })), offer], now);
+  store.audit('offer-created', { offer: offer.id, by, expiresAt: offer.expiresAt });
+  return { id: offer.id, code, expiresAt: Date.parse(offer.expiresAt) };
+}
+
+/** Cancels every open offer. */
+export function cancelOffers(store, { by = 'app', now = Date.now() } = {}) {
+  let cancelled = 0;
+  store.changeOffers((list) => list.map((o) => (o.usedAt || o.cancelled || Date.parse(o.expiresAt) <= now ? o : (cancelled++, { ...o, cancelled: 'cancelled' }))), now);
+  if (cancelled) store.audit('offer-cancelled', { by });
+  return cancelled;
+}
+
+/** Removes a paired device by id (or its exact name, when only one has it). Returns it, or null. */
+export function revokeDevice(store, which, { by = 'app' } = {}) {
+  const list = store.devices();
+  let device = list.find((d) => d.id === which);
+  if (!device) {
+    const named = list.filter((d) => d.name.toLowerCase() === String(which ?? '').toLowerCase());
+    if (named.length === 1) [device] = named;
+  }
+  if (!device) return null;
+  store.changeDevices((devices) => devices.filter((d) => d.id !== device.id));
+  store.audit('revoked', { device: device.id, name: device.name, by });
+  return device;
+}
+
+// ---- rate limits ----------------------------------------------------------------------------------
+
+export class RateLimiter {
+  constructor(now = () => Date.now()) {
+    this.now = now;
+    this.hits = new Map();
+  }
+
+  /** Seconds until `key` may go again under [limit, windowMs], or 0 when it may now. Doesn't count. */
+  wait(key, [limit, windowMs]) {
+    const now = this.now();
+    const list = (this.hits.get(key) ?? []).filter((t) => now - t < windowMs);
+    this.hits.set(key, list);
+    if (list.length < limit) return 0;
+    return Math.max(1, Math.ceil((list[0] + windowMs - now) / 1000));
+  }
+
+  hit(key) {
+    if (this.hits.size > 10_000) this.hits.clear(); // a flood of addresses can't grow this for ever
+    const list = this.hits.get(key) ?? [];
+    list.push(this.now());
+    this.hits.set(key, list);
+  }
+}
+
+// ---- what the phone sees of runs, items and models ------------------------------------------------
+
+const int = (n) => (Number.isFinite(n) && n >= 0 ? Math.round(n) : 0);
+const intOrNull = (n) => (Number.isFinite(n) && n >= 0 ? Math.round(n) : null);
+const text = (s, max) => String(s ?? '').slice(0, max);
+const platformOf = (p) => (p && typeof p === 'object' && p.provider ? { provider: text(p.provider, 32), name: text(p.name, 64) } : null);
+
+export function projectRun(run, platforms = {}) {
+  if (!run) return null;
+  const counts = Object.fromEntries(['queued', 'downloading', 'uploading', 'processing', 'done', 'failed', 'skipped'].map((k) => [k, int(run.counts?.[k])]));
+  const fromRun = (side) => (run[side]?.id ? { provider: run[side].id, name: run[side].name } : null);
+  return {
+    id: run.startedAt ? text(run.startedAt, 64) : null,
+    status: /^[a-z-]{1,32}$/.test(run.status ?? '') ? run.status : 'idle',
+    total: int(run.total),
+    counts,
+    totalBytes: int(run.totalBytes),
+    downloadedBytes: int(run.downloadedBytes),
+    uploadedBytes: int(run.uploadedBytes),
+    startedAt: run.startedAt ?? null,
+    finishedAt: run.finishedAt ?? null,
+    blocked: run.blocked ? { code: text(run.blocked.code ?? 'BLOCKED', 64), message: text(run.blocked.explained ? `${run.blocked.explained.title}. ${run.blocked.explained.action ?? ''}`.trim() : run.blocked.message, 500) } : null,
+    source: platformOf(fromRun('source') ? { provider: run.source.id, name: run.source.name } : platforms.source),
+    destination: platformOf(fromRun('destination') ? { provider: run.destination.id, name: run.destination.name } : platforms.destination),
+  };
+}
+
+export const projectItem = (item) => ({
+  id: text(item.sourceId ?? item.uid ?? item.key, 256),
+  name: text(item.name, 300),
+  stage: /^[a-z-]{1,32}$/.test(item.stage ?? '') ? item.stage : 'queued',
+  progress: Math.min(1, Math.max(0, Number(item.progress) || 0)),
+  sizeBytes: intOrNull(item.sizeBytes),
+  error: item.error ? { code: text(item.error.code ?? 'ERROR', 64), message: text(item.error.explained?.title ?? item.error.message, 500) } : null,
+});
+
+export const projectModel = (m) => ({
+  id: text(m.id, 256),
+  name: text(m.name, 300),
+  sizeBytes: intOrNull(m.sizeBytes),
+  format: m.format ? text(m.format, 32) : null,
+  thumbnail: typeof m.thumbnail === 'string' && /^https:\/\//i.test(m.thumbnail) && m.thumbnail.length <= 2048 ? m.thumbnail : null,
+  available: m.available !== false,
+  copied: Boolean(m.copied),
+});
+
+// ---- the service --------------------------------------------------------------------------------
+
+class RemoteError extends Error {
+  constructor(code, message, extra = {}) {
+    super(message);
+    this.code = code;
+    this.status = ERRORS[code]?.[0] ?? 500;
+    Object.assign(this, extra);
+  }
+}
+
+/**
+ * The phone remote of one app. `bridge` is how it reaches the app (see createApp in ./server.js):
+ *   status() → { pair: null | { kind, source, destination, libraryId, libraries, formats }, busy, run }
+ *   catalog({ refresh }) → [{ id, name, sizeBytes, format, thumbnail, available, copied }]
+ *   snapshot() → { run, items } | null
+ *   start({ ids, options }) → { run, items }
+ *   control('pause' | 'resume' | 'stop') → run summary
+ *   subscribe((event, data) => …) → unsubscribe
+ *   scrub(text) → text with every key the app holds hidden
+ * `hosts` fixes the addresses to listen on (the tests: ['127.0.0.1']); by default, the LAN ones.
+ */
+export function createRemote({ dir, bridge, hosts = null, port = null, now = () => Date.now(), name = computerName(), interfaces = () => networkInterfaces(), watch = true } = {}) {
+  const store = new RemoteStore(dir);
+  const events = new EventEmitter();
+  const limiter = new RateLimiter(now);
+  let servers = [];
+  let listening = null; // { port, addresses }
+  let starting = null;
+  let lastError = null;
+  let offer = null; // the latest offer made here: { id, code, expiresAt, uri }
+  const sockets = new Set();
+  const deviceSockets = new Map(); // device id → Set(socket)
+  const streams = new Set(); // { res, deviceId, ping }
+  const seen = new Map(); // device id → last seen, not yet written
+  let seenTimer = null;
+  let addressTimer = null;
+  let unsubscribe = null;
+  const lastRunStatus = new Map();
+  let cert = null;
+  const scrub = (s) => (bridge?.scrub ? bridge.scrub(s) : s);
+  const changed = () => events.emit('change', state());
+
+  // ---- state for the app's page ----
+
+  function state() {
+    const config = store.config();
+    const connected = new Set([...deviceSockets.entries()].filter(([, set]) => set.size).map(([id]) => id));
+    const live = offer && offer.expiresAt > now() && !isUsed(offer.id) ? offer : null;
+    return {
+      available: true,
+      enabled: config.enabled,
+      listening: Boolean(listening),
+      port: listening?.port ?? config.port ?? null,
+      addresses: listening?.addresses ?? [],
+      computer: name,
+      fingerprint: cert ? pinWords(cert.pin) : null,
+      error: lastError,
+      devices: store.devices().map((d) => publicDevice(d, connected.has(d.id))),
+      offer: live ? { id: live.id, uri: live.uri, expiresAt: new Date(live.expiresAt).toISOString() } : null,
+    };
+  }
+  const isUsed = (id) => store.offers().some((o) => o.id === id && (o.usedAt || o.cancelled));
+
+  // ---- turning it on and off ----
+
+  async function enable({ port: wanted = null, by = 'app' } = {}) {
+    store.setConfig({ enabled: true, ...(wanted ? { port: wanted } : {}) });
+    store.audit('remote-on', { by });
+    await start(wanted);
+    changed();
+    return state();
+  }
+
+  async function disable({ by = 'app' } = {}) {
+    store.setConfig({ enabled: false });
+    store.audit('remote-off', { by });
+    await stop('remote-off');
+    changed();
+    return state();
+  }
+
+  /** Starts listening if the remote is on (at app start, or when another process turned it on). */
+  async function resume() {
+    if (store.config().enabled) await start().catch(() => {});
+    return state();
+  }
+
+  function start(wanted = null) {
+    if (listening) return Promise.resolve(listening);
+    starting ??= (async () => {
+      lastError = null;
+      const addresses = hosts ?? lanAddresses(interfaces());
+      if (!addresses.length) {
+        lastError = 'This computer isn’t on a local network (Wi-Fi or Ethernet) right now. Connect it, then turn Phone remote on again.';
+        throw new RemoteError('UNAVAILABLE', lastError);
+      }
+      cert = store.certificate();
+      const first = wanted ?? port ?? store.config().port ?? DEFAULT_REMOTE_PORT;
+      for (let candidate = first; candidate < first + 10; candidate++) {
+        const made = [];
+        let ok = true;
+        for (const address of addresses) {
+          const server = makeServer();
+          const bound = await new Promise((done) => {
+            server.once('error', () => done(false));
+            server.listen(candidate, address, () => done(true));
+          });
+          if (!bound) {
+            ok = false;
+            break;
+          }
+          made.push(server);
+        }
+        if (ok) {
+          servers = made;
+          const actual = candidate === 0 ? made[0].address().port : candidate;
+          listening = { port: actual, addresses: [...addresses] };
+          if (candidate !== 0) store.setConfig({ port: actual });
+          store.setListener({ pid: process.pid, port: actual, addresses, pin: cert.pin, name, startedAt: new Date(now()).toISOString() });
+          watchAddresses();
+          return listening;
+        }
+        await Promise.all(made.map((s) => new Promise((done) => s.close(() => done()))));
+        if (candidate === 0) break;
+      }
+      lastError = `No free port from ${first} to ${first + 9} for Phone remote.`;
+      throw new RemoteError('UNAVAILABLE', lastError);
+    })().finally(() => (starting = null));
+    return starting;
+  }
+
+  async function stop(reason = 'remote-off') {
+    clearInterval(addressTimer);
+    addressTimer = null;
+    for (const stream of [...streams]) endStream(stream, reason);
+    const closing = servers.map((s) => new Promise((done) => s.close(() => done())));
+    for (const socket of sockets) socket.destroy();
+    sockets.clear();
+    deviceSockets.clear();
+    servers = [];
+    if (listening) store.setListener(null);
+    listening = null;
+    flushSeen();
+    await Promise.all(closing);
+  }
+
+  /** A Wi-Fi change gives new addresses: listen on those instead (phones reconnect). */
+  function watchAddresses() {
+    if (hosts || addressTimer) return;
+    addressTimer = setInterval(() => {
+      const now2 = lanAddresses(interfaces());
+      if (!listening || JSON.stringify(now2) === JSON.stringify(listening.addresses)) return;
+      stop('remote-off')
+        .then(() => (now2.length ? start() : null))
+        .catch(() => {})
+        .finally(changed);
+    }, 30_000);
+    addressTimer.unref?.();
+  }
+
+  // ---- pairing offers ----
+
+  function createOffer({ by = 'app' } = {}) {
+    if (!listening) throw new RemoteError('UNAVAILABLE', 'Turn Phone remote on first.');
+    const made = makeOffer(store, { by, now: now() });
+    offer = { ...made, uri: pairingUri({ hosts: listening.addresses, port: listening.port, pin: cert.pin, code: made.code, offer: made.id, expiresAt: made.expiresAt, name }) };
+    changed();
+    return { uri: offer.uri, id: offer.id, expiresAt: new Date(offer.expiresAt).toISOString(), addresses: listening.addresses, port: listening.port, fingerprint: pinWords(cert.pin) };
+  }
+
+  function cancelOffer({ by = 'app' } = {}) {
+    cancelOffers(store, { by, now: now() });
+    offer = null;
+    changed();
+    return state();
+  }
+
+  // ---- devices ----
+
+  function revoke(id, { by = 'app' } = {}) {
+    const device = revokeDevice(store, id, { by });
+    if (!device) throw new RemoteError('NOT_FOUND', 'No paired device has that id.');
+    closeDevice(device.id, 'revoked');
+    changed();
+    return state();
+  }
+
+  function closeDevice(id, reason) {
+    for (const stream of [...streams]) if (stream.deviceId === id) endStream(stream, reason);
+    for (const socket of deviceSockets.get(id) ?? []) socket.destroy();
+    deviceSockets.delete(id);
+  }
+
+  /** Devices removed by another process: close their connections. */
+  function closeRevoked() {
+    const known = new Set(store.devices().map((d) => d.id));
+    let any = false;
+    for (const id of new Set([...deviceSockets.keys(), ...[...streams].map((s) => s.deviceId)])) {
+      if (!known.has(id)) {
+        closeDevice(id, 'revoked');
+        any = true;
+      }
+    }
+    if (any) changed();
+  }
+
+  function track(deviceId, socket) {
+    let set = deviceSockets.get(deviceId);
+    if (!set) deviceSockets.set(deviceId, (set = new Set()));
+    if (set.has(socket)) return;
+    set.add(socket);
+    socket.once('close', () => {
+      set.delete(socket);
+      if (!set.size) deviceSockets.delete(deviceId);
+    });
+  }
+
+  function touch(deviceId) {
+    seen.set(deviceId, new Date(now()).toISOString());
+    if (seenTimer) return;
+    seenTimer = setTimeout(flushSeen, 60_000);
+    seenTimer.unref?.();
+  }
+
+  function flushSeen() {
+    clearTimeout(seenTimer);
+    seenTimer = null;
+    if (!seen.size) return;
+    const updates = new Map(seen);
+    seen.clear();
+    try {
+      store.changeDevices((list) => list.map((d) => (updates.has(d.id) ? { ...d, lastSeenAt: updates.get(d.id) } : d)));
+    } catch {}
+  }
+
+  // ---- HTTP ----
+
+  function makeServer() {
+    const server = createServer(
+      {
+        key: cert.keyPem,
+        cert: cert.certPem,
+        minVersion: 'TLSv1.3',
+        requestTimeout: 30_000,
+        headersTimeout: 10_000,
+        keepAliveTimeout: 5_000,
+        maxHeaderSize: 8 * 1024,
+      },
+      (req, res) => handle(req, res).catch((error) => (res.headersSent ? res.destroy() : send(res, 500, errorBody('ERROR', error.message)))),
+    );
+    server.maxConnections = 64;
+    // Before TLS: only the local network may connect.
+    server.on('connection', (socket) => {
+      if (!isLanAddress(socket.remoteAddress)) return socket.destroy();
+      sockets.add(socket);
+      socket.once('close', () => sockets.delete(socket));
+    });
+    server.on('tlsClientError', (_error, socket) => socket.destroy());
+    return server;
+  }
+
+  const errorBody = (code, message, extra = {}) => ({ error: { code, message: scrub(String(message ?? '')).slice(0, 500), ...extra } });
+
+  function send(res, status, body, headers = {}) {
+    if (res.headersSent) return res.end();
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers });
+    res.end(scrub(JSON.stringify(body)));
+  }
+
+  const fail = (res, error) => {
+    if (error instanceof RemoteError) return send(res, error.status, errorBody(error.code, error.message, error.retryAfter ? { retryAfter: error.retryAfter } : {}), error.retryAfter ? { 'retry-after': String(error.retryAfter) } : {});
+    // An error from the app: its code if the protocol knows it, else by its kind. Never a 401 or
+    // 403 from a platform: to the phone, those mean its own token.
+    const code = String(error?.code ?? '');
+    if (ERRORS[code] && !['UNAUTHORIZED', 'FORBIDDEN', 'PAIRING_FAILED'].includes(code)) return send(res, ERRORS[code][0], errorBody(code, error.message));
+    if (code === 'NO_SESSION') return send(res, 409, errorBody('NOT_CONNECTED', error.message));
+    const status = Number(error?.status);
+    if (status >= 400 && status < 500 && error?.service === 'app') return send(res, 400, errorBody('BAD_REQUEST', error.message));
+    return send(res, 500, errorBody('ERROR', error?.message ?? 'Something went wrong.'));
+  };
+
+  async function readJson(req) {
+    const type = String(req.headers['content-type'] ?? '');
+    const declared = Number(req.headers['content-length'] ?? 0);
+    if (declared > MAX_BODY) throw new RemoteError('TOO_LARGE', 'The body is over 16 KiB.');
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > MAX_BODY) throw new RemoteError('TOO_LARGE', 'The body is over 16 KiB.');
+      chunks.push(chunk);
+    }
+    if (!size) return {};
+    if (!/^application\/json\b/i.test(type)) throw new RemoteError('UNSUPPORTED_MEDIA_TYPE', 'Send JSON (content-type: application/json).');
+    try {
+      return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      throw new RemoteError('BAD_REQUEST', 'The body is not JSON.');
+    }
+  }
+
+  function check(schemaName, value) {
+    const problems = schemaProblems(SCHEMAS[schemaName], value);
+    if (problems.length) throw new RemoteError('BAD_REQUEST', `The request doesn’t match ${schemaName}: ${problems.slice(0, 3).join('; ')}.`);
+    return value;
+  }
+
+  const DUMMY = sha256('no such device');
+  /** The device a request's token belongs to, in constant time; throws UNAUTHORIZED or RATE_LIMITED. */
+  function authenticate(req, ip) {
+    const retry = limiter.wait(`auth:${ip}`, LIMITS.authFailuresPerAddress);
+    if (retry) throw new RemoteError('RATE_LIMITED', 'Too many wrong device tokens from this address. Wait a little.', { retryAfter: retry });
+    const header = String(req.headers.authorization ?? '');
+    const m = /^Bearer (mmr1\.([A-Za-z0-9_-]{22})\.[A-Za-z0-9_-]{43})$/.exec(header);
+    const device = m ? store.devices().find((d) => d.id === m[2]) : null;
+    const given = sha256(m?.[1] ?? header);
+    const expected = device ? Buffer.from(device.tokenHash, 'hex') : DUMMY;
+    const ok = expected.length === given.length && timingSafeEqual(expected, given) && Boolean(device);
+    if (!ok) {
+      limiter.hit(`auth:${ip}`);
+      if (limiter.wait(`auth:${ip}`, LIMITS.authFailuresPerAddress)) store.audit('rate-limited', { what: 'device-token', ip });
+      throw new RemoteError('UNAUTHORIZED', header ? 'This phone is not paired with this computer any more. Pair it again.' : 'Send the device token: Authorization: Bearer <token>.');
+    }
+    return device;
+  }
+
+  async function handle(req, res) {
+    const ip = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/, '');
+    if (!isLanAddress(ip)) return req.socket.destroy();
+    // Browsers always say where a request comes from; the phone app never does. A web page that
+    // reaches this address (DNS rebinding, a link on the LAN) is refused before anything else.
+    if (req.headers.origin !== undefined || Object.keys(req.headers).some((h) => h.startsWith('sec-fetch-'))) return send(res, 403, errorBody('FORBIDDEN', 'Browsers can’t use the phone remote.'));
+    let url;
+    try {
+      url = new URL(req.url, 'https://remote.invalid'); // the Host header plays no part
+    } catch {
+      return send(res, 400, errorBody('BAD_REQUEST', 'Bad path.'));
+    }
+    const routes = ENDPOINTS.filter((e) => e.path === url.pathname);
+    if (!routes.length) return send(res, 404, errorBody('NOT_FOUND', 'No such endpoint.'));
+    const endpoint = routes.find((e) => e.method === req.method);
+    if (!endpoint) return send(res, 405, errorBody('METHOD_NOT_ALLOWED', `Use ${routes.map((e) => e.method).join(' or ')}.`), { allow: routes.map((e) => e.method).join(', ') });
+    try {
+      let device = null;
+      if (endpoint.auth) {
+        device = authenticate(req, ip);
+        track(device.id, req.socket);
+        touch(device.id);
+      }
+      const body = req.method === 'POST' ? await readJson(req) : undefined;
+      // Pairing checks its own body, after its rate limits and the protocol version.
+      if (endpoint.request && endpoint.path !== '/v1/pair') check(endpoint.request, body ?? {});
+      const key = `${endpoint.method} ${endpoint.path}`;
+      if (key === 'GET /v1/events') return openStream(req, res, device);
+      const [status, answer] = await HANDLERS[key]({ body, url, device, ip, req });
+      return send(res, status, answer);
+    } catch (error) {
+      return fail(res, error);
+    }
+  }
+
+  // ---- the endpoints ----
+
+  const platformsNow = () => {
+    const s = bridge?.status?.() ?? null;
+    return { source: s?.pair?.source ?? null, destination: s?.pair?.destination ?? null };
+  };
+  const snapshotNow = () => {
+    const snap = bridge?.snapshot?.() ?? null;
+    const platforms = platformsNow();
+    return { run: projectRun(snap?.run, platforms), items: (snap?.items ?? []).slice(0, 5000).map(projectItem) };
+  };
+  const audit = (event, device, fields = {}) => store.audit(event, { device: device?.id, name: device?.name, ...fields });
+
+  const HANDLERS = {
+    'GET /v1/hello': async () => [200, { protocol: PROTOCOL, protocols: PROTOCOLS, app: 'Model Mover' }],
+    'POST /v1/pair': async ({ body, ip }) => [201, pair(body, ip)],
+    'GET /v1/status': async ({ device }) => {
+      const s = bridge?.status?.() ?? { pair: null, busy: false, run: null };
+      const pair = s.pair
+        ? {
+            kind: s.pair.kind,
+            source: platformOf(s.pair.source),
+            destination: platformOf(s.pair.destination),
+            libraryId: s.pair.libraryId ?? null,
+            libraries: (s.pair.libraries ?? []).slice(0, 500).map((l) => ({ id: text(l.id, 128), name: text(l.name, 200) })),
+            formats: (s.pair.formats ?? []).slice(0, 32).map((f) => text(f, 32)),
+          }
+        : null;
+      return [200, { protocol: PROTOCOL, computer: { id: store.computerId(), name }, device: { id: device.id, name: device.name }, pair, busy: Boolean(s.busy), run: projectRun(s.run, platformsNow()) }];
+    },
+    'GET /v1/catalog': async ({ url }) => {
+      const page = Math.max(1, Math.floor(Number(url.searchParams.get('page') ?? 1)) || 1);
+      const perPage = Math.min(200, Math.max(1, Math.floor(Number(url.searchParams.get('perPage') ?? 50)) || 50));
+      if (!bridge?.status?.()?.pair) throw new RemoteError('NOT_CONNECTED', 'Connect where models come from and where they go on the computer first.');
+      const all = await bridge.catalog({ refresh: url.searchParams.get('refresh') === '1' });
+      const models = all.slice((page - 1) * perPage, page * perPage).map(projectModel);
+      return [200, { models, page, perPage, total: all.length, pages: Math.ceil(all.length / perPage) }];
+    },
+    'GET /v1/copy': async () => [200, snapshotNow()],
+    'POST /v1/copy/start': async ({ body, device, ip }) => {
+      if (!bridge?.status?.()?.pair) throw new RemoteError('NOT_CONNECTED', 'Connect where models come from and where they go on the computer first.');
+      const options = body.options ?? {};
+      await bridge.start({ ids: [...new Set(body.ids)], options });
+      audit('copy-start', device, { ip, models: body.ids.length, options });
+      return [200, snapshotNow()];
+    },
+    'POST /v1/copy/pause': async (ctx) => control('pause', ctx),
+    'POST /v1/copy/resume': async (ctx) => control('resume', ctx),
+    'POST /v1/copy/stop': async (ctx) => control('stop', ctx),
+    'GET /v1/runs': async () => [200, { runs: store.runs().slice(0, 20) }],
+    'POST /v1/unpair': async ({ device, ip }) => {
+      revokeDevice(store, device.id, { by: 'phone' });
+      audit('unpaired', device, { ip });
+      setImmediate(() => {
+        closeDevice(device.id, 'revoked');
+        changed();
+      });
+      return [200, { ok: true }];
+    },
+  };
+
+  async function control(action, { device, ip }) {
+    if (!bridge?.status?.()?.pair) throw new RemoteError('NOT_CONNECTED', 'Nothing is connected on the computer.');
+    const run = await bridge.control(action);
+    audit(`copy-${action}`, device, { ip });
+    return [200, { run: projectRun(run, platformsNow()) }];
+  }
+
+  // ---- pairing ----
+
+  function pair(body, ip) {
+    // Counted before anything is checked, so a flood is refused cheaply.
+    for (const [key, limit] of [
+      [`pair:${ip}`, LIMITS.pairPerAddress],
+      [`pairfail:${ip}`, LIMITS.pairFailuresPerAddress],
+      ['pairfail:*', LIMITS.pairFailures],
+    ]) {
+      const retry = limiter.wait(key, limit);
+      if (retry) {
+        store.audit('rate-limited', { what: 'pairing', ip });
+        throw new RemoteError('RATE_LIMITED', 'Too many pairing tries. Wait a minute, then scan a new code.', { retryAfter: retry });
+      }
+    }
+    limiter.hit(`pair:${ip}`);
+    if (body?.protocol !== PROTOCOL) throw new RemoteError('UNSUPPORTED_PROTOCOL', `This computer speaks ${PROTOCOLS.join(', ')}. Update Model Mover or the phone app.`);
+    check('pairRequest', body);
+    // Everything from here to the write is synchronous: two phones can't both use one offer.
+    const offers = store.offers();
+    const found = offers.find((o) => o.id === body.offer) ?? null;
+    const given = sha256(body.code);
+    const expected = found ? Buffer.from(found.codeHash, 'hex') : DUMMY;
+    const right = expected.length === given.length && timingSafeEqual(expected, given) && Boolean(found);
+    if (!right) {
+      limiter.hit(`pairfail:${ip}`);
+      limiter.hit('pairfail:*');
+      if (found && !found.usedAt && !found.cancelled) {
+        store.changeOffers((list) => list.map((o) => (o.id === found.id ? { ...o, failures: (o.failures ?? 0) + 1, cancelled: (o.failures ?? 0) + 1 >= WRONG_CODES_PER_OFFER ? 'too-many-tries' : o.cancelled ?? null } : o)), now());
+      }
+      store.audit('pair-failed', { ip, offer: found ? found.id : null, reason: 'wrong-code' });
+      setImmediate(changed);
+      throw new RemoteError('PAIRING_FAILED', 'That pairing code isn’t right. Make a new one on the computer and scan it again.');
+    }
+    if (found.usedAt) {
+      store.audit('pair-failed', { ip, offer: found.id, reason: 'used' });
+      throw new RemoteError('PAIRING_USED', 'This pairing code was already used. Make a new one on the computer.');
+    }
+    if (found.cancelled || Date.parse(found.expiresAt) <= now()) {
+      store.audit('pair-failed', { ip, offer: found.id, reason: found.cancelled ? `cancelled:${found.cancelled}` : 'expired' });
+      throw new RemoteError('PAIRING_EXPIRED', 'This pairing code has expired. Make a new one on the computer.');
+    }
+    if (!isPublicKey(body.publicKey)) throw new RemoteError('BAD_REQUEST', 'publicKey is not an X25519 public key.');
+    if (store.devices().length >= MAX_DEVICES) throw new RemoteError('BUSY', `${MAX_DEVICES} phones are paired already. Remove one on the computer first.`);
+
+    const id = newId();
+    const token = `mmr1.${id}.${randomBytes(32).toString('base64url')}`;
+    const keys = newKeyPair();
+    let envelope;
+    try {
+      envelope = deriveKeys({ privateKey: keys.privateKey, peerPublicKey: body.publicKey, code: body.code, deviceId: id, computerPublicKey: keys.publicKey, phonePublicKey: body.publicKey });
+    } catch {
+      throw new RemoteError('BAD_REQUEST', 'publicKey can’t be used.');
+    }
+    const at = new Date(now()).toISOString();
+    store.changeOffers((list) => list.map((o) => (o.id === found.id ? { ...o, usedAt: at, device: id } : o)), now());
+    const device = {
+      id,
+      name: body.device.name.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 64) || 'Phone',
+      platform: body.device.platform,
+      app: body.device.app ? body.device.app.replace(/[\u0000-\u001f]/g, ' ').slice(0, 64) : null,
+      tokenHash: sha256(token).toString('hex'),
+      pairedAt: at,
+      lastSeenAt: at,
+      address: ip,
+      envelope: { alg: ENVELOPE_ALG, computerPublicKey: keys.publicKey, phonePublicKey: body.publicKey, d2p: envelope.d2p.toString('base64url'), p2d: envelope.p2d.toString('base64url') },
+    };
+    store.changeDevices((list) => [...list, device]);
+    store.audit('paired', { device: id, name: device.name, platform: device.platform, ip, offer: found.id });
+    if (offer?.id === found.id) offer = null;
+    setImmediate(changed);
+    return { protocol: PROTOCOL, device: { id, name: device.name }, token, computer: { id: store.computerId(), name }, envelope: { alg: ENVELOPE_ALG, publicKey: keys.publicKey } };
+  }
+
+  // ---- progress, as server-sent events ----
+
+  function openStream(req, res, device) {
+    const mine = [...streams].filter((s) => s.deviceId === device.id);
+    if (mine.length >= MAX_STREAMS_PER_DEVICE) endStream(mine[0], null);
+    if (streams.size >= MAX_STREAMS) return send(res, 503, errorBody('UNAVAILABLE', 'Too many open event streams.'));
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    const stream = { res, deviceId: device.id, ping: setInterval(() => res.write(': ping\n\n'), 20_000) };
+    stream.ping.unref?.();
+    streams.add(stream);
+    write(stream, 'hello', snapshotNow());
+    req.on('close', () => {
+      clearInterval(stream.ping);
+      streams.delete(stream);
+    });
+  }
+
+  function write(stream, event, data) {
+    stream.res.write(scrub(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+  }
+
+  function endStream(stream, reason) {
+    clearInterval(stream.ping);
+    streams.delete(stream);
+    try {
+      if (reason) write(stream, 'revoked', { reason });
+      stream.res.end();
+    } catch {}
+    setImmediate(() => stream.res.socket?.destroy());
+  }
+
+  /** The app's events, as the phone sees them; runs are also kept in runs.json. */
+  function onAppEvent(event, data) {
+    if (event !== 'run' && event !== 'items') return;
+    if (event === 'run') {
+      const run = projectRun(data, platformsNow());
+      if (run?.id && lastRunStatus.get(run.id) !== run.status) {
+        lastRunStatus.set(run.id, run.status);
+        try {
+          store.saveRuns([run, ...store.runs().filter((r) => r.id !== run.id)]);
+        } catch {}
+      }
+      for (const stream of streams) write(stream, 'run', run);
+    } else {
+      const items = (Array.isArray(data) ? data : []).slice(0, 5000).map(projectItem);
+      for (const stream of streams) write(stream, 'items', items);
+    }
+  }
+  if (bridge?.subscribe) unsubscribe = bridge.subscribe(onAppEvent);
+
+  // ---- other processes: the CLI turns it on or off, or revokes a device ----
+
+  const onConfig = () => {
+    const enabled = store.config().enabled;
+    if (enabled && !listening) start().catch(() => {}).finally(changed);
+    else if (!enabled && listening) stop('remote-off').finally(changed);
+  };
+  const onDevices = () => closeRevoked();
+  const onOffers = () => changed();
+  if (watch) {
+    store.ensureDir();
+    watchFile(store.paths.config, { interval: 1000 }, onConfig).unref?.();
+    watchFile(store.paths.devices, { interval: 1000 }, onDevices).unref?.();
+    watchFile(store.paths.offers, { interval: 1000 }, onOffers).unref?.();
+  }
+
+  /** Stops listening and watching (the app is quitting, or a test is done). The setting stays. */
+  async function close() {
+    unwatchFile(store.paths.config, onConfig);
+    unwatchFile(store.paths.devices, onDevices);
+    unwatchFile(store.paths.offers, onOffers);
+    unsubscribe?.();
+    await stop('remote-off');
+  }
+
+  return {
+    store,
+    state,
+    enable,
+    disable,
+    resume,
+    createOffer,
+    cancelOffer,
+    revoke,
+    close,
+    on: (event, fn) => events.on(event, fn),
+    off: (event, fn) => events.off(event, fn),
+    get listening() {
+      return listening;
+    },
+    get pin() {
+      return cert?.pin ?? null;
+    },
+  };
+}
+
+/** The app's own routes for the Phone remote section (on 127.0.0.1, behind the session secret). */
+export function remoteRoutes(remote) {
+  const wrap = (work) => async (body) => {
+    try {
+      return await work(body ?? {});
+    } catch (error) {
+      if (error instanceof RemoteError) return { ...remote.state(), ok: false, error: error.message };
+      throw error;
+    }
+  };
+  return {
+    'GET /api/remote': async () => remote.state(),
+    'POST /api/remote/enable': wrap(async (body) => (body.on === false ? remote.disable() : remote.enable())),
+    'POST /api/remote/offer': wrap(async () => (remote.createOffer(), remote.state())),
+    'POST /api/remote/offer/cancel': wrap(async () => remote.cancelOffer()),
+    'POST /api/remote/revoke': wrap(async (body) => remote.revoke(String(body.device ?? ''))),
+  };
+}
+
+/** For the app when it was started without a remote folder (the tests): the section says so. */
+export const unavailableRoutes = () => ({
+  'GET /api/remote': async () => ({ available: false, enabled: false, listening: false, devices: [], offer: null }),
+});

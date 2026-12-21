@@ -219,6 +219,8 @@ function shutdown() {
     // What a copy made downloadable on Sketchfab is switched back before the app goes.
     await engine.switchBackOpen({ budgetMs: 15000, log }).catch(() => {});
     await appSession?.cookies.remove(engine.origin, `mm_session_${engine.port}`).catch(() => {});
+    // The phone remote's listener goes too (its on/off setting is kept for the next start).
+    await engine.app.remote?.close().catch(() => {});
     engine.server.closeAllConnections?.();
     await new Promise((resolve) => engine.server.close(() => resolve()));
   })();
