@@ -127,9 +127,9 @@ const DEFS = {
       progress: { type: 'number', minimum: 0, maximum: 1 },
       sizeBytes: nullable({ type: 'integer', minimum: 0 }),
       error: nullable(ref('problem')),
-      url: nullable(str(2048, { pattern: '^https://', description: 'Where the copy is at the destination (its lepoly page, for one), once it has landed.' })),
+      url: nullable(str(2048, { pattern: '^https://', description: 'Where the copy is at the destination (its lepoly page, for one), once it has landed. Added in this version: optional for older computers.' })),
     },
-    ['id', 'name', 'stage', 'progress', 'sizeBytes', 'error', 'url'],
+    ['id', 'name', 'stage', 'progress', 'sizeBytes', 'error'],
   ),
   model: obj(
     {
@@ -326,7 +326,7 @@ const MESSAGES = {
   statusResponse: obj({
     protocol: { type: 'string', const: PROTOCOL },
     computer: obj({ id: str(22, { pattern: ID }), name: str(64) }),
-    device: obj({ id: str(22, { pattern: ID }), name: str(64), scopes: { type: 'array', items: { type: 'string', enum: ['accounts'] }, maxItems: 4, description: 'What the person allowed this phone beyond watching and running copies.' } }),
+    device: obj({ id: str(22, { pattern: ID }), name: str(64), scopes: { type: 'array', items: { type: 'string', enum: ['accounts'] }, maxItems: 4, description: 'What the person allowed this phone beyond watching and running copies. Added in this version: optional, so a phone also accepts computers that predate it.' } }, ['id', 'name']),
     pair: nullable(
       obj(
         {
