@@ -32,7 +32,7 @@ The secret is never printed anywhere else, never written to a file and never put
 
 ## Why does an old bookmark say "Open Model Mover from the link in your terminal"?
 
-Because the secret is new every launch, so a bookmark, an old tab or a restarted app no longer matches. Open the link the terminal printed this time, or start the app again with `modelmover`. The app opens the right link by itself unless you started it with `--no-open`. See [troubleshooting](/help/troubleshooting#symptoms-causes-and-fixes).
+Because the secret is new every launch, so a bookmark, an old tab or a restarted app no longer matches. Open the link the terminal printed this time, or paste it (or just the part after `token=`) into the page's **Or paste your link** field. Running `modelmover` again also works: while the app runs, it opens the running app with the right link instead of starting another. The app opens the right link by itself unless you started it with `--no-open`. The desktop app never asks: it signs its own window in. See [troubleshooting](/help/troubleshooting#symptoms-causes-and-fixes).
 
 ## Does the app send my data anywhere else?
 

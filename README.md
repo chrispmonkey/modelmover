@@ -19,13 +19,14 @@ Pick the models in a browser and watch each one travel: downloaded, uploaded, pr
 
 1. [Use it from an AI assistant (MCP)](#use-it-from-an-ai-assistant-mcp)
 2. [Quick start](#quick-start) (the app in your browser)
-3. [Command line](#command-line)
-4. [Supported platforms and pairs](#supported-platforms-and-pairs)
-5. [Connecting each platform](#connecting-each-platform)
-6. [Your keys](#your-keys)
-7. [The app](#the-app), step by step
-8. [Common recipes](#common-recipes)
-9. [Help](#help) · [Security](#security) · [Limits](#limits) · [What has been tested](#what-has-been-tested) · [Development](#development) · [License](#license)
+3. [Desktop app](#desktop-app) (no terminal)
+4. [Command line](#command-line)
+5. [Supported platforms and pairs](#supported-platforms-and-pairs)
+6. [Connecting each platform](#connecting-each-platform)
+7. [Your keys](#your-keys)
+8. [The app](#the-app), step by step
+9. [Common recipes](#common-recipes)
+10. [Help](#help) · [Security](#security) · [Limits](#limits) · [What has been tested](#what-has-been-tested) · [Development](#development) · [License](#license)
 
 ## Use it from an AI assistant (MCP)
 
@@ -89,6 +90,24 @@ cd modelmover
 npm install   # optional: the 3D viewer and the optimizer
 npm start
 ```
+
+## Desktop app
+
+The same app in its own window, for macOS, Windows and Linux: no terminal, no Node.js, no link to copy.
+
+**Install.** Download it from the [Releases page](https://github.com/chrispmonkey/modelmover/releases) once a desktop release is published: `ModelMover-<version>-mac-universal.dmg` (Apple silicon and Intel), the `.exe` installer for Windows, or the `.AppImage` / `.deb` for Linux. Open the `.dmg` and drag **Model Mover** to Applications; on Windows run the installer; on Linux make the AppImage executable, or install the `.deb`.
+
+**First run.** Open **Model Mover**. The window shows the same five steps as the browser app ([The app](#the-app)), already signed in: the app makes a new session secret each start and hands it to its own window, so there is no link to open. Links to other sites (a platform's settings page, lepoly) open in your usual browser.
+
+- Start it again while it runs and the open window comes forward; there is only ever one.
+- Close the window while models are being copied and it asks first: **Keep Copying in the Background** keeps going from the menu bar (macOS) or the system tray (Windows, Linux) and quits once the copy ends; **Stop and Quit** stops, and the next start skips what already arrived. Sketchfab models made downloadable for a copy are switched back before it quits.
+- **File → Open Export Folder** opens the folder local copies go to (`~/modelmover-export`; `MODELMOVER_OUT` changes it). **File → Open Records Folder** opens the records of what was copied.
+
+**Where keys and records live.** Exactly where the command line keeps them, so the two share them: keys you choose to remember go in the system keychain under **Model Mover** (the macOS Keychain, Windows Credential Manager, or the Secret Service keyring on Linux, through `secret-tool`); records of what was copied go in `~/Library/Application Support/Model Mover/records` (macOS), `%APPDATA%\Model Mover\records` (Windows) or `~/.local/state/modelmover/records` (Linux). The window's own browser data sits in an `electron` folder beside them. No key is written to a file.
+
+**Updates.** The app checks GitHub Releases at start and every few hours, downloads a newer version in the background, checks its checksum and signature, and installs it when you quit. **Check for Updates…** is in the app menu (macOS) or **Help** (Windows, Linux). `MODELMOVER_NO_UPDATE=1` turns this off.
+
+**Build it yourself.** See [`desktop/README.md`](desktop/README.md): `cd desktop && npm install && npm start`, and `npm run pack:mac-local` for an unsigned `.dmg` to try.
 
 ## Command line
 
@@ -583,8 +602,9 @@ The code is in [`src/`](src):
 | `migrator.js` | The Sketchfab → lepoly queue |
 | `server.js` | The local app |
 | `cli.js` | The command line |
+| `runtime.js` | One app per user: the runtime file a second `modelmover` finds |
 
-The interface is in [`web/`](web).
+The interface is in [`web/`](web). The desktop app is in [`desktop/`](desktop) (its own `npm install` and `npm test`; see [its README](desktop/README.md)). [`packaging/homebrew/`](packaging/homebrew) holds a Homebrew formula template for the command line.
 
 ## License
 

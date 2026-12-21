@@ -30,6 +30,10 @@ A few settings have no field in the app and are only on [the command line](/help
 
 Nothing on the source is deleted, changed or unpublished, unless you turn on the Beta option for Sketchfab models with downloads off, which makes each downloadable for a moment and switches it back ([how](/help/faq#can-it-copy-models-sketchfab-wont-let-me-download)). A model that has already arrived is skipped on the next run, so you can stop and start again at any time.
 
+## The desktop app
+
+Model Mover is also a desktop app for macOS, Windows and Linux: the same steps in its own window, with no terminal and no link to open. Install it from the [Releases page](https://github.com/chrispmonkey/modelmover/releases) once a desktop release is published. It keeps your remembered keys and its records of what was copied in the same places as the terminal version, so both know what the other copied. Closing its window while models are being copied asks first, and can keep copying from the menu bar or tray until the copy ends.
+
 ## Starting from the terminal
 
 You need [Node.js](https://nodejs.org) 22 or newer.
@@ -38,7 +42,7 @@ You need [Node.js](https://nodejs.org) 22 or newer.
 npx github:chrispmonkey/modelmover
 ```
 
-Your browser opens at `http://localhost:4949`. Keys set in the environment, or in a `.env` file, are held for each platform's connect step, so you don't paste them again: leave the key fields empty to use them. With `SKETCHFAB_API_TOKEN` and `LEPOLY_API_KEY` both set, the app connects Sketchfab → lepoly and opens straight on the models; you can change either side from the header: the **From** and **To** switchers pick another account at once, ⇄ swaps them, and **Accounts** adds, renames or forgets accounts. See [the CLI reference](/help/cli) to move models without the browser.
+Your browser opens at `http://localhost:4949`. Keys set in the environment, or in a `.env` file, are held for each platform's connect step, so you don't paste them again: leave the key fields empty to use them. With `SKETCHFAB_API_TOKEN` and `LEPOLY_API_KEY` both set, the app connects Sketchfab → lepoly and opens straight on the models; you can change either side from the header: the **From** and **To** switchers pick another account at once, ⇄ swaps them, and **Accounts** adds, renames or forgets accounts. Run `modelmover` again while it runs and it opens the same app instead of a second one (`--new` starts another). If a page says to open the link from your terminal, paste that link into its **Or paste your link** field. See [the CLI reference](/help/cli) to move models without the browser.
 
 ## Getting around
 

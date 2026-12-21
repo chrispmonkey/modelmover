@@ -108,6 +108,7 @@ Other variables: `MODELMOVER_TOKEN` fixes the app's session secret for automatio
 | `--no-tags`, `--no-collections` | Leave tags out of descriptions; don't recreate collections. |
 | `--no-keep`, `--optimize` | Sketchfab → lepoly: don't keep local copies; send a lighter GLB now and keep the full-quality file for `upgrade`. |
 | `--port <n>`, `--no-open` | For the browser app. |
+| `--new` | Start another copy of the browser app. Without it, `modelmover` started while one already runs (for you, on this computer) opens the running one instead of starting a second copy on the next port. |
 
 ## Examples
 

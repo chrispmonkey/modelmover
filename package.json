@@ -37,9 +37,16 @@
   ],
   "author": "Christopher Price",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/chrispmonkey/modelmover#readme",
+  "bugs": {
+    "url": "https://github.com/chrispmonkey/modelmover/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/chrispmonkey/modelmover.git"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "optionalDependencies": {
     "@gltf-transform/core": "^4.5.1",
