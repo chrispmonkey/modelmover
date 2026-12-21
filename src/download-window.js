@@ -730,6 +730,24 @@ export class DownloadWindow extends EventEmitter {
  * then exit. Installed once per process; `log` gets one line per model left downloadable.
  */
 let guarded = false;
+/**
+ * Before the process ends: switches back every Sketchfab model still made downloadable, within
+ * `budgetMs`. Resolves with what is still downloadable ([] when all were switched back, or none was
+ * open). Used by guardSignals() here and by the desktop app when it quits.
+ */
+export async function switchBackOpen({ budgetMs = 20_000, log = (text) => process.stderr.write(`${text}\n`) } = {}) {
+  const open = [];
+  for (const win of DownloadWindow.all()) if ((await win.pending().catch(() => [])).length) open.push(win);
+  if (!open.length) return [];
+  log('Switching back the Sketchfab models made downloadable for this copy…');
+  const timer = new Promise((r) => setTimeout(r, budgetMs).unref());
+  const results = await Promise.race([Promise.all(open.map((win) => win.restoreAll({ now: true }))), timer.then(() => null)]);
+  const failed = results ? results.flatMap((r) => r.failed) : (await Promise.all(open.map((w) => w.pending()))).flat();
+  for (const f of failed) log(`! ${f.name} is still downloadable on Sketchfab. ${f.steps ?? switchBackSteps(f)}`);
+  if (!failed.length) log('All switched back.');
+  return failed;
+}
+
 export function guardSignals({ budgetMs = 20_000, log = (text) => process.stderr.write(`${text}\n`) } = {}) {
   if (guarded) return;
   guarded = true;
@@ -737,16 +755,7 @@ export function guardSignals({ budgetMs = 20_000, log = (text) => process.stderr
   const handler = async (signal) => {
     if (exiting) process.exit(130); // a second Ctrl+C: leave now
     exiting = true;
-    const open = [];
-    for (const win of DownloadWindow.all()) if ((await win.pending().catch(() => [])).length) open.push(win);
-    if (open.length) {
-      log('Switching back the Sketchfab models made downloadable for this copy…');
-      const timer = new Promise((r) => setTimeout(r, budgetMs).unref());
-      const results = await Promise.race([Promise.all(open.map((win) => win.restoreAll({ now: true }))), timer.then(() => null)]);
-      const failed = results ? results.flatMap((r) => r.failed) : (await Promise.all(open.map((w) => w.pending()))).flat();
-      for (const f of failed) log(`! ${f.name} is still downloadable on Sketchfab. ${f.steps ?? switchBackSteps(f)}`);
-      if (!failed.length) log('All switched back.');
-    }
+    await switchBackOpen({ budgetMs, log });
     process.exit(signal === 'SIGINT' ? 130 : 143);
   };
   process.on('SIGINT', handler);

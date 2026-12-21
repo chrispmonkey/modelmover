@@ -114,6 +114,21 @@ const expandPath = (path) => resolve(String(path).replace(/^~(?=$|[\\/])/, homed
 const csv = (rows) => rows.map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
 
 /**
+ * The session secret in what someone pasted: the whole printed link (with or without http://), or
+ * just the token. Anything else comes back as it was, and simply won't match.
+ */
+export function tokenFromPasted(pasted) {
+  const text = String(pasted ?? '').trim();
+  const query = text.match(/[?&#]token=([^&#\s]*)/);
+  if (!query) return text;
+  try {
+    return decodeURIComponent(query[1]);
+  } catch {
+    return query[1];
+  }
+}
+
+/**
  * The local app: serves the interface and a small JSON API on 127.0.0.1.
  *
  * Credentials live in this process's memory (`accounts`): they are sent to the service they belong to
@@ -1740,9 +1755,15 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     }
   }
   const NO_SESSION = 'Open Model Mover from the link in your terminal.';
-  const NO_SESSION_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Model Mover</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:#f6f6f4;color:#1c1c1a}main{max-width:32rem;padding:24px}h1{font-size:1.4rem;margin:0 0 8px}p{margin:0 0 8px;color:#55554f}code{font:14px ui-monospace,monospace}@media (prefers-color-scheme:dark){body{background:#151514;color:#eee}p{color:#aaa}}</style></head>
-<body><main><h1>Open Model Mover from the link in your terminal</h1><p>For your safety, this page only opens from the link Model Mover prints when it starts, such as <code>http://localhost:4949/?token=…</code>. Each start makes a new link, so an old bookmark or tab stops working.</p><p>Find the terminal window where Model Mover runs and open its link, or start it again with <code>modelmover</code>.</p></main></body></html>`;
+  /**
+   * The page shown without a session. Its form takes the printed link (or just its token) and goes
+   * through the same exchange as the link: GET ?link=…, answered with a cookie and a redirect that
+   * drops it from the address bar. Nothing pasted is ever written back into the page.
+   */
+  const noSessionPage = ({ refused = false } = {}) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>Model Mover</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:#f6f6f4;color:#1c1c1a}main{max-width:32rem;padding:24px}h1{font-size:1.4rem;margin:0 0 8px}p{margin:0 0 8px;color:#55554f}code{font:14px ui-monospace,monospace}form{margin:20px 0 0;display:grid;gap:8px}label{font-weight:600}.row{display:flex;gap:8px}input{flex:1;min-width:0;font:15px ui-monospace,monospace;padding:8px 10px;border:1px solid #c9c9c2;border-radius:8px;background:#fff;color:inherit}button{font:inherit;font-weight:600;padding:8px 16px;border:0;border-radius:8px;background:#1c1c1a;color:#fff;cursor:pointer}.err{color:#a3261c}@media (prefers-color-scheme:dark){body{background:#151514;color:#eee}p{color:#aaa}input{background:#1f1f1d;border-color:#444}button{background:#eee;color:#151514}.err{color:#ff8a7a}}</style></head>
+<body><main><h1>Open Model Mover from the link in your terminal</h1><p>For your safety, this page only opens from the link Model Mover prints when it starts, such as <code>http://localhost:4949/?token=…</code>. Each start makes a new link, so an old bookmark or tab stops working.</p><p>Find the terminal window where Model Mover runs and open its link, or start it again with <code>modelmover</code>.</p>
+<form method="get" autocomplete="off"><label for="link">Or paste your link</label><div class="row"><input id="link" name="link" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="link-help${refused ? ' link-error' : ''}"><button type="submit">Open</button></div><p id="link-help">The whole link from the terminal, or just the part after <code>token=</code>.</p>${refused ? '<p id="link-error" class="err" role="alert">That link didn’t open Model Mover. It may be from an earlier start: copy the newest one from the terminal.</p>' : ''}</form></main></body></html>`;
 
   async function handle(req, res, port) {
     // Checked before anything reads the request: a malformed Host header must not reach new URL().
@@ -1750,9 +1771,23 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     const url = new URL(req.url, `http://${req.headers.host}`);
 
     // The link from the terminal: its token becomes a cookie, and leaves the address bar and history.
+    // A link pasted in the no-session page's form (?link=, the whole link or just the token) too.
     const api = url.pathname.startsWith('/api/');
+    const pasted = !api && req.method === 'GET' && url.searchParams.has('link');
+    if (pasted) {
+      const given = tokenFromPasted(url.searchParams.get('link'));
+      url.searchParams.delete('link');
+      url.searchParams.delete('retry');
+      if (!isSecret(given)) {
+        url.searchParams.set('retry', '1');
+        res.writeHead(303, { location: `${url.pathname}${url.search}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+        return res.end();
+      }
+      url.searchParams.set('token', given);
+    }
     if (!api && req.method === 'GET' && url.searchParams.has('token') && isSecret(url.searchParams.get('token'))) {
       url.searchParams.delete('token');
+      url.searchParams.delete('retry');
       res.writeHead(303, {
         location: `${url.pathname}${url.search}`,
         'set-cookie': `${cookieName(port)}=${encodeURIComponent(secret)}; HttpOnly; SameSite=Strict; Path=/`,
@@ -1764,8 +1799,8 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     const signedIn = hasSession(req, port);
     if (api && !signedIn) return json(res, 401, { error: { code: 'NO_SESSION', message: NO_SESSION } });
     if (!api && !signedIn && (url.pathname === '/' || PAGES.test(url.pathname))) {
-      res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'", 'referrer-policy': 'no-referrer' });
-      return res.end(NO_SESSION_PAGE);
+      res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", 'referrer-policy': 'no-referrer' });
+      return res.end(noSessionPage({ refused: url.searchParams.get('retry') === '1' }));
     }
 
     if (url.pathname === '/api/events') {
@@ -1870,6 +1905,11 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     connect,
     connectSide,
     loadSaved,
+    /** Whether models are moving now (a run started and not yet done, paused or blocked). */
+    busy() {
+      const status = activeSnapshot()?.run?.status;
+      return status === 'running' || status === 'pausing' || status === 'organizing';
+    },
     /** At start-up: what an earlier run left downloadable, switched back when a Sketchfab account is at hand. */
     async recoverDownloads() {
       await windowRead;
@@ -1879,19 +1919,24 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     async listen(port = 4949, host = '127.0.0.1') {
       // What an earlier run left downloadable is known before the first request, so no page misses it.
       await windowRead;
-      for (let candidate = port; candidate < port + 20; candidate++) {
+      // Port 0: one the system picks (the desktop app). Otherwise the first free one from `port` on.
+      const tries = port === 0 ? 1 : 20;
+      for (let candidate = port; candidate < port + tries; candidate++) {
+        let actual = candidate;
         // A request that fails outside its route's own error handling must not take the app down.
         const server = createServer((req, res) =>
-          handle(req, res, candidate).catch((error) => (res.headersSent ? res.destroy(error) : json(res, 500, { error: { code: 'ERROR', message: error.message } }))),
+          handle(req, res, actual).catch((error) => (res.headersSent ? res.destroy(error) : json(res, 500, { error: { code: 'ERROR', message: error.message } }))),
         );
         const ok = await new Promise((resolve) => {
           server.once('error', () => resolve(false));
           server.listen(candidate, host, () => resolve(true));
         });
+        if (!ok) continue;
+        actual = server.address().port;
         // `link` carries the session secret: print it once for the person, and nowhere else.
-        if (ok) return { server, port: candidate, url: `http://localhost:${candidate}`, link: `http://localhost:${candidate}/?token=${encodeURIComponent(secret)}` };
+        return { server, port: actual, url: `http://localhost:${actual}`, link: `http://localhost:${actual}/?token=${encodeURIComponent(secret)}` };
       }
-      throw new Error(`No free port between ${port} and ${port + 19}.`);
+      throw new Error(port === 0 ? 'No free port.' : `No free port between ${port} and ${port + 19}.`);
     },
     async connectFromEnv() {
       // One account per platform, "from environment"; it is never saved, renamed or forgotten here.

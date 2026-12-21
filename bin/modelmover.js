@@ -19,7 +19,8 @@ const { PROVIDERS, LepolyProvider } = await import('../src/providers/index.js');
 const { Sketchfab } = await import('../src/sketchfab.js');
 const { Lepoly } = await import('../src/lepoly.js');
 const { Migrator, FORMATS, canonicalFromMove } = await import('../src/migrator.js');
-const { MatchVerdicts, legacyRecordDirs, recordsDir: recordsDirFor } = await import('../src/state.js');
+const { MatchVerdicts, appStateDir, legacyRecordDirs, recordsDir: recordsDirFor } = await import('../src/state.js');
+const { findRunning, removeRuntimeSync, runtimePath, writeRuntime } = await import('../src/runtime.js');
 const { findCopies, lookAtDestination, matchLine, pairKey } = await import('../src/detect.js');
 const { defaultOutDir, formatBytes } = await import('../src/util.js');
 const { preflight } = await import('../src/plans.js');
@@ -143,6 +144,8 @@ Moving
   MODELMOVER_TOKEN          A fixed session secret for the app's link, for automation (default: a new
                             random one each start). Make it long and random; anyone with it can use the app.
   --no-open                 Don't open the browser
+  --new                     Start another copy of the app even when one is already running (by default,
+                            \`modelmover\` opens the one that runs)
 
 Exit code: 0 when every model arrived, 1 when some failed or the move stopped, 2 for a mistake in the command.
 `;
@@ -207,6 +210,7 @@ try {
     'temporarily-downloadable': { type: 'boolean', default: false },
     port: { type: 'string', default: '4949' },
     'no-open': { type: 'boolean', default: false },
+    new: { type: 'boolean', default: false },
     'no-keychain': { type: 'boolean', default: false },
     'source-account': { type: 'string' },
     'destination-account': { type: 'string' },
@@ -272,10 +276,28 @@ function openBrowser(url) {
 }
 
 async function runApp() {
+  // One app per user: when one already runs (and answers), open it instead of starting a second copy
+  // on the next port. --new starts one anyway. See src/runtime.js.
+  const runtime = runtimePath(appStateDir(process.env));
+  const running = await findRunning(runtime).catch(() => null);
+  if (running && !args.new) {
+    console.log(`\n  ${bold('Model Mover')} is already running on port ${running.port}${args['no-open'] ? '. Open it from this link:' : ', so it opens in your browser instead of a second copy.'}`);
+    if (args['no-open']) console.log(`  ${bold(running.link)}`);
+    else openBrowser(running.link);
+    console.log(dim('  To start another copy anyway, add --new.\n'));
+    return;
+  }
   const app = createApp({ outDir: args.out, recordsDir: RECORDS, legacyDirs: LEGACY_DIRS, concurrency: concurrencyOf(args.concurrency, 3), keychain });
   const env = await app.connectFromEnv().catch(() => null);
   const saved = await app.loadSaved({ check: true }).catch(() => null);
-  const { link } = await app.listen(Number(args.port) || 4949);
+  const { link, port } = await app.listen(Number(args.port) || 4949);
+  // Say where this one runs, for the next `modelmover` (a copy started with --new beside a running
+  // one leaves the file to that one). The file is removed when this process exits.
+  if (!running) {
+    await writeRuntime(runtime, { port, token: new URL(link).searchParams.get('token') })
+      .then(() => process.on('exit', () => removeRuntimeSync(runtime)))
+      .catch((error) => console.error(dim(`  Couldn’t note that Model Mover runs (${error.message}); a second \`modelmover\` will start another copy.`)));
+  }
   // The link carries this launch's session secret: it is printed here and opened, nowhere else.
   console.log(`\n  ${bold('Model Mover')} is running. Open it from this link (only this link works, until it stops):\n  ${bold(link)}`);
   if (process.env.MODELMOVER_TOKEN?.trim() && process.env.MODELMOVER_TOKEN.trim().length < 32) console.log(dim('  MODELMOVER_TOKEN is short. Use a long random value, such as the output of: openssl rand -base64 32'));
