@@ -61,7 +61,7 @@ test('MCP: handshake, tools, a practice run and a real copy, keys never shown', 
     assert.equal((await s.raw('{not json')).error.code, -32700);
 
     const { tools } = (await s.request('tools/list')).result;
-    assert.deepEqual(tools.map((t) => t.name), ['list_platforms', 'list_accounts', 'list_models', 'get_sketchfab_scene', 'plan_copy', 'start_copy', 'copy_status', 'stop_copy', 'restore_downloads']);
+    assert.deepEqual(tools.map((t) => t.name), ['list_platforms', 'list_accounts', 'list_models', 'get_sketchfab_scene', 'plan_copy', 'start_copy', 'copy_status', 'stop_copy', 'restore_downloads', 'list_phone_remotes', 'revoke_phone_remote']);
     assert.ok(tools.every((t) => t.inputSchema.type === 'object' && t.outputSchema?.type === 'object' && t.annotations && t.description), 'every tool has input and output schemas, annotations and a description');
     assert.equal(tools.find((t) => t.name === 'start_copy').annotations.readOnlyHint, false);
     const settingNames = Object.keys(tools.find((t) => t.name === 'start_copy').inputSchema.properties.settings.properties);
