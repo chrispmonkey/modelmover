@@ -493,6 +493,8 @@ The **3D viewer** opens any model, from either side of the move, without leaving
 
 ![The Materials tab: each of the lamp's three materials (brass, shade and bulb) with its settings](docs/viewer-materials.png)
 
+**Phone remote** (Accounts → Phone remote, off until you turn it on) lets you watch a copy from your phone and start, pause or stop one, while the phone is on the same Wi-Fi. Pair by scanning a QR code; remove a phone at any time. The phone never gets a key: it sees platform names, models and progress, nothing else. See [Phone remote](docs/help/phone-remote.md); the protocol is [modelmover-remote/1](docs/remote-protocol.md).
+
 ## Common recipes
 
 In the app, pick the first platform on **From** and the second on **To**. On the command line, set the keys named in brackets (see [Your keys](#your-keys)), run the command, and drop `--dry-run` once the practice run looks right.
@@ -534,6 +536,7 @@ Press `?` anywhere in the app, or open `http://localhost:4949/help`. The help is
 - The local server listens on `127.0.0.1` only. It rejects requests whose `Host` or `Origin` isn't its own, so other sites can't reach it and DNS rebinding doesn't work. Requests that change anything must be JSON or carry the app’s own header.
 - Keys and secrets stay in the server's memory. They are never written to a file and never sent back to the page; they are saved in the operating system's keychain only when you tick Remember on this computer, and only once the connection works. The keychain tools are run without a shell, and the key goes to them on standard input, not on the command line. They are also filtered out of every response, event stream, log line and CSV, and the tests check this.
 - The page runs under a strict Content Security Policy and loads nothing from other sites. lepoly is reached through an allow-list of its documented API routes, on the server side.
+- **Phone remote** is off by default. When on, it listens on the local network only, over TLS 1.3 with a certificate the phone pins from the pairing QR code. Pairing codes work once, for two minutes; phones get their own revocable tokens, stored only as hashes; the remote can't read or change keys, settings or the export folder. Details and threat model: [docs/remote-protocol.md](docs/remote-protocol.md).
 - Markdown in the help is rendered by a small built-in renderer that allows no raw HTML and only safe links.
 
 ## Limits

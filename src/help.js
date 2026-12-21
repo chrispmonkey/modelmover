@@ -39,6 +39,7 @@ export const ARTICLES = [
   { slug: 'optimized-full-quality', file: 'help/optimized-full-quality.md', group: 'Moving' },
   { slug: 'lepoly-library', file: 'help/lepoly-library.md', group: 'Using the app' },
   { slug: 'viewer', file: 'help/viewer.md', group: 'Using the app' },
+  { slug: 'phone-remote', file: 'help/phone-remote.md', group: 'Using the app' },
   { slug: 'troubleshooting', file: 'help/troubleshooting.md', group: 'When something goes wrong' },
   { slug: 'privacy-security', file: 'help/privacy-security.md', group: 'When something goes wrong' },
   { slug: 'security-faq', file: 'help/security-faq.md', group: 'When something goes wrong' },

@@ -14,6 +14,7 @@
 import { h, svg, api, withPending, confirmDialog, slidePanel, plural, ICON_CHECK, ICON_SEARCH } from '/ui.js';
 import { GROUPS, mark, providers, forgetAllSaved } from '/onboarding.js';
 import { helpLink } from '/help.js';
+import { phoneRemoteCard } from '/remote.js';
 
 const CHEVRON = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="m3 4.5 3 3 3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ICON_SWAP = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 5.5h10m0 0L10 3m2.5 2.5L10 8M13.5 10.5h-10m0 0L6 8m-2.5 2.5L6 13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -337,10 +338,13 @@ export async function openAccountsPanel(ctx, start = {}) {
   const closeBtn = h('button', { class: 'btn btn-text', type: 'button', text: 'Close', onclick: () => dismiss() });
   const note = h('p', { class: 'acct-panel-note' });
   const body = h('div', { class: 'acct-panel-body' });
+  // Phone remote sits under the accounts: one card, kept across redraws (it refreshes itself).
+  const remote = phoneRemoteCard({ say });
   const { dismiss } = slidePanel({
     className: 'acct-panel',
     label: 'Accounts',
     children: [h('div', { class: 'acct-panel-head' }, h('h2', { text: 'Accounts' }), addBtn, closeBtn), note, body, status],
+    onClose: () => remote.stop(),
   });
 
   function draw() {
@@ -385,7 +389,7 @@ export async function openAccountsPanel(ctx, start = {}) {
       session.pair ? h('button', { class: 'btn btn-text', type: 'button', text: 'Disconnect both', onclick: () => ctx.onDisconnect() }) : null,
       h('span', { class: 'hint' }, helpLink('keys', 'How keys are kept', 'remember-on-this-computer')),
     );
-    body.replaceChildren(...[...top, ...cards, accounts.length || adding ? null : h('p', { class: 'hint', text: 'No accounts yet. Add one, or connect a platform in the steps.' }), foot].filter(Boolean));
+    body.replaceChildren(...[...top, ...cards, accounts.length || adding ? null : h('p', { class: 'hint', text: 'No accounts yet. Add one, or connect a platform in the steps.' }), remote.el, foot].filter(Boolean));
   }
 
   function platformPicker() {
