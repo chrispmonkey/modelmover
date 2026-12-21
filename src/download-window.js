@@ -52,6 +52,13 @@ export const notDownloadable = (error) => error?.code === 'NOT_DOWNLOADABLE' || 
  * the Download and License settings ("Making your models downloadable":
  * https://help.sketchfab.com/en/articles/16152220).
  */
+/**
+ * Why a Sketchfab model with downloads off can't be made downloadable for a moment: 'forSale' (a
+ * Store model), 'private' (private or password-protected) or 'draft' (never published). Null when it
+ * can be. Visibility is never changed, so these stay "No download".
+ */
+export const cannotSwitch = ({ forSale, isPrivate, published }) => (forSale ? 'forSale' : isPrivate ? 'private' : !published ? 'draft' : null);
+
 export const editUrl = (uid) => `https://sketchfab.com/3d-models/${uid}`;
 export const licenseSlug = (license) => (license && typeof license === 'object' ? license.slug ?? null : typeof license === 'string' && license ? license : null);
 

@@ -15,6 +15,7 @@ import { routeSwitchers, accountsButton, openAccountsPanel, noteRoute, lastRoute
 import { helpButton, helpLink, mountHelpPage, openHelp } from '/help.js';
 import { validPageSize, pageCount, pageSlice, showingText, selectionSpread, notOnPageText, onlySelected } from '/paging.js';
 import { readPref, writePref, layoutToggle, miniPager, pager, listTable, selectionControls, picker, landOnPage } from '/catalog-ui.js';
+import { noSwitchText } from '/window-note.js';
 import { found, matchOf, watchFound, checkDestination, onCheckEvent, setVerdict, foundLine, matchBadge } from '/found.js';
 
 const app = document.getElementById('app');
@@ -101,6 +102,7 @@ const asCatalogModel = (m) => ({
   faceCount: m.faceCount,
   available: m.available,
   switchable: m.switchable,
+  noSwitch: m.noSwitch ?? null,
   license: m.license ?? null,
   sizeBytes: m.sizeBytes,
   format: m.format,
@@ -1582,9 +1584,45 @@ const hasSwitchable = () => (state.models ?? []).some((m) => !m.available && m.s
 const switchingModels = () => (state.models ?? []).filter((m) => state.selected.has(m.uid) && !m.available && m.switchable && !m.migrated);
 const switchingCount = () => switchingModels().length;
 
-/** The option itself, shown only when the source is Sketchfab and some models have no download. */
+/** Asks the source for its models again (after downloads were turned on there), and redraws. */
+async function recheckSource(button) {
+  try {
+    const fresh = await withPending(button, 'Checking…', () => (isTransfer() ? api('/api/source/models?refresh=1').then((list) => list.map(asCatalogModel)) : api('/api/models?refresh=1')));
+    state.models = fresh;
+    buildCards();
+    renderAll();
+    renderSlip(true);
+    refreshPreflight();
+  } catch (error) {
+    alertInline(`Couldn’t check Sketchfab again: ${error.message}`);
+  }
+}
+
+/** Why some models with no download can't be switched, and what to do about it. */
+function noSwitchNote(others) {
+  const text = noSwitchText(state.models, { others });
+  if (!text) return null;
+  return h(
+    'p',
+    { class: 'hint window-note' },
+    text,
+    ' ',
+    h('button', { class: 'btn btn-text', type: 'button', text: 'Re-check Sketchfab', onclick: (event) => recheckSource(event.currentTarget) }),
+    ' · ',
+    helpLink('faq', 'Why', FAQ_SWITCH),
+  );
+}
+
+/**
+ * The option, shown when the source is Sketchfab and some models have no download. When none of
+ * them can be switched, the section stays, to say why, so the option never just isn't there.
+ */
 function windowOption() {
-  if (!fromSketchfab() || !hasSwitchable()) return null;
+  if (!fromSketchfab()) return null;
+  if (!hasSwitchable()) {
+    const note = noSwitchNote(false);
+    return note ? h('section', { class: 'collapsible window-option' }, h('p', { class: 'label-caps', text: 'Models with no download' }), note) : null;
+  }
   const count = (state.models ?? []).filter((m) => !m.available && m.switchable && !m.migrated).length;
   return h(
     'section',
@@ -1608,6 +1646,7 @@ function windowOption() {
       }),
       disclosurePanel({ open: !state.options.temporarilyDownloadable }),
     ),
+    noSwitchNote(true),
   );
 }
 

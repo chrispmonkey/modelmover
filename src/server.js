@@ -22,7 +22,7 @@ import { newAccountId } from './keychain.js';
 import { defaultOutDir } from './util.js';
 import { MatchVerdicts } from './state.js';
 import { canLook, findCopies, findCopy, lookAtDestination, pairKey } from './detect.js';
-import { DISCLOSURE, DownloadWindow, changesCsv, readCredits, switchPlan } from './download-window.js';
+import { DISCLOSURE, DownloadWindow, cannotSwitch, changesCsv, readCredits, switchPlan } from './download-window.js';
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.hdr': 'application/octet-stream' };
@@ -1009,8 +1009,13 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
         format: main,
         faceCount: m.extra?.faceCount ?? null,
         available: m.extra?.available !== false,
-        // Not downloadable, but could be for a moment (the Beta option): the owner's published, public models.
-        switchable: sides.source?.id === 'sketchfab' && m.extra?.available === false && !m.extra?.forSale && m.visibility === 'public',
+        // Not downloadable, but could be for a moment (the Beta option): the owner's published, public
+        // models. noSwitch says why one with downloads off can't be (the panel explains it).
+        ...(() => {
+          if (sides.source?.id !== 'sketchfab' || m.extra?.available !== false) return { switchable: false };
+          const why = cannotSwitch({ forSale: m.extra?.forSale, isPrivate: m.visibility === 'private', published: m.visibility !== 'draft' });
+          return why ? { switchable: false, noSwitch: why } : { switchable: true };
+        })(),
         thumbnail: thumbnailOf(m),
         url: httpUrl(m.url),
         transferred: entry && ['done', 'processing'].includes(entry.state) ? { state: entry.state, destId: entry.destId, url: httpUrl(entry.url), at: entry.transferredAt ?? null, ...(entry.markedByHand ? { markedByHand: true } : {}) } : null,
@@ -1372,7 +1377,10 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
       await migrator.loadManifest();
       // Only what is in this lepoly account's libraries counts as moved (records keep every account's).
       const ids = await session.lepoly.libraries().then((list) => new Set(list.map((l) => l.id)), () => null);
-      return list.map((model) => ({ ...model, migrated: migrator.recordIn(model.uid, ids?.size ? ids : null), switchable: !model.available && !model.forSale && !model.isPrivate && Boolean(model.publishedAt) }));
+      return list.map((model) => {
+        const why = model.available ? null : cannotSwitch({ forSale: model.forSale, isPrivate: model.isPrivate, published: Boolean(model.publishedAt) });
+        return { ...model, migrated: migrator.recordIn(model.uid, ids?.size ? ids : null), switchable: !model.available && !why, ...(why ? { noSwitch: why } : {}) };
+      });
     },
     'GET /api/collections': async () => {
       requireSession();

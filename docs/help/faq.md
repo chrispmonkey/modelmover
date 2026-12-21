@@ -10,6 +10,8 @@ Yes, with a **Beta** option you turn on for one copy: **Make them downloadable j
 
 **Who needs it.** Sketchfab lets owners on **Pro plans and up** download all their own models without making them downloadable ([Sketchfab help](https://help.sketchfab.com/en/articles/16152219-downloading-your-own-3d-models)), and the app always tries that first, so on those plans the option changes nothing. On a free **Basic** plan, Sketchfab only hands out a file for a model that is set to downloadable, so models with downloads turned off show **No download on Sketchfab**.
 
+**Where it is.** In the settings panel beside the catalog, under **Models with no download**, when Sketchfab is the source. On a narrow window the panel folds under **More options**. Nothing turns it on: it shows as soon as one of your models qualifies. If none does (every model with downloads off is private, password-protected, a draft or for sale in the Store) the section says so, with how many of each, and **Re-check Sketchfab** looks again after you change them there.
+
 **What it does, for each selected model with no download, one at a time:**
 
 1. Just before that model's download, checks it is yours, published, public, not for sale in the Store and not already downloadable, and that your account has a view-only credit left (see below). Anything else is never touched.
