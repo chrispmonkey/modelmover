@@ -23,6 +23,7 @@
 - The app now needs a session secret, as Jupyter and code-server do: a new random one each start, printed only inside the link the terminal shows and opens (`http://localhost:4949/?token=…`). Opening it sets an `HttpOnly`, `SameSite=Strict` cookie (one per port) and takes the token out of the address bar. Every `/api/` route answers 401 `NO_SESSION` without it (or a Bearer token, for scripts), and the page says to open the terminal's link. `MODELMOVER_TOKEN` fixes the secret for automation. Restart the app after updating; old tabs and bookmarks then ask for the new link.
 
 ### Fixed
+- Phone remote: the “On lepoly” 3D view works for a model whose lepoly version is the uploaded GLB, which lepoly keeps zipped. The computer unzips it on the way to the phone, as its own viewer already did.
 - MyMiniFactory uploads could send an empty file on a busy machine: the progress counter set the file stream flowing before the request read it. Bytes are now counted as the request pulls them.
 - A catalog left open while the app restarted stopped updating silently; it now says to open the new link from the terminal.
 - The catalog said "Everything is selected" alongside "N are already in … and start unchecked"; it now says everything not yet copied is selected.
