@@ -252,6 +252,9 @@ test('a lepoly source: “On lepoly” streamed through the computer (stored com
   assert.equal(r.headers['content-type'], 'model/gltf-binary');
   assert.equal(r.headers['accept-ranges'], 'none');
   assert.equal(r.text, `glTF-lamp-${'l'.repeat(300)}`);
+  // Decoded on the way, so no Content-Length: the size lepoly listed instead, for the phone's progress bar.
+  assert.equal(r.headers['content-length'], undefined);
+  assert.equal(r.headers['x-expected-bytes'], String(r.buffer.length));
   assert.match(r.headers.etag, /^"lepoly-V\d-glb"$/);
   assert.equal((await phone('GET', view.url, { headers: { 'if-none-match': r.headers.etag }, expect: 304 })).buffer.length, 0);
   assert.equal(r.text.includes(fakes.base), false);

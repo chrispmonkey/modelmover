@@ -398,6 +398,7 @@ picked exactly as the computer's viewer picks it, streamed (never read whole). H
 | `Content-Type` | `model/gltf-binary` or `model/gltf+json`, from the file's extension (never sniffed) |
 | `Content-Length` | the bytes in this answer (absent for a lepoly file stored compressed, below) |
 | `Accept-Ranges` | `bytes` (or `none` when ranges can't be served) |
+| `X-Expected-Bytes` | when there is no `Content-Length` but the size is known ahead (a lepoly file stored compressed: the size lepoly listed; a zipped original: the zip entry's size when the zip states it), for progress only |
 | `Content-Range` | with 206: `bytes <first>-<last>/<size>`; with 416: `bytes */<size>` |
 | `ETag` | files on the computer: `"<size base36>-<mtime base36>"`; lepoly: `"lepoly-<version id>-<glb\|original>"` |
 | `Last-Modified` | files on the computer |
@@ -415,7 +416,8 @@ picked exactly as the computer's viewer picks it, streamed (never read whole). H
   only known as it arrives is cut off at the cap.
 - **lepoly files** come through the computer (the phone never gets a storage link or a key). A
   `Range` is passed on to lepoly's storage and its `206` passed back. A file lepoly stored compressed
-  arrives decoded: it is sent whole (`200`), without `Content-Length`, with `Accept-Ranges: none`.
+  arrives decoded: it is sent whole (`200`), without `Content-Length`, with `Accept-Ranges: none`,
+  and with `X-Expected-Bytes` when lepoly listed its size.
   When lepoly has no GLB of the version yet and its original isn't a plain GLB/glTF:
   `409 EXPORT_NOT_READY`.
 - **No platform downloads from the phone.** The computer's viewer downloads a Sketchfab original

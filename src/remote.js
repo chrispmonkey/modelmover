@@ -1225,6 +1225,8 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
       etag: tag,
       'accept-ranges': !encoded(up) && (up.status === 206 || up.headers.get('accept-ranges') === 'bytes') ? 'bytes' : 'none',
       ...(length ? { 'content-length': String(length) } : {}),
+      // Decoded on the way (no length ahead): the size lepoly listed, so the phone can show progress.
+      ...(!length && total ? { 'x-expected-bytes': String(total) } : {}),
       ...(up.status === 206 ? { 'content-range': up.headers.get('content-range') } : {}),
     });
     pipeCapped(up.body, res, maxFileBytes);
