@@ -245,6 +245,13 @@ test('accounts from the phone: list, add (plain and sealed), a refused key, upda
   assert.deepEqual([r.data.ok, r.data.sides.source, r.data.sides.destination], [true, lepoly.id, folderSource]);
   r = await phone('POST', '/v1/accounts/route', { body: { source: folderSource, destination: folderDest }, expect: 200 });
   assert.deepEqual([r.data.sides.source, r.data.sides.destination], [folderSource, folderDest]);
+  // The routes used lately, newest first, other than the one in use; and the route in the status.
+  assert.deepEqual(r.data.recentRoutes[0], { source: lepoly.id, destination: folderSource });
+  assert.ok(r.data.recentRoutes.every((x) => !(x.source === folderSource && x.destination === folderDest)));
+  let status = (await phone('GET', '/v1/status', { expect: 200 })).data;
+  assert.deepEqual(status.pair.accounts, { source: folderSource, destination: folderDest });
+  assert.match(status.pair.summary, /^A copy, not a move: nothing on .+ is deleted, changed or unpublished/);
+  assert.deepEqual((await phone('GET', '/v1/accounts', { expect: 200 })).data.recentRoutes, r.data.recentRoutes);
   r = await phone('POST', '/v1/accounts/disconnect', { body: { side: 'destination' }, expect: 200 });
   assert.equal(r.data.sides.destination, null);
   r = await phone('POST', '/v1/accounts/forget', { body: { account: sealedAccount }, expect: 200 });

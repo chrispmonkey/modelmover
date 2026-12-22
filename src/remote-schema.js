@@ -338,6 +338,8 @@ const MESSAGES = {
           libraryId: nullable(str(128)),
           libraries: { type: 'array', items: ref('library'), maxItems: 500, description: 'A lepoly destination’s libraries, when the computer has listed them.' },
           formats: { type: 'array', items: str(32), maxItems: 32, description: 'The formats the source can give.' },
+          accounts: obj({ source: nullable(str(64, { pattern: ACCOUNT_ID })), destination: nullable(str(64, { pattern: ACCOUNT_ID })) }, ['source', 'destination'], { description: 'Which account each side uses (ids, as in GET /v1/accounts). Added in this version: optional.' }),
+          summary: str(300, { description: 'What the route does, in one line ("A copy, not a move: …"). Added in this version: optional.' }),
         },
         ['kind', 'source', 'destination', 'libraryId', 'libraries', 'formats'],
       ),
@@ -427,7 +429,8 @@ const MESSAGES = {
     keychain: obj({ available: { type: 'boolean' } }),
     sides: obj({ source: nullable(str(64)), destination: nullable(str(64)) }),
     platforms: { type: 'array', items: ref('platformForm'), maxItems: 100 },
-  }),
+    recentRoutes: { type: 'array', items: obj({ source: str(64, { pattern: ACCOUNT_ID }), destination: str(64, { pattern: ACCOUNT_ID }) }, ['source', 'destination'], { additionalProperties: false }), maxItems: 5, description: 'Routes used lately on this computer, newest first, other than the one in use. Added in this version: optional.' },
+  }, ['accounts', 'keychain', 'sides', 'platforms']),
   accountResultResponse: obj({
     ok: { type: 'boolean' },
     account: nullable(str(64)),
@@ -438,7 +441,8 @@ const MESSAGES = {
     keychain: obj({ available: { type: 'boolean' } }),
     sides: obj({ source: nullable(str(64)), destination: nullable(str(64)) }),
     platforms: { type: 'array', items: ref('platformForm'), maxItems: 100 },
-  }),
+    recentRoutes: { type: 'array', items: obj({ source: str(64, { pattern: ACCOUNT_ID }), destination: str(64, { pattern: ACCOUNT_ID }) }, ['source', 'destination'], { additionalProperties: false }), maxItems: 5, description: 'Routes used lately on this computer, newest first, other than the one in use. Added in this version: optional.' },
+  }, ['ok', 'account', 'error', 'errors', 'help', 'accounts', 'keychain', 'sides', 'platforms']),
   accountAddRequest: obj(
     { provider: str(32, { pattern: '^[a-z0-9]+$' }), credentials: ref('credentials'), sealed: ref('sealedEnvelope'), label: str(80), remember: { type: 'boolean', description: 'Keep it in the computer’s keychain.' } },
     ['provider'],

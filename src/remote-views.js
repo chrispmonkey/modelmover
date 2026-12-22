@@ -194,6 +194,11 @@ export function projectAccounts(list) {
     keychain: { available: Boolean(list?.keychain?.available) },
     sides: { source: accounts.find((a) => a.connected.includes('source'))?.id ?? null, destination: accounts.find((a) => a.connected.includes('destination'))?.id ?? null },
     platforms: platformsList(),
+    // The routes used lately on this computer (account ids), newest first, other than the one in use.
+    recentRoutes: (list?.recentRoutes ?? [])
+      .filter((r) => accounts.some((a) => a.id === r?.source) && accounts.some((a) => a.id === r?.destination))
+      .slice(0, 5)
+      .map((r) => ({ source: text(r.source, 64), destination: text(r.destination, 64) })),
   };
 }
 

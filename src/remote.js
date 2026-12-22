@@ -52,6 +52,7 @@ import { openZipEntry } from './viewer.js';
 export const DEFAULT_REMOTE_PORT = 47470;
 export const OFFER_TTL_MS = 2 * 60 * 1000;
 export const MAX_DEVICES = 20;
+const accountIdOrNull = (id) => (typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : null);
 const MAX_BODY = 16 * 1024;
 const WRONG_CODES_PER_OFFER = 3;
 // Sliding windows: [limit, window in ms].
@@ -968,6 +969,9 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
             libraryId: s.pair.libraryId ?? null,
             libraries: (s.pair.libraries ?? []).slice(0, 500).map((l) => ({ id: text(l.id, 128), name: text(l.name, 200) })),
             formats: (s.pair.formats ?? []).slice(0, 32).map((f) => text(f, 32)),
+            // Which account each side uses (ids only) and what the route does, for the route picker.
+            accounts: { source: accountIdOrNull(s.pair.accounts?.source), destination: accountIdOrNull(s.pair.accounts?.destination) },
+            summary: text(s.pair.summary, 300),
           }
         : null;
       return [200, { protocol: PROTOCOL, computer: { id: store.computerId(), name }, device: { id: device.id, name: device.name, scopes: scopesOf(device) }, pair, busy: Boolean(s.busy), run: projectRun(s.run, platformsNow()) }];

@@ -24,6 +24,7 @@ import { MatchVerdicts } from './state.js';
 import { canLook, findCopies, findCopy, lookAtDestination, pairKey } from './detect.js';
 import { DISCLOSURE, DownloadWindow, cannotSwitch, changesCsv, readCredits, switchPlan } from './download-window.js';
 import { createRemote, remoteRoutes, unavailableRoutes } from './remote.js';
+import { RecentRoutes, routeSummary } from './recent-routes.js';
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.hdr': 'application/octet-stream' };
@@ -167,6 +168,8 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
   const listeners = new Set();
   outDir ??= defaultOutDir();
   const stateDir = outDir;
+  // The routes used lately, for the desktop's and the phone's route pickers.
+  const recentRoutes = new RecentRoutes(stateDir ? join(stateDir, 'recent-routes.json') : null);
   recordsDir = resolve(recordsDir ?? outDir);
   const verdicts = new MatchVerdicts(recordsDir);
 
@@ -895,6 +898,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     const saving = body.remember === true || (kc.saved.has(account.id) && Object.keys(typed).length > 0);
     const remembered = saving ? await rememberAccount(account.id) : null;
     if (id === 'sketchfab') autoRestore();
+    if (sides.source?.accountId && sides.destination?.accountId) recentRoutes.note(sides.source.accountId, sides.destination.accountId);
     return { ok: true, account: account.id, session: publicSession(), ...(remembered ? { remembered } : {}) };
   }
 
@@ -1569,7 +1573,8 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     // dates only, never a value. ----
     'GET /api/accounts': async () => {
       await refreshSaved();
-      return { accounts: [...accounts.values()].map(publicAccount), keychain: publicKeychain() };
+      const current = sides.source?.accountId && sides.destination?.accountId ? { source: sides.source.accountId, destination: sides.destination.accountId } : null;
+      return { accounts: [...accounts.values()].map(publicAccount), keychain: publicKeychain(), recentRoutes: recentRoutes.list({ exists: (id) => accounts.has(id), current }) };
     },
     // Uses an account as the source or the destination: a connect without typing anything.
     'POST /api/accounts/use': async (body) => {
@@ -2178,6 +2183,8 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
               libraryId: sides.destination.id === 'lepoly' ? sides.destination.options?.libraryId ?? sides.destination.provider.libraryId ?? null : null,
               libraries: sides.destination.id === 'lepoly' ? (sides.destination.libraries ?? []).map((l) => ({ id: l.id, name: l.name })) : [],
               formats: kind === 'migrator' ? Object.keys(FORMATS) : sides.source.provider.capabilities.formats?.out ?? [],
+              accounts: { source: sides.source.accountId ?? null, destination: sides.destination.accountId ?? null },
+              summary: routeSummary(PROVIDERS[sides.source.id].name, sides.source.id),
             }
           : null,
         busy: busy(),

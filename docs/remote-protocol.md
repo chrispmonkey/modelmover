@@ -245,7 +245,9 @@ Nothing about the computer, its accounts or its copies. Use it to check the addr
     "destination": { "provider": "s3", "name": "S3-compatible storage" },
     "libraryId": null,
     "libraries": [],
-    "formats": ["original"]
+    "formats": ["original"],
+    "accounts": { "source": "acct-…", "destination": "acct-…" },
+    "summary": "A copy, not a move: nothing on Local folder is deleted, changed or unpublished."
   },
   "busy": false,
   "run": null
@@ -257,6 +259,9 @@ Nothing about the computer, its accounts or its copies. Use it to check the addr
   for any other pair. `source` and `destination` are platforms by id and display name only.
 - `libraries` (a lepoly destination) are the libraries the computer has listed, `libraryId` the one
   chosen there; `formats` the formats the source can give.
+- `accounts` names which account each side uses (ids, as in `GET /v1/accounts`, readable without the
+  `accounts` scope so a phone can tell when the route changed), and `summary` is the Route step's one
+  line about what the route does. Both are optional: older computers leave them out.
 - `run` is the current or last run (`run` schema, below), or `null`.
 
 ### `GET /v1/catalog`
@@ -564,6 +569,7 @@ form asks for:
                   "canSave": true, "canSource": true, "canDestination": true, "models": 120, "changeable": true } ],
   "keychain": { "available": true },
   "sides": { "source": "acct-…", "destination": "acct-3f9a1c2b4d5e" },
+  "recentRoutes": [ { "source": "acct-…", "destination": "acct-…" } ],
   "platforms": [ { "provider": "lepoly", "name": "lepoly", "summary": "…", "canSource": true, "canDestination": true, "fromPhone": true,
                    "fields": [ { "name": "key", "label": "API key", "secret": true, "required": true, "pattern": "^lp_\\S+$", "problem": "A lepoly API key starts with lp_. …", "placeholder": "lp_…" } ],
                    "steps": [ { "text": "…", "link": { "url": "https://…", "label": "…" } } ], "scope": "…", "help": "connect-lepoly" } ] }
@@ -572,6 +578,9 @@ form asks for:
 Never a key, a key's value or length, an environment variable's name, or a folder: `who` is `null`
 for folder accounts (`local`, `fab`); `changeable` is false for them and for accounts read from the
 computer's environment. `platforms[].fromPhone` is false for folders: they are added on the computer only.
+`recentRoutes` are the routes used lately on this computer (from the app, the command line's app
+session or a phone), newest first, five at most, other than the one in use, and only those whose two
+accounts are still here (optional: older computers leave it out). `POST /v1/accounts/route` uses one.
 
 Actions, each answering `accountResultResponse`: `{ "ok": true|false, "account": "<id>"|null, "error":
 "…"|null, "errors": { "<field or side>": "…" }|null, "help": "<help slug>"|null }` plus the list as it
