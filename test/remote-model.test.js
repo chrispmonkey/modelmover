@@ -119,7 +119,7 @@ test('a catalog item’s id opens its details: metadata, files, thumbnails as re
   assert.deepEqual(d.files, [{ format: 'glb', sizeBytes: 120, name: 'chair.glb' }]);
   assert.deepEqual(d.thumbnails, []);
   assert.deepEqual(d.copy, { status: 'not-copied', url: null, copiedAt: null, quality: null, markedByHand: false, error: null });
-  assert.deepEqual(d.viewable, [{ id: 'original', label: 'Original', detail: 'In the source folder', format: 'glb', sizeBytes: 120, onComputer: true, version: null, url: `/v1/model/file?id=${q(ids.Chair)}&file=original` }]);
+  assert.deepEqual(d.viewable, [{ id: 'original', label: 'Original', detail: 'In the source folder', format: 'glb', sizeBytes: 120, onComputer: true, version: null, url: `/v1/model/file?id=${q(ids.Chair)}&file=original`, scene: null }]);
 
   d = (await phone('GET', `/v1/model?id=${q(ids.Table)}`, { expect: 200 })).data.model;
   assert.deepEqual(d.thumbnails, [{ size: 'small', url: `/v1/model/thumbnail?id=${q(ids.Table)}` }]);

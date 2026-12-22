@@ -41,6 +41,7 @@ import { Readable } from 'node:stream';
 import { createServer } from 'node:https';
 import { hostname, networkInterfaces } from 'node:os';
 import { extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { X509Certificate } from 'node:crypto';
 import { selfSignedCertificate, pinOfPem } from './x509.js';
 import { deriveKeys, isPublicKey, newKeyPair, open as openEnvelope } from './remote-envelope.js';
@@ -48,6 +49,7 @@ import { projectAccountResult, projectAccounts, projectCheck, projectDryRun, pro
 import { ENDPOINTS, ENVELOPE_ALG, ERRORS, PROTOCOL, PROTOCOLS, SCHEMAS, URI_SCHEME } from './remote-schema.js';
 import { schemaProblems } from './json-schema.js';
 import { openZipEntry } from './viewer.js';
+import { SCENE_FORMAT, fromSketchfabOptions } from '../web/sketchfab-scene.js';
 
 export const DEFAULT_REMOTE_PORT = 47470;
 export const OFFER_TTL_MS = 2 * 60 * 1000;
@@ -462,6 +464,10 @@ export const projectModel = (m) => ({
 export const MAX_MODEL_FILE_BYTES = 200 * 1024 * 1024;
 /** Largest thumbnail the phone is sent (GET /v1/model/thumbnail): 10 MB. */
 export const MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024;
+/** The scene@1 HDRI presets (web/env/, the computer viewer's files), for GET /v1/env: these three only, by name. */
+const ENV_FILES = { 'hdri-studio': 'studio_small_09_1k.hdr', 'hdri-overcast': 'kloofendal_overcast_puresky_1k.hdr', 'hdri-interior': 'lebombo_1k.hdr' };
+/** Largest lighting environment the phone is sent (GET /v1/env): 4 MB. */
+export const MAX_ENV_BYTES = 4 * 1024 * 1024;
 // A catalog id is looked up among the source's models, never used as a path; it only has to be text.
 const MODEL_ID = /^[^\u0000-\u001f\u007f]{1,256}$/;
 const FILE_ID = /^[a-z-]{1,32}$/;
@@ -484,6 +490,8 @@ export function projectDetail(d, id) {
     onComputer: Boolean(v.onComputer),
     version: Number.isInteger(v.version) && v.version > 0 ? v.version : null,
     url: `/v1/model/file?id=${q(id)}&file=${q(v.id)}`,
+    // Only the Sketchfab original: the file the computer's viewer draws with Sketchfab's settings.
+    scene: v.scene === true ? `/v1/model/scene?id=${q(id)}&file=${q(v.id)}` : null,
   }));
   const copy = d.copy ?? {};
   return {
@@ -523,6 +531,57 @@ export function projectDetail(d, id) {
       viewable,
     },
   };
+}
+
+/** Largest scene the phone is sent (GET /v1/model/scene), as JSON: 256 KiB. A bigger one is left out, with a reason. */
+export const MAX_SCENE_BYTES = 256 * 1024;
+// A link of any scheme (https://, file://, data-less schemes alike) or a scheme-relative //host.
+const LINK = /[a-z][a-z0-9+.-]*:\/\/|^\s*\/\//i;
+
+/** `value` with every string that is a link, or that `secret` flags, left out (from arrays as well as objects). */
+function withoutLinks(value, secret) {
+  if (typeof value === 'string') return LINK.test(value) || secret(value) ? undefined : value;
+  if (Array.isArray(value)) return value.map((v) => withoutLinks(v, secret)).filter((v) => v !== undefined);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      const kept = withoutLinks(v, secret);
+      if (kept !== undefined) out[k] = kept;
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * What GET /v1/model/scene answers (SCHEMAS.sceneResponse), from the app's bridge.modelScene(): the
+ * model's Sketchfab settings turned into a modelmover/scene@1 look here, with fromSketchfabOptions (the
+ * computer's viewer turns them with the same function). Sketchfab's own ids go (source.uid, the
+ * environment's uid), so does any string that is a link or holds a key (`secret(text)` says), and a
+ * material left without its name. Never throws: what can't be sent is scene: null with a reason.
+ */
+export function projectScene(found, { secret = () => false, maxBytes = MAX_SCENE_BYTES } = {}) {
+  const none = found?.none === true;
+  if (!found?.options) {
+    const reason = none || found?.reason === 'none' ? 'Sketchfab has no settings for this model.' : text(found?.reason || 'Sketchfab didn’t send this model’s settings.', 500);
+    return { scene: null, reason, none };
+  }
+  let scene;
+  try {
+    scene = fromSketchfabOptions(found.options);
+    if (scene?.format !== SCENE_FORMAT) throw new Error('not a scene');
+  } catch {
+    return { scene: null, reason: 'Sketchfab’s settings for this model couldn’t be read.', none: false };
+  }
+  scene.source = { kind: 'sketchfab' };
+  if (scene.extras?.sketchfab) delete scene.extras.sketchfab.environmentUid;
+  scene = withoutLinks(scene, secret);
+  if (Array.isArray(scene.materials)) {
+    scene.materials = scene.materials.filter((m) => typeof m?.name === 'string' && m.name);
+    if (!scene.materials.length) delete scene.materials;
+  }
+  if (Buffer.byteLength(JSON.stringify(scene)) > maxBytes) return { scene: null, reason: 'This model’s Sketchfab settings are too large to send to the phone.', none: false };
+  return { scene, reason: null, none: false };
 }
 
 /**
@@ -1001,6 +1060,14 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
       if (!detail) throw new RemoteError('NOT_FOUND', 'No model of the source has that id. List them again with GET /v1/catalog.');
       return [200, projectDetail(detail, id)];
     },
+    'GET /v1/model/scene': async ({ url }) => {
+      const id = modelId(url);
+      const fileId = url.searchParams.get('file') ?? '';
+      if (!FILE_ID.test(fileId)) throw new RemoteError('BAD_REQUEST', 'Send one of the model’s viewable file ids: ?file=<id>.');
+      if (!bridge.modelScene) throw new RemoteError('NOT_FOUND', 'This file has no Sketchfab settings.');
+      const found = await fromApp(() => bridge.modelScene(id, fileId));
+      return [200, projectScene(found, { secret: (s) => scrub(s) !== s })];
+    },
     'POST /v1/copy/verify': async ({ device, ip }) => {
       if (!bridge?.status?.()?.pair) throw new RemoteError('NOT_CONNECTED', 'Nothing is connected on the computer.');
       const result = projectVerify(await bridge.verify());
@@ -1312,6 +1379,12 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
       const type = MODEL_EXT[extname(file.path ?? '').toLowerCase()];
       if (!type) throw new RemoteError('NOT_VIEWABLE', 'The viewer opens GLB and glTF only.');
       return sendLocal(req, res, { path: file.path, type, cap: maxFileBytes, ranges: true, what: 'This file' });
+    },
+    'GET /v1/env': async ({ url, req, res }) => {
+      const preset = url.searchParams.get('preset') ?? '';
+      const file = Object.hasOwn(ENV_FILES, preset) ? ENV_FILES[preset] : null;
+      if (!file) throw new RemoteError('BAD_REQUEST', `preset is one of ${Object.keys(ENV_FILES).join(', ')}.`);
+      return sendLocal(req, res, { path: fileURLToPath(new URL(`../web/env/${file}`, import.meta.url)), type: 'image/vnd.radiance', cap: MAX_ENV_BYTES, ranges: false, what: 'The lighting environment' });
     },
     'GET /v1/model/thumbnail': async ({ url, req, res }) => {
       const id = modelId(url);

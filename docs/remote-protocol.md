@@ -184,6 +184,8 @@ with another method is `405 METHOD_NOT_ALLOWED` with an `Allow` header. Request 
 | `GET /v1/model?id=` | yes | — | `200 modelDetailResponse` |
 | `GET /v1/model/file?id=&file=` | yes | — | `200` / `206` / `304` model bytes |
 | `GET /v1/model/thumbnail?id=&size=` | yes | — | `200` / `304` image bytes |
+| `GET /v1/model/scene?id=&file=` | yes | — | `200 sceneResponse` |
+| `GET /v1/env?preset=` | yes | — | `200` / `304` HDR image bytes |
 | `GET /v1/events` | yes | — | `200 text/event-stream` (§5) |
 | `POST /v1/unpair` | yes | `emptyRequest` (or no body) | `200 unpairResponse` |
 | `POST /v1/copy/retry` | yes | `copyRetryRequest` | `200 controlResponse` |
@@ -355,8 +357,8 @@ NOT_CONNECTED` without a pair. The source's list is the one `GET /v1/catalog` la
   "switchable": false, "noSwitch": null,
   "copy": { "status": "copied", "url": "https://lepoly.com/…", "copiedAt": "2026-12-21T09:58:00.000Z", "quality": null, "markedByHand": false, "error": null },
   "viewable": [
-    { "id": "original", "label": "Original", "detail": "In the source folder", "format": "glb", "sizeBytes": 80, "onComputer": true, "version": null, "url": "/v1/model/file?id=table&file=original" },
-    { "id": "copy", "label": "On lepoly v3", "detail": "The copy, its current version", "format": "glb", "sizeBytes": null, "onComputer": false, "version": 3, "url": "/v1/model/file?id=table&file=copy" }
+    { "id": "original", "label": "Original", "detail": "In the source folder", "format": "glb", "sizeBytes": 80, "onComputer": true, "version": null, "url": "/v1/model/file?id=table&file=original", "scene": null },
+    { "id": "copy", "label": "On lepoly v3", "detail": "The copy, its current version", "format": "glb", "sizeBytes": null, "onComputer": false, "version": 3, "url": "/v1/model/file?id=table&file=copy", "scene": null }
   ] } }
 ```
 
@@ -387,6 +389,10 @@ NOT_CONNECTED` without a pair. The source's list is the one `GET /v1/catalog` la
 
   `version` is the lepoly version number when lepoly says it (the label is `On lepoly` without one).
   `sizeBytes` is `null` when only lepoly knows it. `url` is the file's path on this remote.
+  `scene` is the path of the file's own look (`GET /v1/model/scene`), for exactly the files the
+  computer's viewer draws with one: the `Sketchfab original` of Sketchfab → lepoly. It is `null` for
+  every other file (lepoly's copies are drawn with the normal look). Added in this version: a computer
+  that predates it leaves `scene` out; treat that as `null`.
 
 ### `GET /v1/model/file?id=<catalog id>&file=<viewable id>`
 
@@ -430,6 +436,72 @@ picked exactly as the computer's viewer picks it, streamed (never read whole). H
   was moved away), `409 NOT_ON_COMPUTER`, `409 EXPORT_NOT_READY`, `413 TOO_LARGE`, `415
   NOT_VIEWABLE`, `416 RANGE_NOT_SATISFIABLE`, `502 BAD_GATEWAY` (lepoly or its storage failed).
   Error answers are JSON (`errorResponse`).
+
+### `GET /v1/model/scene?id=<catalog id>&file=<viewable id>`
+
+The look the computer's viewer draws a file with: the model's Sketchfab viewer settings ("Sketchfab
+settings": camera, light, effects, colour, background, a few material changes), already turned into
+the viewer's scene format, `modelmover/scene@1` (`docs/viewer-scene.md`), on the computer, by the
+same `fromSketchfabOptions()` its own viewer uses. Ask for it with a `viewable[].scene` path; the
+file itself still comes from `GET /v1/model/file`. Read-only: every paired phone may ask.
+
+```json
+{ "scene": { "format": "modelmover/scene@1", "source": { "kind": "sketchfab" },
+             "camera": { "fov": 45, "position": [0, 1.2, 3], "target": [0, 0.4, 0] },
+             "environment": { "preset": "hdri-studio", "rotation": 90, "intensity": 1.2 },
+             "lights": [ … ], "effects": { … }, "colour": { … }, "materials": [ … ] },
+  "reason": null, "none": false }
+```
+
+Always `200` once the model and file are good, as on the computer: when there is no look,
+`scene` is `null` and `reason` says why, in the computer viewer's words. Draw the normal look then,
+with the reason as a small note unless `none` is `true`.
+
+| `scene` | `reason` | `none` |
+|---|---|---|
+| the look | `null` | `false` |
+| `null` | `Sketchfab has no settings for this model.` | `true`: show no note |
+| `null` | `Sketchfab is not connected.` | `false` |
+| `null` | `Sketchfab didn’t send this model’s settings.` (it failed, or took over 8 s) | `false` |
+| `null` | `Sketchfab’s settings for this model couldn’t be read.` (they didn't convert) | `false` |
+| `null` | `This model’s Sketchfab settings are too large to send to the phone.` | `false` |
+
+- **One read of Sketchfab for both.** The computer asks Sketchfab once per model per 10 minutes and
+  keeps the answer (settings, "none" or a failure alike) for its own viewer and the phone: a phone
+  asking again within that time costs Sketchfab nothing. "Not connected" isn't kept.
+- **What reaches the phone.** Only the scene: never Sketchfab's own answer, a key or a link. Before it
+  is sent the computer leaves out `source.uid` (Sketchfab's model id; `source` stays as
+  `{ "kind": "sketchfab" }`) and `extras.sketchfab.environmentUid` (Sketchfab's HDRI id), then every
+  string, anywhere in the scene, that is a link (`scheme://…` or `//host…`) or holds a key the
+  computer has; a material left without its name goes too. What stays: `format`, `source.kind`,
+  `camera`, `background`, `ground`, `environment`, `lights`, `effects`, `colour`, `shading`,
+  `wireframe`, `model.orientation`, `materials` (by name: factors, colours, alpha, `textured`) and
+  the rest of `extras.sketchfab` (notes the viewer never reads: lights skipped, the AO radius, the
+  environment's light strength). Everything the scene names is either a number, a colour, a material
+  name or a preset: nothing in it needs a download from Sketchfab (its textures stay the file's own).
+- **Cap: 256 KiB** of JSON. A bigger scene is `scene: null` with a reason, not an error.
+- Errors: `400 BAD_REQUEST` (no or bad `id` / `file`), `404 NOT_FOUND` (no such model, or this file
+  has no scene: its `scene` is `null`), `409 NOT_CONNECTED` without a pair.
+
+### `GET /v1/env?preset=hdri-studio|hdri-overcast|hdri-interior`
+
+A scene's `environment.preset` names one of the viewer's lighting environments. The procedural ones
+(`room`, `studio`, `contrast`, `outdoor`, `overcast`, `sunset`) the phone makes itself, as the
+computer's viewer does; the three photographed ones (`hdri-…`) are files that ship with the app, and
+this sends them, so the phone lights a model as the computer does. A Sketchfab scene with an
+environment always names `hdri-studio` (Sketchfab's own HDRI can't be matched; this one stands in).
+
+| preset | file | size |
+|---|---|---|
+| `hdri-studio` | `studio_small_09_1k.hdr` | 1.6 MB |
+| `hdri-overcast` | `kloofendal_overcast_puresky_1k.hdr` | 1.2 MB |
+| `hdri-interior` | `lebombo_1k.hdr` | 1.5 MB |
+
+Radiance HDR (`image/vnd.radiance`), 1k, CC0 (Poly Haven). Only these three names: there is no path
+or file name in the request. Headers as for a model file on the computer (`Content-Length`, `ETag`,
+`Last-Modified`, `Cache-Control: private, no-cache`, `X-Content-Type-Options: nosniff`); no ranges.
+`If-None-Match` answers `304`: the files change only with an update of the app, so keep them. **Cap:
+4 MB** (`413 TOO_LARGE`). `400 BAD_REQUEST` for any other preset.
 
 ### `GET /v1/model/thumbnail?id=<catalog id>&size=small|large`
 

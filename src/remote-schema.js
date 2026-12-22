@@ -243,6 +243,7 @@ const DEFS = {
       onComputer: { type: 'boolean', description: 'On this computer (else streamed from lepoly through it). A Sketchfab original that is not is listed, and answers NOT_ON_COMPUTER.' },
       version: nullable({ type: 'integer', minimum: 1, description: 'The lepoly version number, for one in lepoly.' }),
       url: str(600, { pattern: '^/v1/model/file\\?', description: 'Its GET /v1/model/file path and query, on this remote.' }),
+      scene: nullable(str(600, { pattern: '^/v1/model/scene\\?', description: 'Its GET /v1/model/scene path and query: the look the computer’s viewer draws this file with (the Sketchfab original’s Sketchfab settings); null for every other file. Added in this version: optional, so a phone also accepts computers that predate it.' })),
     },
     ['id', 'label', 'detail', 'format', 'sizeBytes', 'onComputer', 'version', 'url'],
   ),
@@ -367,6 +368,16 @@ const MESSAGES = {
   controlResponse: obj({ run: nullable(ref('run')) }),
   runsResponse: obj({ runs: { type: 'array', items: ref('run'), maxItems: 20, description: 'Newest first.' } }),
   modelDetailResponse: obj({ model: ref('modelDetail') }),
+  sceneResponse: obj({
+    scene: nullable({
+      type: 'object',
+      properties: { format: { type: 'string', const: 'modelmover/scene@1' } },
+      required: ['format'],
+      description: 'The look, in the computer viewer’s format (docs/viewer-scene.md). No link, key or Sketchfab id is in it.',
+    }),
+    reason: nullable(str(500, { description: 'Why there is no scene, in plain words; null with one.' })),
+    none: { type: 'boolean', description: 'Sketchfab has no settings for this model: draw the normal look without a note.' },
+  }),
   copyRetryRequest: obj({ ids: { type: 'array', items: str(256, { minLength: 1 }), minItems: 1, maxItems: 5000, description: 'Without ids: every failed item.' } }, [], { additionalProperties: false }),
   copyPracticeRequest: obj({ ids: { type: 'array', items: str(256, { minLength: 1 }), minItems: 1, maxItems: 5000 }, options: ref('copyOptions') }, ['ids'], { additionalProperties: false }),
   practiceResponse: obj({
@@ -556,6 +567,8 @@ export const ENDPOINTS = [
   { method: 'POST', path: '/v1/accounts/disconnect', auth: true, scope: 'accounts', request: 'disconnectRequest', response: 'accountResultResponse', status: 200 },
   { method: 'GET', path: '/v1/model', auth: true, request: null, response: 'modelDetailResponse', status: 200, query: { id: 'a catalog model’s id (required)' } },
   { method: 'GET', path: '/v1/model/file', auth: true, request: null, response: null, status: 200, binary: 'model/gltf-binary or model/gltf+json; Range, ETag', query: { id: 'a catalog model’s id (required)', file: 'a viewable file’s id (required)' } },
+  { method: 'GET', path: '/v1/model/scene', auth: true, request: null, response: 'sceneResponse', status: 200, query: { id: 'a catalog model’s id (required)', file: 'a viewable file’s id whose scene is not null (required)' } },
+  { method: 'GET', path: '/v1/env', auth: true, request: null, response: null, status: 200, binary: 'image/vnd.radiance (a Radiance .hdr); ETag', query: { preset: 'hdri-studio, hdri-overcast or hdri-interior (required)' } },
   { method: 'GET', path: '/v1/model/thumbnail', auth: true, request: null, response: null, status: 200, binary: 'image/png, image/jpeg, image/webp or image/gif', query: { id: 'a catalog model’s id (required)', size: 'small (default) or large' } },
   { method: 'GET', path: '/v1/events', auth: true, request: null, response: null, status: 200, events: { hello: 'helloEvent', run: 'runEvent', items: 'itemsEvent', revoked: 'revokedEvent' } },
   { method: 'POST', path: '/v1/unpair', auth: true, request: 'emptyRequest', response: 'unpairResponse', status: 200 },

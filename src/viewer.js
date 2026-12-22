@@ -282,11 +282,38 @@ export async function lepolyLink(lepoly, assetId, versionWanted) {
 }
 
 /**
+ * A model's Sketchfab viewer settings, as the computer's viewer and the phone remote both read them:
+ * lookup(uid) → { options } | { options: null, reason, none }. Never throws. One Sketchfab call per
+ * model per 10 minutes (an answer, a refusal or a failure alike); "not connected" isn't kept.
+ * `get()` returns { session } as for createViewerRoutes.
+ */
+export function sketchfabScenes({ get, now = () => Date.now() }) {
+  const kept = new Map(); // uid → { at, body }
+  return async function lookup(uid) {
+    const hit = kept.get(uid);
+    if (hit && hit.at > now() - 600_000) return hit.body;
+    const { session } = get();
+    if (!session.sketchfab) return { options: null, reason: 'Sketchfab is not connected.' };
+    let body;
+    try {
+      const options = await session.sketchfab.viewerOptions(uid, { signal: AbortSignal.timeout(8000) });
+      body = options ? { options } : { options: null, reason: 'none', none: true };
+    } catch (error) {
+      const why = error instanceof ApiError && error.status === 404 ? 'Sketchfab has no settings for this model.' : 'Sketchfab didn’t send this model’s settings.';
+      body = { options: null, reason: why, none: error instanceof ApiError && error.status === 404 };
+    }
+    kept.set(uid, { at: now(), body });
+    return body;
+  };
+}
+
+/**
  * The viewer's routes. `get()` returns { session, migrator, lepoly }: the server's live state (lepoly:
  * the lepoly client of whatever is connected, the move's or a lepoly source or destination).
+ * `scenes` is the Sketchfab settings lookup (sketchfabScenes), shared with the phone remote.
  * Resolves true when it answered the request.
  */
-export function createViewerRoutes({ get }) {
+export function createViewerRoutes({ get, scenes = sketchfabScenes({ get }) }) {
   const inflight = new Map(); // uid → Promise: one Sketchfab download per model at a time
 
   function fail(res, error) {
@@ -447,25 +474,9 @@ export function createViewerRoutes({ get }) {
     body.pipe(res);
   }
 
-  const scenes = new Map(); // uid → { at, body }: a model's Sketchfab settings, kept for 10 minutes
-
   /** Always answers 200: the viewer shows the default look, with a note, when settings can't be had. */
   async function viewSketchfabScene(res, uid) {
-    let body = scenes.get(uid)?.at > Date.now() - 600_000 ? scenes.get(uid).body : null;
-    if (!body) {
-      const { session } = get();
-      if (!session.sketchfab) body = { options: null, reason: 'Sketchfab is not connected.' };
-      else {
-        try {
-          const options = await session.sketchfab.viewerOptions(uid, { signal: AbortSignal.timeout(8000) });
-          body = options ? { options } : { options: null, reason: 'none', none: true };
-        } catch (error) {
-          const why = error instanceof ApiError && error.status === 404 ? 'Sketchfab has no settings for this model.' : 'Sketchfab didn’t send this model’s settings.';
-          body = { options: null, reason: why, none: error instanceof ApiError && error.status === 404 };
-        }
-        scenes.set(uid, { at: Date.now(), body });
-      }
-    }
+    const body = await scenes(uid);
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
     res.end(JSON.stringify(body));
   }

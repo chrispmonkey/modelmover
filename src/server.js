@@ -15,7 +15,7 @@ import { Transfer } from './transfer.js';
 import { ApiError } from './http.js';
 import { explainLimit, preflight, PRICING_URL } from './plans.js';
 import { optimizerAvailable } from './optimize.js';
-import { confined, createViewerRoutes, findThree, lepolyLink, localOriginal, serveVendor } from './viewer.js';
+import { confined, createViewerRoutes, findThree, lepolyLink, localOriginal, serveVendor, sketchfabScenes } from './viewer.js';
 import { PROVIDERS, createProvider, listProviders, supportedPairs, SketchfabProvider, LepolyProvider } from './providers/index.js';
 import { helpArticle, helpIndex } from './help.js';
 import { newAccountId } from './keychain.js';
@@ -1686,7 +1686,10 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     },
   };
 
-  const viewer = createViewerRoutes({ get: () => ({ session, migrator, lepoly: lepolyClient(), lepolyOf: (side) => (SIDES.includes(side) && sides[side]?.id === 'lepoly' ? sides[side].provider.client : null) }) });
+  const viewerState = () => ({ session, migrator, lepoly: lepolyClient(), lepolyOf: (side) => (SIDES.includes(side) && sides[side]?.id === 'lepoly' ? sides[side].provider.client : null) });
+  // A model's Sketchfab settings, read once per 10 minutes for the computer's viewer and the phone alike.
+  const sketchfabScene = sketchfabScenes({ get: viewerState });
+  const viewer = createViewerRoutes({ get: viewerState, scenes: sketchfabScene });
 
   function requireSession() {
     if (!session.sketchfab || !session.lepoly) throw new ApiError('app', 401, 'NOT_CONNECTED', 'Connect Sketchfab and lepoly first.');
@@ -1977,7 +1980,8 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
       const why = m.available ? null : cannotSwitch({ forSale: m.forSale, isPrivate: m.isPrivate, published: Boolean(m.publishedAt) });
       const viewable = [];
       const original = await localOriginal(migrator, m.uid);
-      if (original || m.available || entry) viewable.push({ id: 'original', label: 'Sketchfab original', detail: original ? 'On this computer' : 'Not on this computer yet: open it once in the app on the computer', format: 'glb', sizeBytes: original?.size ?? m.archives?.glb?.size ?? null, onComputer: Boolean(original), version: null });
+      // scene: the computer's viewer draws this one with the model's Sketchfab settings (view3d.js moveSources).
+      if (original || m.available || entry) viewable.push({ id: 'original', label: 'Sketchfab original', detail: original ? 'On this computer' : 'Not on this computer yet: open it once in the app on the computer', format: 'glb', sizeBytes: original?.size ?? m.archives?.glb?.size ?? null, onComputer: Boolean(original), version: null, scene: true });
       if (entry?.heldBack?.file && viewFormat(entry.heldBack.file) && (await confined(migrator.outDir, entry.heldBack.file))) {
         const f = await confined(migrator.outDir, entry.heldBack.file);
         viewable.push({ id: 'held-back', label: 'Full quality', detail: 'Kept on this computer', format: viewFormat(f.path), sizeBytes: f.size, onComputer: true, version: null });
@@ -2079,6 +2083,17 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
       copy: copyStatus(item, entry ? { url: entry.url, at: entry.transferredAt ?? null, quality: null, markedByHand: entry.markedByHand, state: entry.state === 'processing' ? 'processing' : entry.state === 'done' ? 'done' : null } : null),
       viewable,
     };
+  }
+
+  /**
+   * The Sketchfab settings of one viewable file, as the computer's viewer reads them: { options } or
+   * { options: null, reason, none } (sketchfabScenes). Throws NOT_FOUND for a file that has none.
+   */
+  async function remoteModelScene(id, fileId) {
+    const detail = await remoteModel(id);
+    if (!detail) throw new ApiError('app', 404, 'NOT_FOUND', 'No model of the source has that id.');
+    if (!detail.viewable.some((v) => v.id === fileId && v.scene)) throw new ApiError('app', 404, 'NOT_FOUND', 'This file has no Sketchfab settings.');
+    return sketchfabScene(String(id).toLowerCase());
   }
 
   /** The copy of a model in a local destination folder: { path, size }, or null. */
@@ -2221,6 +2236,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     model: (id) => remoteModel(id),
     modelFile: (id, fileId) => remoteModelFile(id, fileId),
     modelThumbnail: (id, size) => remoteModelThumbnail(id, size),
+    modelScene: (id, fileId) => remoteModelScene(id, fileId),
     verify: () => verify(),
     // The run's other controls, as the page has them.
     retry: (ids) => retry(ids ? { ids } : {}),
