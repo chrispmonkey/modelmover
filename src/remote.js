@@ -47,6 +47,7 @@ import { deriveKeys, isPublicKey, newKeyPair, open as openEnvelope } from './rem
 import { projectAccountResult, projectAccounts, projectCheck, projectDryRun, projectHelpArticle, projectHelpIndex, projectPlan, projectRestore, projectSwitchPlan, projectVerdict, projectWindow, FOLDER_PROVIDERS } from './remote-views.js';
 import { ENDPOINTS, ENVELOPE_ALG, ERRORS, PROTOCOL, PROTOCOLS, SCHEMAS, URI_SCHEME } from './remote-schema.js';
 import { schemaProblems } from './json-schema.js';
+import { openZipEntry } from './viewer.js';
 
 export const DEFAULT_REMOTE_PORT = 47470;
 export const OFFER_TTL_MS = 2 * 60 * 1000;
@@ -1178,6 +1179,7 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
       res.writeHead(304, { ...binaryHeaders(file.type), etag: tag });
       return res.end();
     }
+    if (file.packed) return sendLepolyPacked(res, file, tag);
     if (file.sizeBytes && file.sizeBytes > maxFileBytes) throw tooLarge(file.sizeBytes, maxFileBytes, 'This file');
     const asked = String(req.headers.range ?? '').trim();
     const forward = /^bytes=(\d+-\d*|-\d+)$/.test(asked) && (req.headers['if-range'] === undefined || req.headers['if-range'] === tag);
@@ -1222,6 +1224,50 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
       ...(up.status === 206 ? { 'content-range': up.headers.get('content-range') } : {}),
     });
     pipeCapped(up.body, res, maxFileBytes);
+  }
+
+  /**
+   * A lepoly original stored zipped ("name.glb.zip"), unpacked on the way: sent whole, without byte
+   * ranges or a length, since only the zip's sizes are known ahead.
+   */
+  async function sendLepolyPacked(res, file, tag) {
+    const controller = new AbortController();
+    res.on('close', () => !res.writableFinished && controller.abort());
+    let up;
+    try {
+      up = await fetchImpl(file.url, { signal: controller.signal });
+    } catch (error) {
+      if (controller.signal.aborted) return res.destroy();
+      throw new RemoteError('BAD_GATEWAY', `Could not reach lepoly’s storage (${error.cause?.code ?? error.message}).`);
+    }
+    if (!up.ok || !up.body) {
+      await up.body?.cancel().catch(() => {});
+      throw new RemoteError('BAD_GATEWAY', `lepoly’s storage refused the download (${up.status}).`);
+    }
+    const entry = await openZipEntry(Readable.fromWeb(up.body)).catch(() => null);
+    const inner = String(entry?.name ?? '').toLowerCase();
+    if (!entry || !(inner.endsWith('.glb') || inner.endsWith('.gltf'))) {
+      entry?.stream.destroy();
+      controller.abort();
+      throw new RemoteError('EXPORT_NOT_READY', 'lepoly’s copy of this version can’t be shown here. On the computer, open it in the lepoly tab and use Get GLB.');
+    }
+    if (entry.size && entry.size > maxFileBytes) {
+      entry.stream.destroy();
+      controller.abort();
+      throw tooLarge(entry.size, maxFileBytes, 'This file');
+    }
+    res.writeHead(200, { ...binaryHeaders(file.type), etag: tag, 'accept-ranges': 'none', ...(entry.size ? { 'x-expected-bytes': String(entry.size) } : {}) });
+    let sent = 0;
+    entry.stream.on('data', (chunk) => {
+      sent += chunk.length;
+      if (sent > maxFileBytes) {
+        entry.stream.destroy();
+        res.destroy();
+      }
+    });
+    entry.stream.on('error', () => res.destroy());
+    res.on('close', () => entry.stream.destroy());
+    entry.stream.pipe(res);
   }
 
   /** A thumbnail on the platform, through this computer: https only, an image type, 10 MB at most. */

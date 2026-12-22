@@ -153,6 +153,8 @@ export async function startFakes() {
         const file = url.searchParams.get('file');
         L.linkRequests.push(`${m[1]}:${file}`);
         if (m[1] === 'A1' && file === 'original') return json(200, { url: `${base}/store/chair.glb.zip`, fileName: 'chair.glb.zip', sizeBytes: null, expiresAt: new Date(Date.now() + 9e5).toISOString() });
+        // As lepoly answers for a GLB upload with no export made yet: the original is the GLB, zipped.
+        if (m[1] === 'A1' && file === 'glb') return json(409, { error: { code: 'EXPORT_NOT_READY', message: 'No GLB export yet.' } });
         if (m[1] === 'A2' && file === 'original') return json(404, { error: { code: 'FILE_UNAVAILABLE', message: 'The original was not kept.' } });
         if (m[1] === 'A2' && file === 'glb') return json(200, { url: `${base}/store/lamp.glb`, fileName: 'lamp.glb', sizeBytes: files.lampGlb.length, contentEncoding: 'br' });
         if (m[1] === 'A3' && file === 'original') return json(200, { url: `${base}/store/rock.stl`, fileName: 'rock.stl', sizeBytes: files.rockStl.length, contentEncoding: 'br' });

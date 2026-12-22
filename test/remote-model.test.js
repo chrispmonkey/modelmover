@@ -256,6 +256,15 @@ test('a lepoly source: “On lepoly” streamed through the computer (stored com
   assert.equal((await phone('GET', view.url, { headers: { 'if-none-match': r.headers.etag }, expect: 304 })).buffer.length, 0);
   assert.equal(r.text.includes(fakes.base), false);
 
+  // lepoly keeps an uploaded GLB as "chair.glb.zip": the phone gets the GLB inside, whole.
+  const chair = list.find((m) => m.name === 'Chair');
+  const c = (await phone('GET', `/v1/model?id=${q(chair.id)}`, { expect: 200 })).data.model;
+  r = await phone('GET', c.viewable.find((v) => v.id === 'original').url, { headers: { range: 'bytes=0-9' }, expect: 200 });
+  assert.equal(r.headers['content-type'], 'model/gltf-binary');
+  assert.equal(r.headers['accept-ranges'], 'none');
+  assert.equal(r.text, `glTF-chair-${'c'.repeat(200)}`);
+  assert.match(r.headers.etag, /^"lepoly-V1-original"$/);
+
   if (d.thumbnails.length) {
     r = await phone('GET', d.thumbnails[0].url);
     // The fakes' thumbnail is served without an image type: refused rather than sniffed.

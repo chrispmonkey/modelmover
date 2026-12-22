@@ -2102,10 +2102,14 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     const local = (f) => (f ? { kind: 'local', path: f.path, size: f.size, type: MODEL_TYPES[extname(f.path).toLowerCase()] } : null);
     const lepoly = async (client, assetId) => {
       const { link, kind, versionId } = await lepolyLink(client, assetId, 'current');
-      const name = link?.fileName ?? link?.url ?? '';
+      const name = String(link?.fileName ?? link?.url ?? '').replace(/[?#].*$/, '');
       if (!link?.url) throw new ApiError('lepoly', 502, 'NO_DOWNLOAD', 'lepoly gave no download link for this version.');
-      if (kind === 'original' && !viewFormat(String(name).replace(/[?#].*$/, ''))) throw new ApiError('lepoly', 409, 'EXPORT_NOT_READY', 'lepoly hasn’t made a GLB of this version yet. On the computer, open the model in the lepoly tab and use Get GLB on this version.');
-      return { kind: 'lepoly', url: link.url, sizeBytes: Number(link.sizeBytes) || null, type: MODEL_TYPES[`.${viewFormat(String(name).replace(/[?#].*$/, '')) ?? 'glb'}`], tag: `lepoly-${versionId}-${kind}` };
+      // lepoly keeps an uploaded GLB as "name.glb.zip": it is unpacked on the way to the phone, as the
+      // computer's own viewer does (viewer.js), so its unpacked size isn't known ahead.
+      const packed = kind === 'original' && /\.(glb|gltf)\.zip$/i.test(name);
+      const shown = packed ? name.replace(/\.zip$/i, '') : name;
+      if (kind === 'original' && !viewFormat(shown)) throw new ApiError('lepoly', 409, 'EXPORT_NOT_READY', 'lepoly hasn’t made a GLB of this version yet. On the computer, open the model in the lepoly tab and use Get GLB on this version.');
+      return { kind: 'lepoly', url: link.url, packed, sizeBytes: packed ? null : Number(link.sizeBytes) || null, type: MODEL_TYPES[`.${viewFormat(shown) ?? 'glb'}`], tag: `lepoly-${versionId}-${kind}` };
     };
     let found = null;
     if (detail.kind === 'migrator') {
