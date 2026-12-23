@@ -2384,6 +2384,20 @@ class Viewer {
     this.saveTimer = setTimeout(write, 300);
   }
 
+  /**
+   * Reads the saved looks again: your default look, this model's changes and each pane's changes over
+   * its own settings. For an embedder whose other view of the same model changed them (the phone app's
+   * model page after its full-screen viewer); the desktop has one viewer at a time and doesn't need it.
+   */
+  reloadSavedLooks() {
+    this.base = loadBase();
+    this.modelLook = loadModelLook(this.modelKey);
+    for (const slot of [this.a, this.b]) {
+      if (slot.paneScene) slot.paneScene.overrides = loadModelLook(slot.paneScene.key, PANE_STORE);
+    }
+    this.replaceSettings(this.composeSettings());
+  }
+
   /** Swaps the whole settings object (a scene came or went, a reset) and redraws everything from it. */
   replaceSettings(settings) {
     this.settings = settings;
