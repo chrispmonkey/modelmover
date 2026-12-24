@@ -32,7 +32,7 @@ Nothing on the source is deleted, changed or unpublished, unless you turn on the
 
 ## The desktop app
 
-Model Mover is also a desktop app for macOS, Windows and Linux: the same steps in its own window, with no terminal and no link to open. Install it from the [Releases page](https://github.com/chrispmonkey/modelmover/releases) once a desktop release is published. It keeps your remembered keys and its records of what was copied in the same places as the terminal version, so both know what the other copied. Closing its window while models are being copied asks first, and can keep copying from the menu bar or tray until the copy ends.
+Model Mover is also a desktop app for macOS, Windows and Linux: the same steps in its own window, with no terminal and no link to open. Install it from the [Releases page](https://github.com/chrispmonkey/modelmover/releases) once a desktop release is published. It keeps your remembered keys and its records of what was copied in the same places as the terminal version, so both know what the other copied. Closing its window while models are being copied asks first, and can keep copying from the menu bar or tray until the copy ends. The first time, it shows what your system may ask about, and why: see [Permissions in the desktop app](/help/desktop-permissions).
 
 ## Starting from the terminal
 

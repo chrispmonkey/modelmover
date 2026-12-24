@@ -33,6 +33,8 @@ test('Open Export Folder, Help and the links call their actions', () => {
   assert.deepEqual(calls.at(-1), ['openExportFolder']);
   items.find((i) => i.label === 'Model Mover Help').click();
   assert.deepEqual(calls.at(-1), ['showHelp']);
+  items.find((i) => i.label === 'Permissions and Setup…').click();
+  assert.deepEqual(calls.at(-1), ['showWelcome']);
   items.find((i) => i.label === 'Report a Problem').click();
   assert.deepEqual(calls.at(-1), ['openExternal', `${REPO_URL}/issues`]);
   assert.ok(items.some((i) => i.role === 'toggleDevTools'), 'devtools in development');

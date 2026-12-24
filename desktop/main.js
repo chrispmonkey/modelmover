@@ -17,6 +17,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startEngine } from './lib/engine.js';
+import { createSetup } from './lib/setup.js';
 import { menuTemplate } from './lib/menu.js';
 import { externalUrl, harden, permissionAllowed, requestAllowed, secureWebPreferences, withCsp } from './lib/security.js';
 
@@ -65,6 +66,7 @@ if (!app.requestSingleInstanceLock()) {
 // ---- state ---------------------------------------------------------------------------------------
 
 let engine = null;
+let setup = null;
 let win = null;
 let tray = null;
 let inBackground = false; // the window closed while models move: the app lives in the tray / menu bar
@@ -119,7 +121,8 @@ function createWindow() {
     log('renderer gone:', details.reason);
     if (details.reason !== 'clean-exit' && win) win.loadURL(`${engine.origin}/`);
   });
-  win.loadURL(`${engine.origin}/`);
+  // The first run starts on the setup page, until it is finished or skipped.
+  win.loadURL(`${engine.origin}${SMOKE || setup.seen() ? '/' : '/welcome'}`);
   return win;
 }
 
@@ -240,7 +243,14 @@ async function main() {
     ...(process.platform === 'linux' ? { iconPath: join(HERE, 'assets', 'icon.png') } : {}),
   });
 
-  engine = await startEngine({ packaged: app.isPackaged, keychain: !SMOKE, legacy: !SMOKE, log });
+  setup = createSetup({
+    file: join(app.getPath('userData'), 'setup.json'),
+    includeProtected: () => engine?.includeProtected(),
+    notify: sendNotification,
+    openSettings: (url) => (SMOKE ? Promise.resolve() : shell.openExternal(url)),
+  });
+  await setup.load();
+  engine = await startEngine({ packaged: app.isPackaged, keychain: !SMOKE, legacy: !SMOKE, askFirst: process.platform === 'darwin' && !setup.state().oldRecords, desktop: setup, log });
   log(`engine on ${engine.origin}`);
 
   // The window's own session: no other site's cookies, and the app's rules on every request.
@@ -280,6 +290,10 @@ function setMenu() {
       showWindow();
       win.loadURL(`${engine.origin}/help`);
     },
+    showWelcome: () => {
+      showWindow();
+      win.loadURL(`${engine.origin}/welcome`);
+    },
     checkForUpdates: updates ? () => updates.check(true) : null,
     about: () => aboutBox(),
     openExternal,
@@ -291,6 +305,25 @@ function setMenu() {
 app.on('web-contents-created', (_event, contents) => {
   harden(contents, { origin: () => engine?.origin ?? 'http://127.0.0.1:0', openExternal, newWindowOptions: () => ({ ...windowOptions(), show: true }) });
 });
+
+/**
+ * The setup page's test notification: the first one is when the system asks. Resolves with 'sent',
+ * 'refused', 'unsupported', or 'unknown' when the system says neither.
+ */
+function sendNotification() {
+  if (SMOKE || !Notification.isSupported()) return Promise.resolve('unsupported');
+  return new Promise((resolve) => {
+    const note = new Notification({ title: NAME, body: 'Notifications work. You’ll hear from Model Mover when a background copy ends.' });
+    const timer = setTimeout(() => resolve('unknown'), 4000);
+    const answer = (result) => {
+      clearTimeout(timer);
+      resolve(result);
+    };
+    note.once('show', () => answer('sent'));
+    note.once('failed', () => answer('refused'));
+    note.show();
+  });
+}
 
 async function openFolder(path) {
   await mkdir(path, { recursive: true }).catch(() => {});
@@ -332,7 +365,8 @@ async function startUpdates() {
   autoUpdater.logger = null;
   autoUpdater.on('error', (error) => log('update error:', error?.message ?? error));
   autoUpdater.on('update-downloaded', (info) => {
-    if (Notification.isSupported()) new Notification({ title: `${NAME} ${info.version} is ready`, body: 'It will be installed when you quit.' }).show();
+    // Not before the setup page has said what a notification is for: this one can come by itself.
+    if (setup.seen() && Notification.isSupported()) new Notification({ title: `${NAME} ${info.version} is ready`, body: 'It will be installed when you quit.' }).show();
   });
   const check = async (asked = false) => {
     try {
@@ -389,12 +423,21 @@ async function smoke(cspSeen) {
     mic !== 'granted' ? pass('the microphone is refused', mic) : fail('the microphone is refused', mic);
     const cookies = await appSession.cookies.get({ url: engine.origin });
     cookies.length === 1 && cookies[0].httpOnly ? pass('the session cookie is HttpOnly', cookies[0].name) : fail('the session cookie is HttpOnly', cookies.map((c) => c.name));
+    // Why cookie encryption can stay off: the secret is never written to disk.
+    cookies[0]?.session ? pass('the session cookie is not written to disk') : fail('the session cookie is not written to disk', cookies[0]);
     if (SHOT) {
       await new Promise((r) => setTimeout(r, 1500));
       const image = await win.webContents.capturePage();
       await mkdir(dirname(SHOT), { recursive: true });
       await writeFile(SHOT, image.toPNG());
       pass('screenshot', SHOT);
+    }
+    await win.loadURL(`${engine.origin}/welcome`);
+    const welcome = await run(`new Promise((done) => { const at = Date.now(); const look = () => { const n = document.querySelectorAll('.welcome-item').length; n || Date.now() - at > 8000 ? done({ n, title: document.querySelector('h1')?.textContent ?? '', focused: document.activeElement?.tagName }) : setTimeout(look, 100); }; look(); })`);
+    welcome.n >= 2 && welcome.focused === 'H1' ? pass('the setup page', welcome) : fail('the setup page', welcome);
+    if (SHOT) {
+      await new Promise((r) => setTimeout(r, 1000));
+      await writeFile(SHOT.replace(/\.png$/, '-welcome.png'), (await win.webContents.capturePage()).toPNG());
     }
   } catch (error) {
     fail('ran', String(error?.stack ?? error));

@@ -12,6 +12,7 @@ const DOCS = join(dirname(fileURLToPath(import.meta.url)), '..', 'docs');
 /** The articles, in reading order. `file` is relative to docs/. */
 export const ARTICLES = [
   { slug: 'getting-started', file: 'help/getting-started.md', group: 'Start here' },
+  { slug: 'desktop-permissions', file: 'help/desktop-permissions.md', group: 'Start here' },
   { slug: 'connect-sketchfab', file: 'help/connect-sketchfab.md', group: 'Connecting' },
   { slug: 'connect-lepoly', file: 'help/connect-lepoly.md', group: 'Connecting' },
   { slug: 'connect-local', file: 'help/connect-local.md', group: 'Connecting' },

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Christopher Price
 // The app menu, as a template for Menu.buildFromTemplate: the standard roles of each system, plus
-// Open Export Folder, Help, Check for Updates and About. No Electron import, so it can be tested.
+// Open Export Folder, Help, Permissions and Setup, Check for Updates and About. No Electron import, so it can be tested.
 
 export const REPO_URL = 'https://github.com/chrispmonkey/modelmover';
 
 /**
- * actions: { openExportFolder, openRecordsFolder, showHelp, checkForUpdates (or null when updates are
+ * actions: { openExportFolder, openRecordsFolder, showHelp, showWelcome, checkForUpdates (or null when updates are
  * off), about (Windows and Linux; macOS uses the standard About panel), openExternal }.
  */
 export function menuTemplate({ platform = process.platform, name = 'Model Mover', devTools = false, actions }) {
@@ -41,6 +41,7 @@ export function menuTemplate({ platform = process.platform, name = 'Model Mover'
       role: 'help',
       submenu: [
         { label: `${name} Help`, click: () => actions.showHelp() },
+        { label: 'Permissions and Setup…', click: () => actions.showWelcome() },
         { label: 'Report a Problem', click: () => actions.openExternal(`${REPO_URL}/issues`) },
         { label: 'Source Code', click: () => actions.openExternal(REPO_URL) },
         ...(mac ? [] : updates),

@@ -44,8 +44,15 @@ the comment at the top of `electron-builder.config.cjs`. `npm run icons` remakes
   browser (`shell.openExternal`, after checking the scheme, no credentials, not a local server);
   everything else is dropped. Requests: the app's origin and https images only.
 - Permissions: only full screen and clipboard writes, for the app's origin.
+- The setup page (`/welcome`) reaches the app through `/api/desktop` on the engine, behind the same
+  session cookie and origin checks as the rest: a fixed list of actions (`lib/setup.js`), no preload
+  and no IPC.
 - Fuses: RunAsNode, NODE_OPTIONS and --inspect off; app only from ASAR, with integrity validation;
-  cookie encryption on.
+  cookie encryption off (see below).
+- Cookie encryption is off so that macOS keeps no `Model Mover Safe Storage` keychain item and never
+  asks about it. The cost: cookies the window writes to disk are not encrypted. The app's own cookie,
+  the session secret, is never written to disk (the smoke test checks that); what could be is a
+  cookie set by an https thumbnail host. Platform keys are unaffected: they are not cookies.
 - Updates: electron-updater from GitHub Releases, in packaged builds only (`MODELMOVER_NO_UPDATE=1`
   turns them off). Downloads are checked against the release's SHA-512, and the code signature
   (Squirrel.Mac on macOS; the publisher name on Windows).

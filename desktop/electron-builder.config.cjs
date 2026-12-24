@@ -35,10 +35,13 @@ module.exports = {
   npmRebuild: false, // no native modules
   // Electron fuses, flipped before signing: no running as plain Node.js, no NODE_OPTIONS, no
   // --inspect, the app only from its ASAR archive and that archive checked against the hash signed
-  // into the app, cookies encrypted at rest, file:// with no extra privileges.
+  // into the app, file:// with no extra privileges.
+  // Cookie encryption is off on purpose: it makes macOS keep a "Model Mover Safe Storage" key in the
+  // keychain (and ask for the password when a differently signed copy made it), to protect nothing:
+  // the app's only cookie is the session secret, which is never written to disk.
   electronFuses: {
     runAsNode: false,
-    enableCookieEncryption: true,
+    enableCookieEncryption: false,
     enableNodeOptionsEnvironmentVariable: false,
     enableNodeCliInspectArguments: false,
     enableEmbeddedAsarIntegrityValidation: true,
@@ -63,6 +66,11 @@ module.exports = {
     minimumSystemVersion: '12.0',
     extendInfo: {
       NSHumanReadableCopyright: 'Copyright 2026 Christopher Price. Apache-2.0.',
+      // What macOS shows under its own question, the first time each of these is reached.
+      NSDownloadsFolderUsageDescription: 'Model Mover looks in Downloads only for records of earlier copies, or for models you point it at.',
+      NSDesktopFolderUsageDescription: 'Model Mover looks in the Desktop folder only for records of earlier copies, or for models you point it at.',
+      NSDocumentsFolderUsageDescription: 'Model Mover looks in Documents only for records of earlier copies, or for models you point it at.',
+      NSLocalNetworkUsageDescription: 'Model Mover uses your local network only to reach storage you set up there.',
     },
   },
   dmg: {

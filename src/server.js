@@ -74,7 +74,7 @@ export const ENV_KEY_NAMES = {
   dropbox: { refreshToken: ['DROPBOX_REFRESH_TOKEN'], appKey: ['DROPBOX_APP_KEY'], appSecret: ['DROPBOX_APP_SECRET'], accessToken: ['DROPBOX_ACCESS_TOKEN'] },
 };
 // Pages of the single-page app: served index.html, so a reload or a shared link lands in the right view.
-const PAGES = /^\/(help(\/[a-z0-9-]+)?|start)\/?$/;
+const PAGES = /^\/(help(\/[a-z0-9-]+)?|start|welcome)\/?$/;
 
 // The page's Content Security Policy. Everything comes from this server; the 3D viewer adds only what
 // three.js needs to read models:
@@ -164,7 +164,9 @@ export function tokenFromPasted(pasted) {
 // `remote` turns on the Phone remote section (./remote.js): { dir } is its folder (bin/ passes
 // <state folder>/remote), `hosts` and `port` fix where it listens (the tests). Without it, the
 // section says it isn't available.
-export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, env = process.env, bases = {}, providerConfig = {}, threeDir = findThree(), keychain = null, sessionToken, remote: remoteOptions = null } = {}) {
+// `desktop` is given by the desktop app only (desktop/lib/setup.js): { state(), act(name) }, served as
+// /api/desktop for its setup page.
+export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, env = process.env, bases = {}, providerConfig = {}, threeDir = findThree(), keychain = null, sessionToken, remote: remoteOptions = null, desktop = null } = {}) {
   // The session secret: only a browser that opened the link printed in the terminal (or a script
   // sending it as a Bearer token) may use the API. New on every launch, so old cookies stop working.
   const secret = String(sessionToken ?? (env.MODELMOVER_TOKEN?.trim() || randomBytes(32).toString('base64url')));
@@ -1433,6 +1435,16 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
 
   const routes = {
     'GET /api/session': async () => publicSession(),
+    ...(desktop
+      ? {
+          'GET /api/desktop': async () => desktop.state(),
+          'POST /api/desktop': async (body) => {
+            const answer = await desktop.act(body?.action);
+            if (!answer) throw new ApiError('app', 400, 'UNKNOWN_ACTION', 'The desktop app has no such action.');
+            return answer;
+          },
+        }
+      : {}),
     'POST /api/connect': async (body) => connect(body),
     'POST /api/disconnect': async () => {
       if (busy()) throw new ApiError('app', 409, 'BUSY', 'Pause the move before disconnecting.');

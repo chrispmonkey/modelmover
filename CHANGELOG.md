@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+- **Desktop app: a setup page before any question.** The first start says what your system may ask about, why, and whether you need it, with a button for each thing that makes it ask: a test notification, Phone remote, and (on a Mac) looking in Downloads, Desktop and Documents for records from an older command-line version. Nothing is turned on until you press its button. Skip it, or come back from **Help → Permissions and Setup…**. [Help](docs/help/desktop-permissions.md).
+
+### Changed
+- **Desktop app: no more "Model Mover Safe Storage" keychain question.** Cookie encryption is off, so the app no longer keeps that keychain item. The only cookie of its own is the session secret, which is never written to disk.
+- **Desktop app on a Mac: Downloads, Desktop and Documents are left alone at start**, so macOS doesn't ask about them out of nowhere. Records already brought in are kept; to search those folders for older ones, use the setup page.
+- **Desktop app: the "update is ready" notification waits** until the setup page has been finished or skipped.
+
 ## 1.2.0
 
 ### Added

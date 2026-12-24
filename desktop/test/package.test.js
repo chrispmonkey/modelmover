@@ -26,7 +26,7 @@ test('fuses: no RunAsNode, NODE_OPTIONS or --inspect; ASAR only, integrity check
   assert.equal(f.enableNodeCliInspectArguments, false);
   assert.equal(f.enableEmbeddedAsarIntegrityValidation, true);
   assert.equal(f.onlyLoadAppFromAsar, true);
-  assert.equal(f.enableCookieEncryption, true);
+  assert.equal(f.enableCookieEncryption, false, 'on, macOS keeps a Safe Storage key in the keychain and can ask for the password');
   assert.equal(f.grantFileProtocolExtraPrivileges, false);
 });
 

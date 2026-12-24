@@ -14,6 +14,7 @@ import { startOnboarding, providers, stepper, screenFromHash } from '/onboarding
 import { loadInto, statusLine, spinner, cardSkeletons, rowSkeletons, toolbarSkeleton, slipSkeleton, pageSkeleton, librarySkeleton, bone } from '/loading.js';
 import { routeSwitchers, accountsButton, openAccountsPanel, noteRoute, lastRoute, nameOf } from '/accounts.js';
 import { helpButton, helpLink, mountHelpPage, openHelp } from '/help.js';
+import { mountWelcome } from '/welcome.js';
 import { validPageSize, pageCount, pageSlice, showingText, selectionSpread, notOnPageText, onlySelected } from '/paging.js';
 import { readPref, writePref, layoutToggle, miniPager, pager, listTable, selectionControls, picker, landOnPage } from '/catalog-ui.js';
 import { noSwitchText, OPTION_TITLE, OPTION_BADGE, OPTION_HEADING, optionDetail, confirmTitle, confirmAction, CONFIRM_BODY, CONFIRM_NOTE } from '/window-note.js';
@@ -2454,6 +2455,11 @@ document.addEventListener('keydown', (event) => {
   if (location.pathname.startsWith('/help')) {
     renderAccounts();
     return mountHelpPage(app, location.pathname.split('/')[2] ?? null);
+  }
+  // The desktop app's setup page.
+  if (location.pathname.startsWith('/welcome')) {
+    renderAccounts();
+    return mountWelcome(app);
   }
   // NO_SESSION: ui.js already says to open the terminal's link, and loadInto leaves that alone.
   await loadInto(app, {

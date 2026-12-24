@@ -96,7 +96,7 @@ Since this version the app also **looks at the destination** when the catalog op
 - **Already in lepoly**: the copy there says which model it came from (the *Imported from* line Model Mover writes in a lepoly description, a folder's `model.json`, echo3D's `sourceId`). These start unchecked.
 - **Probably in lepoly**: same name (ignoring case, spacing, punctuation and an id at the end) and, where both sides know it, the same size within 5 %. A guess, so it says which copy it means: **Same model** records it as copied, **Not the same** stops offering that copy for it.
 
-**Re-check** looks again (a check is kept for ten minutes). Records from earlier versions, kept in `modelmover-export` or `sketchfab-export` next to where the app was started (or in your home, Downloads, Desktop or Documents folder), are brought in automatically the first time.
+**Re-check** looks again (a check is kept for ten minutes). Records from earlier versions, kept in `modelmover-export` or `sketchfab-export` next to where the app was started (or in your home, Downloads, Desktop or Documents folder), are brought in automatically the first time. The desktop app on a Mac leaves Downloads, Desktop and Documents alone until you press **Look in these folders** on its [setup page](/help/desktop-permissions) (**Help → Permissions and Setup…**).
 
 ## The app itself
 
