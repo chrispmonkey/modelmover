@@ -1529,7 +1529,12 @@ class Viewer {
     this.applyLook();
     this.raycaster = new THREE.Raycaster();
 
-    const resize = new ResizeObserver(() => this.resize());
+    // Sizing a canvas clears it, and an observer runs just before the paint: draw here, not on the next
+    // animation frame, or every step of a window resize shows a blank stage first.
+    const resize = new ResizeObserver(() => {
+      this.resize();
+      if (!this.closed) this.draw();
+    });
     resize.observe(this.stage);
     this.cleanups.push(() => resize.disconnect());
     const scheme = matchMedia('(prefers-color-scheme: dark)');
@@ -2114,15 +2119,17 @@ class Viewer {
         changed = true;
       }
     }
-    if (changed) {
-      // Cleared first: a frame that throws must not be retried on every animation frame.
-      this.dirty = false;
-      try {
-        this.render();
-        this.paintLabels();
-      } catch (error) {
-        this.renderFailed(error);
-      }
+    if (changed) this.draw();
+  }
+
+  draw() {
+    // Cleared first: a frame that throws must not be retried on every animation frame.
+    this.dirty = false;
+    try {
+      this.render();
+      this.paintLabels();
+    } catch (error) {
+      this.renderFailed(error);
     }
   }
 

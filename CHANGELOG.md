@@ -12,6 +12,8 @@
 
 ## 1.2.0
 
+- **Viewer: no flicker while resizing.** The 3D stage is redrawn in the same frame the window changes size.
+
 ### Added
 - **Every wait shows.** Screens that read from a platform now hold placeholders shaped like what is coming (the check before anything moves, the catalog, the setup, the lepoly library and a model's page, the help, Phone remote), buttons show a spinner while they work, and long writes in the library say how far they are ("Deleting 2 of 3"). A read that fails, or takes more than 15 seconds, offers **Try again**. Placeholders appear only after 300 ms, stop moving with reduced motion, and are announced to screen readers. The library no longer says "No libraries yet" while it is still reading them.
 - **Viewer: read saved looks again.** `reloadSavedLooks()` reads your default look, the model's changes and each pane's changes over its own settings again, for an embedder with two views of one model (the phone app's model page after its full-screen viewer). Nothing changes on the desktop.
