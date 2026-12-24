@@ -4,6 +4,10 @@
 
 Move your 3D models between 3D platforms, marketplaces, AI generators, cloud drives and storage: [Sketchfab](https://sketchfab.com), [lepoly](https://lepoly.com), [Scenario](https://www.scenario.com), [Polycam](https://poly.cam), [echo3D](https://www.echo3d.com), [Fab](https://www.fab.com), [CGTrader](https://www.cgtrader.com), [Autodesk Platform Services](https://aps.autodesk.com), [Hugging Face](https://huggingface.co), [Cesium ion](https://ion.cesium.com), [Meshy](https://www.meshy.ai), [Tripo](https://www.tripo3d.ai), [Hyper3D Rodin](https://hyper3d.ai), Google Drive, Dropbox, [Unity Asset Manager](https://unity.com/products/asset-manager), [Thingiverse](https://www.thingiverse.com), [MyMiniFactory](https://www.myminifactory.com), local folders and S3-compatible storage (AWS S3, Cloudflare R2, Backblaze B2, MinIO). The files go with their names, descriptions, tags, licenses and collections. Any source can go to any destination: a folder to Google Drive, Meshy generations to lepoly, Thingiverse to a backup on your disk, Sketchfab to lepoly. Sketchfab → lepoly was the first pair and has a few extras of its own.
 
+**Video tutorial:** moving your models from Sketchfab to lepoly.
+
+[![Watch the tutorial: Sketchfab-to-lepoly migration tool](https://i.ytimg.com/vi/MJ1Y1HX5mmw/hqdefault.jpg)](https://www.youtube.com/watch?v=MJ1Y1HX5mmw)
+
 Pick the models in a browser and watch each one travel: downloaded, uploaded, processed and ready. Everything is a copy: nothing on the source is ever deleted, changed or unpublished, unless you turn on the Beta option **Make them downloadable just for this copy, then switch back** for Sketchfab models with downloads off ([how it works](docs/help/faq.md#can-it-copy-models-sketchfab-wont-let-me-download)).
 
 ![Model Mover's first step: platforms grouped and searchable on each side, popular routes above, and Sketchfab → lepoly summed up below](docs/start.png)
