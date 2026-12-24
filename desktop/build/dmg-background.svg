@@ -1,13 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="660" height="420" viewBox="0 0 660 420" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">
   <!-- The disk image window: Finder draws the app and Applications icons (and their names) at
        x=170 and x=490, y=220. Light in both appearances, so the names stay readable. -->
-  <defs>
-    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#fbfaf7"/>
-      <stop offset="1" stop-color="#efede8"/>
-    </linearGradient>
-  </defs>
-  <rect width="660" height="420" fill="url(#paper)"/>
+  <!-- Pure white, as Finder paints past the picture: a resized window shows no edge. -->
+  <rect width="660" height="420" fill="#ffffff"/>
   <text x="330" y="68" text-anchor="middle" font-size="30" font-weight="700" letter-spacing="-0.5" fill="#1c1a18">Model Mover</text>
   <text x="330" y="96" text-anchor="middle" font-size="14" fill="#55514c">Drag the app into Applications to install it</text>
   <!-- the parcel on its way: two faint trail marks, then the orange arrow -->
