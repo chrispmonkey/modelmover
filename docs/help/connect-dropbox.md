@@ -14,7 +14,7 @@ The app reads and writes one folder of your Dropbox. You connect it with a small
 
 **Quick, for a short run:** on the app's **Settings** tab, click **Generate** under *Generated access token*. Paste it into the app. Dropbox makes these tokens last only a few hours.
 
-**For long runs, a refresh token:**
+**For long runs, a refresh token.** Making one needs one command in a terminal (Terminal on a Mac, PowerShell on Windows: type `curl.exe` there); the app has no button for it yet.
 
 1. On the **Settings** tab, copy the **App key** and **App secret**.
 2. Open this address in your browser, with your app key in place of `APP_KEY`, and click **Allow**:

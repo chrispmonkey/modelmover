@@ -73,3 +73,31 @@ test('the icons are there', async () => {
   assert.ok(ico.readUInt16LE(4) >= 5);
   assert.equal((await readFile(here('build/icon.icns'))).subarray(0, 4).toString(), 'icns');
 });
+
+test('what the app ships is locked at the root lockfile’s versions', async () => {
+  const lock = async (path) => JSON.parse(await readFile(here(path), 'utf8')).packages;
+  const [root, desktop] = [await lock('../package-lock.json'), await lock('package-lock.json')];
+  const shared = Object.entries(desktop).filter(([path, info]) => path && !info.dev && root[path]);
+  assert.ok(shared.length > 20);
+  assert.deepEqual(
+    shared.filter(([path, info]) => root[path].version !== info.version).map(([path, info]) => `${path} ${info.version}, root ${root[path].version}`),
+    [],
+  );
+  const { optionalDependencies } = JSON.parse(await readFile(here('../package.json'), 'utf8'));
+  const { dependencies } = JSON.parse(await readFile(here('package.json'), 'utf8'));
+  for (const name of Object.keys(optionalDependencies)) assert.equal(dependencies[name], root[`node_modules/${name}`].version, `${name} is shipped`);
+});
+
+test('every system built for has sharp’s native packages, and its own only', async () => {
+  const { nativePackages } = await import('../scripts/native-deps.mjs');
+  const lock = JSON.parse(await readFile(here('package-lock.json'), 'utf8'));
+  for (const [platform, arch] of [['darwin', 'x64'], ['darwin', 'arm64'], ['linux', 'x64'], ['linux', 'arm64']]) {
+    assert.deepEqual(nativePackages(platform, arch, lock), [`@img/sharp-${platform}-${arch}`, `@img/sharp-libvips-${platform}-${arch}`]);
+  }
+  for (const arch of ['x64', 'arm64']) assert.deepEqual(nativePackages('win32', arch, lock), [`@img/sharp-win32-${arch}`]);
+  assert.throws(() => nativePackages('sunos', 'x64', lock), /no sharp build/);
+  const c = load();
+  assert.ok(c.asarUnpack.includes('**/node_modules/@img/**'));
+  assert.equal(c.mac.x64ArchFiles, '**/node_modules/@img/**');
+  for (const hook of ['beforePack', 'afterPack', 'afterSign', 'artifactBuildStarted']) assert.equal(typeof c[hook], 'function', hook);
+});

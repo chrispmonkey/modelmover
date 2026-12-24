@@ -4,3 +4,7 @@ Copyright 2026 Christopher Price
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 Model Mover is not affiliated with, endorsed by or sponsored by Sketchfab, Epic Games (Fab), lepoly, Scenario, Polycam, echo3D, CGTrader, Autodesk, Hugging Face, Cesium, Meshy, Tripo, Hyper3D (Rodin), Google, Dropbox, Unity, Thingiverse, MyMiniFactory, Amazon Web Services, Cloudflare, Backblaze or MinIO. All product names and trademarks belong to their owners and are used only to say which platforms the app works with.
+
+Third-party software
+
+The desktop app ships with three.js (MIT), glTF Transform (MIT), meshoptimizer (MIT), sharp (Apache-2.0), electron-updater (MIT), Electron (MIT, with Chromium and Node.js) and the packages those use. It also ships libvips, which sharp uses, with the libraries built into it: libvips is licensed under the GNU Lesser General Public License, version 3 or later. libvips is unmodified and is a separate shared library outside the application archive, so it can be replaced. The full licences, where to get libvips' source and how to replace it are in THIRD-PARTY-LICENSES.txt inside the app (Help → Open Source Licences).

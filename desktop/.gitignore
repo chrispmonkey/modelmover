@@ -2,3 +2,5 @@ node_modules/
 dist/
 # Copied from the repository root by scripts/sync-engine.mjs before packaging.
 engine/
+# Written by scripts/sync-engine.mjs.
+generated/

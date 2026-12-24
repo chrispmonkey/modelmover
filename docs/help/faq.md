@@ -88,7 +88,7 @@ They travel wherever the destination has a place for them. lepoly has no tag fie
 
 ## What if I close the browser?
 
-The program in the terminal does the work; the page only shows it. Open the page again to see where it is.
+Model Mover does the work, not the page, which only shows it. Open the page again to see where it is.
 
 ## What if I stop the program?
 

@@ -4,7 +4,8 @@
 // glTF (no Draco, Meshopt or WebP extensions), so anything that reads GLB still reads it.
 //
 // It needs the optional dependencies (@gltf-transform/*, meshoptimizer, sharp). They install with
-// `npm install`; without them everything else works and the app offers full quality only.
+// `npm install`, and the desktop app ships with them; without them everything else works and the app
+// offers full quality only.
 
 import { createRequire } from 'node:module';
 import { stat } from 'node:fs/promises';
@@ -40,7 +41,7 @@ export function optimizerAvailable() {
  */
 export async function optimizeGlb(input, output, options = {}) {
   if (!optimizerAvailable()) {
-    const error = new Error('Optimizing needs the optional dependencies: run `npm install` in the app folder.');
+    const error = new Error('This copy of Model Mover is missing its optimizer. Reinstall Model Mover, or send full quality.');
     error.code = 'OPTIMIZER_MISSING';
     throw error;
   }

@@ -66,6 +66,30 @@ export function rewriteImports(source) {
 const VENDOR_FILE = /^(build|examples\/jsm)\/((?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|wasm))$/;
 const VENDOR_TYPES = { '.js': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm' };
 
+// three's Basis (KTX2) transcoder builds its bindings with `new Function`, which the page's policy
+// refuses (its workers inherit it), so a model with KTX2 textures never finished loading. Rather than
+// allow eval, the two places are served as plain closures that do the same (what Emscripten itself
+// emits with DYNAMIC_EXECUTION=0).
+const TRANSCODER = 'examples/jsm/libs/basis/basis_transcoder.js';
+const EVAL_FREE = [
+  [
+    'var invokerFn=newFunc(Function,args)(...closureArgs);',
+    `var invokerFn=function(...passed){if(passed.length!==argCount-2){throwBindingError("function "+humanName+" called with "+passed.length+" arguments, expected "+(argCount-2))}var destructors=needsDestructorStack?[]:null;var thisWired=isClassMethodFunc?argTypes[1].toWireType(destructors,this):undefined;var wired=passed.map((value,i)=>argTypes[i+2].toWireType(destructors,value));var rv=cppInvokerFunc(cppTargetFunc,...(isClassMethodFunc?[thisWired,...wired]:wired));if(needsDestructorStack){runDestructors(destructors)}else{for(var i=isClassMethodFunc?1:2;i<argTypes.length;++i){if(argTypes[i].destructorFunction!==null){argTypes[i].destructorFunction(i===1?thisWired:wired[i-2])}}}if(returns){return argTypes[0].fromWireType(rv)}};`,
+  ],
+  [
+    'var invokerFunction=newFunc(Function,params)(...args);',
+    `var invokerFunction=function(obj,func,destructorsRef,pointer){var offset=0;var values=types.map(type=>{var value=type.readValueFromPointer(pointer+offset);offset+=type.argPackAdvance;return value});var rv=kind===1?new func(...values):func.call(...(kind===0?[obj,...values]:values));if(!retType.isVoid){return emval_returnValue(retType,destructorsRef,rv)}};`,
+  ],
+];
+
+/** The transcoder without `new Function`. Throws when three's file no longer has the places to change. */
+export function withoutEval(source) {
+  return EVAL_FREE.reduce((text, [from, to]) => {
+    if (!text.includes(from)) throw new Error('three’s Basis transcoder changed: src/viewer.js can no longer make it run under the page’s policy.');
+    return text.replace(from, () => to);
+  }, source);
+}
+
 /** Resolves /vendor/three/<rel> to a file inside three's build/ or examples/jsm/, or null. */
 export async function vendorFile(root, rel) {
   if (!root || typeof rel !== 'string' || !VENDOR_FILE.test(rel) || rel.split('/').some((part) => part === '.' || part === '..')) return null;
@@ -94,9 +118,10 @@ export async function serveVendor(req, res, pathname, root = findThree()) {
   const file = await vendorFile(root, rel);
   if (!file) {
     res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-    return res.end(JSON.stringify({ error: { code: 'NOT_FOUND', message: root ? 'Not found.' : 'The 3D viewer needs the optional package three: run npm install in the app folder.' } }));
+    return res.end(JSON.stringify({ error: { code: 'NOT_FOUND', message: root ? 'Not found.' : 'This copy of Model Mover is missing the 3D viewer’s files. Reinstall Model Mover.' } }));
   }
-  const tag = `"${file.size.toString(36)}-${Math.round(file.mtimeMs).toString(36)}"`;
+  const patched = rel === TRANSCODER;
+  const tag = `"${file.size.toString(36)}-${Math.round(file.mtimeMs).toString(36)}${patched ? '-closures' : ''}"`;
   const headers = { 'content-type': VENDOR_TYPES[extname(file.path)], 'cache-control': 'no-cache', etag: tag, 'x-content-type-options': 'nosniff' };
   if (req.headers['if-none-match'] === tag) {
     res.writeHead(304, headers);
@@ -108,7 +133,8 @@ export async function serveVendor(req, res, pathname, root = findThree()) {
   }
   let cached = rewritten.get(file.path);
   if (!cached || cached.tag !== tag) {
-    cached = { tag, body: Buffer.from(rewriteImports(await readFile(file.path, 'utf8'))) };
+    const source = await readFile(file.path, 'utf8');
+    cached = { tag, body: Buffer.from(rewriteImports(patched ? withoutEval(source) : source)) };
     rewritten.set(file.path, cached);
   }
   res.writeHead(200, { ...headers, 'content-length': cached.body.length });

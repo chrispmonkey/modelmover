@@ -318,7 +318,7 @@ export const PROVIDERS = {
       steps: [
         { text: 'In the APS developer portal, open Applications and create or pick an app with the Data Management API.', link: { href: 'https://aps.autodesk.com/myapps', label: 'Open APS applications' } },
         { text: 'Copy the Client ID and Client Secret.' },
-        { text: 'Fill in a bucket key your app owns, and a prefix if you like. To have the bucket made for you, use the command line with --aps-create-bucket.' },
+        { text: 'Fill in a bucket key your app owns, and a prefix if you like. The bucket must already exist.' },
       ],
       scope: 'The app signs in as your APS application (no user sign-in), so it reaches only buckets that application owns, not ACC or BIM 360 projects. It deletes only stale files inside a model folder it is rewriting.',
       help: 'connect-aps',

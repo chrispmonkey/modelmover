@@ -18,6 +18,8 @@
 // App id com.upleveltech.modelmover is an assumption, to be confirmed before the first release:
 // changing it later makes macOS and Windows treat the app as a different one.
 
+const hooks = require('./scripts/build-hooks.cjs');
+
 const env = process.env;
 const has = (...names) => names.every((name) => Boolean(env[name]?.trim()));
 const notarize = has('APPLE_API_KEY', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER') || has('APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID') || has('APPLE_KEYCHAIN_PROFILE');
@@ -34,7 +36,20 @@ module.exports = {
   // electron-builder drops folders called "examples" from dependencies, and three keeps the viewer's
   // loaders and passes in one: the last entry of `files` copies them back in.
   asar: true,
-  npmRebuild: false, // no native modules
+  // sharp's native code (@img/*, with libvips) can't be loaded from inside the archive. Keeping
+  // libvips a separate file there is also what lets someone replace it, as its licence asks.
+  asarUnpack: ['**/node_modules/@img/**', '**/node_modules/sharp/**'],
+  npmRebuild: false, // sharp is prebuilt; nothing is compiled
+  extraResources: [
+    { from: 'generated/THIRD-PARTY-LICENSES.txt', to: 'licenses/THIRD-PARTY-LICENSES.txt' },
+    { from: '../LICENSE', to: 'licenses/LICENSE' },
+    { from: '../NOTICE', to: 'licenses/NOTICE' },
+    { from: 'generated/LICENSES.chromium.html', to: 'licenses/LICENSES.chromium.html' },
+  ],
+  // beforePack fetches sharp's native packages for the system being built, afterPack fails the build
+  // if anything is missing from the package, and the packaged app's smoke test runs before an
+  // installer is made (see scripts/build-hooks.cjs).
+  ...hooks,
   // Electron fuses, flipped before signing: no running as plain Node.js, no NODE_OPTIONS, no
   // --inspect, the app only from its ASAR archive and that archive checked against the hash signed
   // into the app, file:// with no extra privileges.
@@ -66,6 +81,10 @@ module.exports = {
     entitlementsInherit: 'build/entitlements.mac.plist',
     notarize,
     minimumSystemVersion: '12.0',
+    // Each half of the universal app carries both Macs' sharp packages: they are the same single
+    // architecture file in both, which the merge would otherwise refuse.
+    x64ArchFiles: '**/node_modules/@img/**',
+    files: ['!**/node_modules/@img/sharp-{win32,linux,linuxmusl,wasm32,freebsd,webcontainers}*{,/**}', '!**/node_modules/@img/sharp-libvips-{linux,linuxmusl}*{,/**}'],
     extendInfo: {
       NSHumanReadableCopyright: 'Copyright 2026 Christopher Price. Apache-2.0.',
       // What macOS shows under its own question, the first time each of these is reached.
@@ -88,6 +107,7 @@ module.exports = {
   },
 
   win: {
+    files: ['!**/node_modules/@img/sharp-{darwin,linux,linuxmusl,libvips,wasm32,freebsd,webcontainers}*{,/**}', '!**/node_modules/@img/sharp-win32-!(${arch}){,/**}'],
     icon: 'build/icon.ico',
     target: [{ target: 'nsis', arch: ['x64', 'arm64'] }],
     ...(winPublisher ? { signtoolOptions: { publisherName: [winPublisher] } } : {}),
@@ -105,6 +125,7 @@ module.exports = {
   },
 
   linux: {
+    files: ['!**/node_modules/@img/sharp-{darwin,win32,linuxmusl,wasm32,freebsd,webcontainers}*{,/**}', '!**/node_modules/@img/sharp-libvips-{darwin,linuxmusl}*{,/**}', '!**/node_modules/@img/sharp-linux-!(${arch}){,/**}', '!**/node_modules/@img/sharp-libvips-linux-!(${arch}){,/**}'],
     icon: 'build/icons',
     category: 'Utility',
     synopsis: 'Copy your 3D models between platforms',

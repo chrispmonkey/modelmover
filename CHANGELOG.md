@@ -4,6 +4,12 @@
 
 ### Added
 - **Desktop app: a setup page before any question.** The first start says what your system may ask about, why, and whether you need it, with a button for each thing that makes it ask: a test notification, Phone remote, and (on a Mac) looking in Downloads, Desktop and Documents for records from an older command-line version. Nothing is turned on until you press its button. Skip it, or come back from **Help → Permissions and Setup…**. [Help](docs/help/desktop-permissions.md).
+- **Desktop app: open source licences.** **Help → Open Source Licences** opens the licences of everything the app ships, with libvips' (LGPL) source and how to replace it.
+
+### Fixed
+- **Desktop app: optimizing works.** The optimizer (glTF Transform, meshoptimizer and sharp with libvips, for each system the app is built for) is now inside the app; **Optimized now, full quality later** used to ask you to run `npm install`. No message asks desktop users to use npm any more.
+- **3D viewer: models with KTX2 (Basis) textures load**, in the browser and the desktop app. The page's security policy refused the texture decoder, and the model stayed on "decoding" for ever.
+- **Desktop builds check themselves.** A build fails when a file the app may load is missing from the package, and the packaged app is made to optimize a model, open Draco, Meshopt and KTX2 models in the viewer, and serve every page before an installer is made of it.
 
 ### Changed
 - **Desktop app: no more "Model Mover Safe Storage" keychain question.** Cookie encryption is off, so the app no longer keeps that keychain item. The only cookie of its own is the session secret, which is never written to disk.

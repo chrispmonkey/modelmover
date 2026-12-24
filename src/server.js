@@ -808,7 +808,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     if (id === 'aps') {
       if (code === 'INVALID_CLIENT' || status === 401) return { clientSecret: 'APS didn’t accept this client ID and secret. Copy both again from the APS developer portal.' };
       if (code === 'INVALID_SCOPE') return { clientId: 'APS refused the scopes this app needs. Turn on the Data Management API for this application.' };
-      if (code === 'NO_SUCH_BUCKET') return { bucket: 'There is no bucket with this key. Check the spelling, or create it with the command line’s --aps-create-bucket.' };
+      if (code === 'NO_SUCH_BUCKET') return { bucket: 'There is no bucket with this key. Check the spelling, or create the bucket in your Autodesk Platform Services account first.' };
       if (code === 'NOT_OWNER' || status === 403) return { bucket: 'Only the APS application that owns this bucket can use it. Use that app’s ID and secret, or another bucket.' };
       if (code === 'BUCKET_TAKEN') return { bucket: 'That bucket key is already taken somewhere in APS. Choose a more specific one.' };
       if (code === 'BAD_BUCKET' || code === 'NO_BUCKET') return { bucket: said };

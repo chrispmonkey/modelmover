@@ -7,6 +7,8 @@
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ensureNative } from './native-deps.mjs';
+import { writeLicenses } from './licenses.mjs';
 
 const DESKTOP = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = join(DESKTOP, '..');
@@ -23,3 +25,6 @@ for (const path of ['src', 'web', 'docs/help', 'docs/platforms.md', 'NOTICE', 'L
 }
 await writeFile(join(ENGINE, 'package.json'), `${JSON.stringify({ name: root.name, version: root.version, private: true, type: 'module', license: root.license }, null, 2)}\n`);
 console.log(`Engine ${root.version} copied to desktop/engine/.`);
+// The licences shipped with the app. libvips' notice is read from the build machine's own build of it.
+await ensureNative(process.platform, [process.arch]);
+await writeLicenses(DESKTOP, join(DESKTOP, 'generated'));

@@ -6,7 +6,7 @@
 export const REPO_URL = 'https://github.com/chrispmonkey/modelmover';
 
 /**
- * actions: { openExportFolder, openRecordsFolder, showHelp, showWelcome, checkForUpdates (or null when updates are
+ * actions: { openExportFolder, openRecordsFolder, showHelp, showWelcome, showLicenses, checkForUpdates (or null when updates are
  * off), about (Windows and Linux; macOS uses the standard About panel), openExternal }.
  */
 export function menuTemplate({ platform = process.platform, name = 'Model Mover', devTools = false, actions }) {
@@ -43,6 +43,7 @@ export function menuTemplate({ platform = process.platform, name = 'Model Mover'
         { label: `${name} Help`, click: () => actions.showHelp() },
         { label: 'Permissions and Setup…', click: () => actions.showWelcome() },
         { label: 'Report a Problem', click: () => actions.openExternal(`${REPO_URL}/issues`) },
+        { label: 'Open Source Licences', click: () => actions.showLicenses() },
         { label: 'Source Code', click: () => actions.openExternal(REPO_URL) },
         ...(mac ? [] : updates),
         ...about,

@@ -86,7 +86,7 @@ async function lp(method, path, { query, body } = {}) {
   try {
     response = await fetch(`/api/lepoly${path}${qs}`, init);
   } catch {
-    throw new LibError(0, { code: 'OFFLINE', message: 'The app in your terminal is not answering. Is it still running?' });
+    throw new LibError(0, { code: 'OFFLINE', message: 'Model Mover is not answering. Is it still running?' });
   }
   const text = await response.text();
   const data = text ? JSON.parse(text) : null;
@@ -1411,7 +1411,7 @@ export function mountLibrary(root, ctx = {}) {
         if (xhr.status >= 200 && xhr.status < 300) resolve(body);
         else reject(new LibError(xhr.status, body?.error));
       };
-      xhr.onerror = () => reject(new LibError(0, { code: 'OFFLINE', message: 'The app in your terminal is not answering. Is it still running?' }));
+      xhr.onerror = () => reject(new LibError(0, { code: 'OFFLINE', message: 'Model Mover is not answering. Is it still running?' }));
       xhr.send(file);
     });
   }

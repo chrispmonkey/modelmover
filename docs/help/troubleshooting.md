@@ -103,7 +103,7 @@ Since this version the app also **looks at the destination** when the catalog op
 | You see | What to do |
 | --- | --- |
 | "Open this app from http://localhost:…" | The page was opened from another address. Use the one the terminal printed. |
-| No 3D buttons | Run `npm install` where the app is, so three.js is installed. |
+| No 3D buttons | Desktop app: reinstall it. Command line: run `npm install` where the app is, so three.js is installed. |
 
 ## Symptoms, causes and fixes
 

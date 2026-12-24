@@ -20,7 +20,7 @@ The server tells the assistant to run `plan_copy` and show you the result before
 
 ## Set it up
 
-You need [Node.js](https://nodejs.org) 22 or newer. The server is the command `modelmover mcp` (or `npx -y github:chrispmonkey/modelmover mcp` without installing).
+The desktop app doesn't include the MCP server: this needs [Node.js](https://nodejs.org) 22 or newer. The server is the command `modelmover mcp` (or `npx -y github:chrispmonkey/modelmover mcp` without installing).
 
 **Claude Code**
 

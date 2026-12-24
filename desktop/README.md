@@ -8,7 +8,8 @@ show in a locked-down window, and nobody needs a terminal. Users: see "Desktop a
 
 ```sh
 cd desktop
-npm install          # Electron 45, electron-builder 26, electron-updater, three (the 3D viewer)
+npm ci               # Electron, electron-builder, and what the app ships (three, glTF Transform, sharp…)
+(cd .. && npm ci)    # the engine's own dependencies: development runs ../src, which loads them from there
 npm start            # electron . — uses ../src directly
 npm test             # unit tests: window hardening, menu, packaging config, engine start-up
 MODELMOVER_STATE_DIR=/tmp/mm-smoke MODELMOVER_NO_KEYCHAIN=1 npm run smoke
@@ -32,6 +33,28 @@ Each build first copies the engine into `engine/` (`npm run sync-engine`), which
 app's ASAR archive. Signing and notarization read their credentials from the environment only; see
 the comment at the top of `electron-builder.config.cjs`. `npm run icons` remakes the icons from
 `build/icon.svg` and `build/tray*.svg` (macOS, needs `iconutil`).
+
+## What is in the package
+
+The engine (`engine/`) and the production dependencies in `package.json`, at the versions the root
+`package-lock.json` locks (`test/package.test.js` checks that). sharp is native code, one npm package
+per system, with libvips beside it on macOS and Linux: `scripts/native-deps.mjs` fetches the ones the
+build's target needs, at the lockfile's checksums (a universal Mac app carries both), and they sit
+outside the ASAR archive.
+
+A build checks itself (`scripts/build-hooks.cjs`):
+
+1. After packing, every code and data file of every production package and of the engine must be in the
+   package (`scripts/verify-package.mjs`). electron-builder drops some files without saying.
+2. Before an installer is made, the packaged app runs its smoke test, for each architecture this
+   machine can run (both on an Apple Silicon Mac with Rosetta). It opens a window, optimizes a
+   textured model, opens it and Meshopt, Draco and KTX2 models in the viewer, and loads the lighting,
+   every page script and every help page. A build for another system says the test did not run.
+   `MODELMOVER_SKIP_SMOKE=1` skips it (a Linux build machine needs a display, e.g. `xvfb-run`).
+
+The smoke test runs for signed builds (ad-hoc included) and for any build that makes an installer; a
+`--dir` build with signing off gets only check 1. Licences of everything shipped are generated into
+the app's `Resources/licenses/`.
 
 ## Security
 

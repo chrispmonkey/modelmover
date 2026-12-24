@@ -766,7 +766,7 @@ async function fetchModel(url, { signal, onProgress }) {
     res = await fetch(url, { signal });
   } catch (error) {
     if (signal.aborted) throw error;
-    throw new ViewError('OFFLINE', 'The app in your terminal is not answering. Is it still running?');
+    throw new ViewError('OFFLINE', 'Model Mover is not answering. Is it still running?');
   }
   if (!res.ok) {
     const data = await res.json().catch(() => null);

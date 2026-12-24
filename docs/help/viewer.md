@@ -46,4 +46,4 @@ The viewer reads the copy on this computer when there is one. A Sketchfab model 
 
 ## Turning it on
 
-The viewer runs on [three.js](https://threejs.org), an optional dependency that `npm install` adds and the app serves itself, so the page loads nothing from other sites. Without it the 3D buttons are hidden and the terminal says how to turn them on.
+The viewer runs on [three.js](https://threejs.org), which the desktop app includes (with the command line, `npm install` adds it) and the app serves itself, so the page loads nothing from other sites. Without it the 3D buttons are hidden and the terminal says how to turn them on.

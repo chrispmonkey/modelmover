@@ -761,7 +761,7 @@ function renderHead() {
   } else {
     els.h1.replaceChildren(h('span', { class: 'num', text: landed.toLocaleString() }), h('span', { class: 'of', text: ` of ${run.total.toLocaleString()} ${isTransfer() ? 'copied' : 'moved'}` }));
     if (m === 'done') els.sub.textContent = `${plural(c.failed, 'model', 'models')} didn’t make it. Each card says where it stopped and why; Retry failed only sends just those again.`;
-    else if (run.status === 'running') els.sub.textContent = `${bytes(run.uploadedBytes)} of ${bytes(run.totalBytes)} uploaded${eta()}. You can close this tab: the ${isTransfer() ? 'copy' : 'move'} continues while the terminal window stays open.`;
+    else if (run.status === 'running') els.sub.textContent = `${bytes(run.uploadedBytes)} of ${bytes(run.totalBytes)} uploaded${eta()}. You can close this tab: the ${isTransfer() ? 'copy' : 'move'} continues while Model Mover is running.`;
     else if (run.status === 'pausing') els.sub.textContent = 'Pausing once the models in flight land.';
     else if (run.status === 'paused') els.sub.textContent = 'Paused. Nothing is half-sent; Resume picks up with the next model.';
     else if (run.status === 'organizing') els.sub.textContent = `Recreating your collections in ${dst()}.`;
@@ -1524,7 +1524,7 @@ function buildSelectSlip() {
       badge: 'Fits more',
       detail: optimizer
         ? 'A lighter GLB: textures up to 2048 px, meshes simplified within 0.05% of their shape, seams kept. The full-quality files stay on this computer; send them as a new version whenever your plan has room.'
-        : 'Needs the optional optimizer. In the app folder, run npm install, then restart.',
+        : 'This copy of Model Mover is missing its optimizer. Reinstall Model Mover, or send full quality.',
       onchange: () => setQuality('optimized'),
     }),
   ];
@@ -2469,7 +2469,7 @@ document.addEventListener('keydown', (event) => {
       state.session = session;
       start();
     },
-    failed: (error) => `The app isn’t answering. Is the terminal window still running? (${error.message})`,
+    failed: (error) => `Model Mover isn’t answering. Is it still running? (${error.message})`,
     slowAfter: 8000,
   });
 })();

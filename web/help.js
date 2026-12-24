@@ -8,7 +8,7 @@ import { renderMarkdown, plainText } from '/markdown.js';
 import { h, api, ICON_HELP, svg, typing, slidePanel } from '/ui.js';
 import { loadInto, helpSkeleton } from '/loading.js';
 
-const HELP_FAILED = () => 'The help didn’t load. Is the terminal window still running?';
+const HELP_FAILED = () => 'The help didn’t load. Is Model Mover still running?';
 
 let index = null; // [{ slug, title, group, summary, markdown, text }]
 async function articles() {

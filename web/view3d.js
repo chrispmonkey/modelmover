@@ -55,7 +55,7 @@ export async function open3d(options, event) {
     return openViewer({ ...options, returnFocus: trigger, instant });
   } catch (error) {
     loading = null;
-    notice(`The 3D viewer couldn’t start: ${error.message}. If three.js is missing, run npm install in the app folder and start the app again.`);
+    notice(`The 3D viewer couldn’t start: ${error.message}. Start Model Mover again; if it still happens, reinstall it.`);
   } finally {
     clearTimeout(timer);
     trigger?.removeAttribute('aria-busy');

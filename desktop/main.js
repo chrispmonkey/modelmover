@@ -16,7 +16,8 @@ import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, nati
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startEngine } from './lib/engine.js';
+import { engineRoot, startEngine } from './lib/engine.js';
+import { featureChecks } from './lib/smoke-features.js';
 import { createSetup } from './lib/setup.js';
 import { menuTemplate } from './lib/menu.js';
 import { externalUrl, harden, permissionAllowed, requestAllowed, secureWebPreferences, withCsp } from './lib/security.js';
@@ -37,6 +38,8 @@ const log = (...parts) => {
 // ---- before ready --------------------------------------------------------------------------------
 
 app.setName(NAME);
+// The smoke test never writes outside its scratch folder, exports included.
+if (SMOKE && process.env.MODELMOVER_STATE_DIR?.trim()) process.env.MODELMOVER_OUT = join(process.env.MODELMOVER_STATE_DIR.trim(), 'smoke-export');
 if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
 // Every renderer in Chromium's sandbox, whatever a window asks for.
 app.enableSandbox();
@@ -233,12 +236,21 @@ function shutdown() {
 // ---- start ---------------------------------------------------------------------------------------
 
 async function main() {
+  // The smoke test never hangs, wherever the app gets stuck, and says how far it got.
+  let stage = 'waiting for Electron';
+  if (SMOKE) {
+    setTimeout(() => {
+      console.log(JSON.stringify({ ok: false, error: `timed out: ${stage}` }));
+      app.exit(1);
+    }, 180000);
+  }
   await app.whenReady();
+  stage = 'starting the engine';
   nativeTheme.themeSource = 'system';
   app.setAboutPanelOptions({
     applicationName: NAME,
     applicationVersion: app.getVersion(),
-    copyright: 'Copyright 2026 Christopher Price. Apache-2.0.',
+    copyright: 'Copyright 2026 Christopher Price. Apache-2.0. Uses libvips (LGPL-3.0-or-later): Help → Open Source Licences.',
     website: 'https://github.com/chrispmonkey/modelmover',
     ...(process.platform === 'linux' ? { iconPath: join(HERE, 'assets', 'icon.png') } : {}),
   });
@@ -252,6 +264,7 @@ async function main() {
   await setup.load();
   engine = await startEngine({ packaged: app.isPackaged, keychain: !SMOKE, legacy: !SMOKE, askFirst: process.platform === 'darwin' && !setup.state().oldRecords, desktop: setup, log });
   log(`engine on ${engine.origin}`);
+  stage = 'checking the app';
 
   // The window's own session: no other site's cookies, and the app's rules on every request.
   appSession = electronSession.fromPartition('persist:modelmover');
@@ -290,6 +303,7 @@ function setMenu() {
       showWindow();
       win.loadURL(`${engine.origin}/help`);
     },
+    showLicenses: () => shell.openPath(app.isPackaged ? join(process.resourcesPath, 'licenses', 'THIRD-PARTY-LICENSES.txt') : join(HERE, 'generated', 'THIRD-PARTY-LICENSES.txt')),
     showWelcome: () => {
       showWindow();
       win.loadURL(`${engine.origin}/welcome`);
@@ -336,7 +350,7 @@ function aboutBox() {
     type: 'info',
     title: `About ${NAME}`,
     message: `${NAME} ${app.getVersion()}`,
-    detail: 'Copy your 3D models between platforms. Runs on your computer; keys never leave it.\n\nCopyright 2026 Christopher Price. Apache-2.0.\nhttps://github.com/chrispmonkey/modelmover',
+    detail: 'Copy your 3D models between platforms. Runs on your computer; keys never leave it.\n\nCopyright 2026 Christopher Price. Apache-2.0.\nUses libvips (LGPL-3.0-or-later) and other open source software: Help → Open Source Licences.\nhttps://github.com/chrispmonkey/modelmover',
     icon: nativeImage.createFromPath(join(HERE, 'assets', 'icon.png')),
   });
 }
@@ -391,7 +405,7 @@ async function smoke(cspSeen) {
   const timer = setTimeout(() => {
     console.log(JSON.stringify({ ok: false, results, error: 'timed out' }));
     app.exit(1);
-  }, 45000);
+  }, 120000);
   try {
     await new Promise((resolve, reject) => {
       if (!win.webContents.isLoading()) return resolve();
@@ -421,9 +435,6 @@ async function smoke(cspSeen) {
     isOwn(after) && openedExternally.includes('https://example.com/elsewhere') ? pass('navigation elsewhere stays in the app', after) : fail('navigation elsewhere stays in the app', { after, openedExternally });
     const mic = await run(`navigator.mediaDevices?.getUserMedia ? Promise.race([navigator.mediaDevices.getUserMedia({ audio: true }).then(() => 'granted', (e) => e.name), new Promise((r) => setTimeout(() => r('no answer'), 3000))]) : Promise.resolve('none')`);
     mic !== 'granted' ? pass('the microphone is refused', mic) : fail('the microphone is refused', mic);
-    // The 3D viewer's modules load on demand: a package missing one of them looks fine until then.
-    const viewer = await run(`import("/viewer.js").then(() => "loaded", (error) => String(error.message))`);
-    viewer === 'loaded' ? pass('the 3D viewer loads') : fail('the 3D viewer loads', viewer);
     const cookies = await appSession.cookies.get({ url: engine.origin });
     cookies.length === 1 && cookies[0].httpOnly ? pass('the session cookie is HttpOnly', cookies[0].name) : fail('the session cookie is HttpOnly', cookies.map((c) => c.name));
     // Why cookie encryption can stay off: the secret is never written to disk.
@@ -435,6 +446,15 @@ async function smoke(cspSeen) {
       await writeFile(SHOT, image.toPNG());
       pass('screenshot', SHOT);
     }
+    const check = async (name, fn) => {
+      try {
+        const { ok, detail } = await fn();
+        ok ? pass(name, detail) : fail(name, detail);
+      } catch (error) {
+        fail(name, String(error?.stack ?? error));
+      }
+    };
+    await featureChecks({ run, check, engineRoot: engineRoot({ packaged: app.isPackaged }), scratch: join(app.getPath('userData'), 'features'), packaged: app.isPackaged, resourcesPath: process.resourcesPath });
     await win.loadURL(`${engine.origin}/welcome`);
     const welcome = await run(`new Promise((done) => { const at = Date.now(); const look = () => { const n = document.querySelectorAll('.welcome-item').length; n || Date.now() - at > 8000 ? done({ n, title: document.querySelector('h1')?.textContent ?? '', focused: document.activeElement?.tagName }) : setTimeout(look, 100); }; look(); })`);
     welcome.n >= 2 && welcome.focused === 'H1' ? pass('the setup page', welcome) : fail('the setup page', welcome);

@@ -105,7 +105,7 @@ export function switchBackSteps(entry) {
   const steps = [`open ${url}`, 'click Edit Properties', 'under Download, change Free to No'];
   if (entry.licenseSet) steps.push(`under License, set it back to none if Sketchfab lets you (it was lent ${LENT_LICENSE_NAME} only for the copy; once Download is No it grants nothing)`);
   steps.push('click Save Changes');
-  return `To switch it back yourself: ${steps.join(' → ')}. This uses a view-only credit. Or press Switch them back now in the app, or run: modelmover restore-downloads. Help: ${SKETCHFAB_HELP.downloadable}`;
+  return `To switch it back yourself: ${steps.join(' → ')}. This uses a view-only credit. Or press Switch them back now in the app (from the command line: modelmover restore-downloads). Help: ${SKETCHFAB_HELP.downloadable}`;
 }
 
 /** Step by step, to download a model yourself (it was left as it was). */
