@@ -421,6 +421,9 @@ async function smoke(cspSeen) {
     isOwn(after) && openedExternally.includes('https://example.com/elsewhere') ? pass('navigation elsewhere stays in the app', after) : fail('navigation elsewhere stays in the app', { after, openedExternally });
     const mic = await run(`navigator.mediaDevices?.getUserMedia ? Promise.race([navigator.mediaDevices.getUserMedia({ audio: true }).then(() => 'granted', (e) => e.name), new Promise((r) => setTimeout(() => r('no answer'), 3000))]) : Promise.resolve('none')`);
     mic !== 'granted' ? pass('the microphone is refused', mic) : fail('the microphone is refused', mic);
+    // The 3D viewer's modules load on demand: a package missing one of them looks fine until then.
+    const viewer = await run(`import("/viewer.js").then(() => "loaded", (error) => String(error.message))`);
+    viewer === 'loaded' ? pass('the 3D viewer loads') : fail('the 3D viewer loads', viewer);
     const cookies = await appSession.cookies.get({ url: engine.origin });
     cookies.length === 1 && cookies[0].httpOnly ? pass('the session cookie is HttpOnly', cookies[0].name) : fail('the session cookie is HttpOnly', cookies.map((c) => c.name));
     // Why cookie encryption can stay off: the secret is never written to disk.

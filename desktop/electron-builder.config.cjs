@@ -30,7 +30,9 @@ module.exports = {
   copyright: 'Copyright 2026 Christopher Price',
   artifactName: 'ModelMover-${version}-${os}-${arch}.${ext}',
   directories: { output: 'dist', buildResources: 'build' },
-  files: ['main.js', 'lib/**/*.js', 'assets/**', 'engine/**', 'package.json', '!**/*.map', '!**/{test,tests,__tests__}/**', '!**/*.{md,markdown}', 'engine/docs/**/*.md'],
+  files: ['main.js', 'lib/**/*.js', 'assets/**', 'engine/**', 'package.json', '!**/*.map', '!**/{test,tests,__tests__}/**', '!**/*.{md,markdown}', 'engine/docs/**/*.md', { from: 'node_modules/three/examples/jsm', to: 'node_modules/three/examples/jsm' }],
+  // electron-builder drops folders called "examples" from dependencies, and three keeps the viewer's
+  // loaders and passes in one: the last entry of `files` copies them back in.
   asar: true,
   npmRebuild: false, // no native modules
   // Electron fuses, flipped before signing: no running as plain Node.js, no NODE_OPTIONS, no
