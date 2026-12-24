@@ -77,7 +77,7 @@ test('lepoly destination: upload, asset with the footer, processing, collections
   const created = fakes.state.lepoly.created.at(-1);
   assert.equal(created.name, 'Boat');
   assert.match(created.description, /^A boat\n\n\*Imported from \[Sketchfab\]\(https:\/\/sketchfab.com\/3d-models\/m1\) · Tags: sea · License: CC Attribution-NonCommercial\*$/);
-  assert.equal(created.source, 'modelmover/1.1.0');
+  assert.equal(created.source, 'modelmover/1.2.0');
   assert.ok(created.idempotencyKey.startsWith('x2lp-'));
   const ready = await lepoly.waitReady(result);
   assert.equal(ready.url, `https://lepoly.test/${result.id}`);

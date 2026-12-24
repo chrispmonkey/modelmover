@@ -1,7 +1,7 @@
 {
   "name": "modelmover-desktop",
   "productName": "Model Mover",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "Model Mover as a desktop app: copy your 3D models between platforms without a terminal.",
   "author": "Christopher Price",

@@ -58,7 +58,7 @@ export function putFileRange(url, filePath, start, end, onBytes = () => {}, { si
 }
 
 export class Lepoly {
-  constructor(key, { base = BASE, source = 'modelmover/1.1.0' } = {}) {
+  constructor(key, { base = BASE, source = 'modelmover/1.2.0' } = {}) {
     if (!key) throw new ApiError('lepoly', 401, 'UNAUTHORIZED', 'A lepoly API key is required.');
     this.key = key.trim();
     this.base = base;
