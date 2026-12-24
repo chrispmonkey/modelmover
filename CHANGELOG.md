@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.2.0
+
+- **Viewer: no flicker while resizing.** The 3D stage is redrawn in the same frame the window changes size.
+
 ### Added
 - **Desktop app: a setup page before any question.** The first start says what your system may ask about, why, and whether you need it, with a button for each thing that makes it ask: a test notification, Phone remote, and (on a Mac) looking in Downloads, Desktop and Documents for records from an older command-line version. Nothing is turned on until you press its button. Skip it, or come back from **Help → Permissions and Setup…**. [Help](docs/help/desktop-permissions.md).
 - **Desktop app: open source licences.** **Help → Open Source Licences** opens the licences of everything the app ships, with libvips' (LGPL) source and how to replace it.
@@ -15,10 +19,6 @@
 - **Desktop app: no more "Model Mover Safe Storage" keychain question.** Cookie encryption is off, so the app no longer keeps that keychain item. The only cookie of its own is the session secret, which is never written to disk.
 - **Desktop app on a Mac: Downloads, Desktop and Documents are left alone at start**, so macOS doesn't ask about them out of nowhere. Records already brought in are kept; to search those folders for older ones, use the setup page.
 - **Desktop app: the "update is ready" notification waits** until the setup page has been finished or skipped.
-
-## 1.2.0
-
-- **Viewer: no flicker while resizing.** The 3D stage is redrawn in the same frame the window changes size.
 
 ### Added
 - **Every wait shows.** Screens that read from a platform now hold placeholders shaped like what is coming (the check before anything moves, the catalog, the setup, the lepoly library and a model's page, the help, Phone remote), buttons show a spinner while they work, and long writes in the library say how far they are ("Deleting 2 of 3"). A read that fails, or takes more than 15 seconds, offers **Try again**. Placeholders appear only after 300 ms, stop moving with reduced motion, and are announced to screen readers. The library no longer says "No libraries yet" while it is still reading them.

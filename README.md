@@ -99,7 +99,7 @@ npm start
 
 The same app in its own window, for macOS, Windows and Linux: no terminal, no Node.js, no link to copy.
 
-**Install.** Download it from the [Releases page](https://github.com/chrispmonkey/modelmover/releases) once a desktop release is published: `ModelMover-<version>-mac-universal.dmg` (Apple silicon and Intel), the `.exe` installer for Windows, or the `.AppImage` / `.deb` for Linux. Open the `.dmg` and drag **Model Mover** to Applications; on Windows run the installer; on Linux make the AppImage executable, or install the `.deb`.
+**Install (macOS 12 or newer).** Download `ModelMover-<version>-mac-universal.dmg` (Apple silicon and Intel) from the [latest release](https://github.com/chrispmonkey/modelmover/releases/latest), open it and drag **Model Mover** to Applications. There is no published Windows or Linux download yet; those can be built from `desktop/` and haven't been tested.
 
 **First run.** Open **Model Mover**. The window shows the same five steps as the browser app ([The app](#the-app)), already signed in: the app makes a new session secret each start and hands it to its own window, so there is no link to open. Links to other sites (a platform's settings page, lepoly) open in your usual browser. The first time, a setup page says what your system may ask about and why, with a button for each; all of it is optional, and **Help → Permissions and Setup…** brings it back ([Permissions in the desktop app](docs/help/desktop-permissions.md)).
 
