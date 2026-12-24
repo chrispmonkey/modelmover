@@ -6,10 +6,19 @@
 
 import { renderMarkdown, plainText } from '/markdown.js';
 import { h, api, ICON_HELP, svg, typing, slidePanel } from '/ui.js';
+import { loadInto, helpSkeleton } from '/loading.js';
+
+const HELP_FAILED = () => 'The help didn’t load. Is the terminal window still running?';
 
 let index = null; // [{ slug, title, group, summary, markdown, text }]
 async function articles() {
-  index ??= api('/api/help?full').then((list) => list.map((a) => ({ ...a, text: plainText(a.markdown).toLowerCase() })));
+  index ??= api('/api/help?full').then(
+    (list) => list.map((a) => ({ ...a, text: plainText(a.markdown).toLowerCase() })),
+    (error) => {
+      index = null; // so Try again asks again
+      throw error;
+    },
+  );
   return index;
 }
 
@@ -93,12 +102,13 @@ function navEl(list, current, open) {
 }
 
 /** The full help page, for /help and /help/<slug>. */
-export async function mountHelpPage(root, slug) {
-  const list = await articles().catch(() => null);
-  if (!list) {
-    root.replaceChildren(h('div', { class: 'help-page' }, h('p', { class: 'error-text', text: 'The help didn’t load. Is the terminal window still running?' })));
-    return;
-  }
+export function mountHelpPage(root, slug) {
+  const frame = h('div', { class: 'help-page' });
+  root.replaceChildren(frame);
+  return loadInto(frame, { status: 'Loading the help…', placeholder: helpSkeleton, load: articles, failed: HELP_FAILED, render: (list) => showHelpPage(root, slug, list) });
+}
+
+function showHelpPage(root, slug, list) {
   const nav = h('div');
   const main = h('div', { class: 'help-main' });
   let current = list.some((a) => a.slug === slug) ? slug : 'getting-started';
@@ -159,7 +169,10 @@ export async function openHelp(slug = null, anchor = null) {
     content.replaceChildren(navEl(list, null, show));
   };
   const input = searchBox(
-    (q) => (q.trim() ? content.replaceChildren(resultsEl(search(list, q), q, show)) : home()),
+    (q) => {
+      if (!list.length) return; // still loading: what is typed is searched once it has
+      q.trim() ? content.replaceChildren(resultsEl(search(list, q), q, show)) : home();
+    },
     () => {
       const first = search(list, input.value)[0];
       if (first) show(first.slug);
@@ -170,18 +183,21 @@ export async function openHelp(slug = null, anchor = null) {
     label: 'Help',
     children: [h('div', { class: 'help-panel-head' }, h('h2', { text: 'Help' }), full, close), input, content],
   }));
-  content.replaceChildren(h('p', { class: 'hint', text: 'Loading…' }));
-  try {
-    list = await articles();
-  } catch {
-    content.replaceChildren(h('p', { class: 'error-text', text: 'The help didn’t load. Is the terminal window still running?' }));
-    return;
-  }
-  if (slug) show(slug, anchor);
-  else {
-    home();
-    input.focus();
-  }
+  await loadInto(content, {
+    status: 'Loading the help…',
+    placeholder: helpSkeleton,
+    load: articles,
+    failed: HELP_FAILED,
+    render: (loaded) => {
+      list = loaded;
+      if (input.value.trim()) content.replaceChildren(resultsEl(search(list, input.value), input.value, show));
+      else if (slug) show(slug, anchor);
+      else {
+        home();
+        input.focus();
+      }
+    },
+  });
 }
 
 /** A small "?" that opens the article explaining what it sits beside. */

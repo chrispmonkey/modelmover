@@ -9,6 +9,7 @@
 
 import { h, svg, api, withPending, confirmDialog } from '/ui.js';
 import { helpLink } from '/help.js';
+import { loadInto, remoteSkeleton } from '/loading.js';
 import { encodeQr, qrToSvg } from '/qr.js';
 
 const ICON_PHONE = '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><rect x="4.75" y="1.75" width="8.5" height="14.5" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 13.5h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
@@ -37,16 +38,23 @@ export function phoneRemoteCard({ say = () => {} } = {}) {
   let timer = null;
   const el = h('section', { class: 'acct-card remote-card', 'aria-labelledby': 'remote-title' });
 
-  async function load() {
-    try {
-      state = await api('/api/remote');
-      problem = '';
-    } catch (error) {
+  const head = () => h('div', { class: 'acct-card-head' }, svg(ICON_PHONE), h('h3', { id: 'remote-title', text: 'Phone remote' }));
+
+  function load() {
+    const body = h('div', { class: 'remote-body remote-last' });
+    el.replaceChildren(head(), body);
+    return loadInto(body, {
+      status: 'Loading Phone remote…',
+      placeholder: remoteSkeleton,
+      load: () => api('/api/remote'),
+      render: (next) => {
+        state = next;
+        draw();
+      },
       // A 404 here means the running Model Mover is older than this page (it started before Phone
       // remote was added): only a restart brings the routes in.
-      problem = error.status === 404 ? 'This copy of Model Mover started before Phone remote was added. Quit it and start it again to use it.' : `Phone remote couldn’t load: ${error.message}`;
-    }
-    draw();
+      failed: (error) => (error.status === 404 ? 'This copy of Model Mover started before Phone remote was added. Quit it and start it again to use it.' : `Phone remote couldn’t load: ${error.message}`),
+    });
   }
 
   async function act(button, pending, path, body, after) {
@@ -64,14 +72,7 @@ export function phoneRemoteCard({ say = () => {} } = {}) {
   }
 
   function draw() {
-    const head = () => h('div', { class: 'acct-card-head' }, svg(ICON_PHONE), h('h3', { id: 'remote-title', text: 'Phone remote' }));
-    if (!state) {
-      const retry = h('button', { class: 'btn btn-text', type: 'button', text: 'Try again', onclick: () => ((problem = ''), draw(), load()) });
-      return el.replaceChildren(
-        head(),
-        h('div', { class: 'remote-body remote-last' }, problem ? h('p', { class: 'error-text', role: 'alert', text: problem }) : h('p', { class: 'remote-note', text: 'Loading…' }), problem ? h('div', { class: 'remote-actions' }, retry) : null),
-      );
-    }
+    if (!state) return;
     if (!state.available) {
       return el.replaceChildren(head(), h('div', { class: 'remote-body remote-last' }, h('p', { class: 'remote-note', text: 'Not available in this copy of Model Mover. Start it with modelmover (or the desktop app) to use a phone remote.' })));
     }
@@ -80,6 +81,7 @@ export function phoneRemoteCard({ say = () => {} } = {}) {
     box.addEventListener('change', async () => {
       box.disabled = true;
       problem = '';
+      el.querySelector('.remote-toggle .t')?.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }), box.checked ? ' Turning on…' : ' Turning off…');
       try {
         state = await api('/api/remote/enable', { on: box.checked });
         if (state.ok === false) problem = state.error;

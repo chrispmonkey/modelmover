@@ -386,7 +386,7 @@ export async function openAccountsPanel(ctx, start = {}) {
             },
           })
         : null,
-      session.pair ? h('button', { class: 'btn btn-text', type: 'button', text: 'Disconnect both', onclick: () => ctx.onDisconnect() }) : null,
+      session.pair ? h('button', { class: 'btn btn-text', type: 'button', text: 'Disconnect both', onclick: (event) => ctx.onDisconnect(event.currentTarget) }) : null,
       h('span', { class: 'hint' }, helpLink('keys', 'How keys are kept', 'remember-on-this-computer')),
     );
     body.replaceChildren(...[...top, ...cards, accounts.length || adding ? null : h('p', { class: 'hint', text: 'No accounts yet. Add one, or connect a platform in the steps.' }), remote.el, foot].filter(Boolean));

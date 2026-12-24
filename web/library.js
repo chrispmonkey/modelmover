@@ -8,14 +8,13 @@
 
 import { dropdown } from '/menu.js';
 import { open3d, textButton, thumbButton, versionSources } from '/view3d.js';
-import { showNoSession, typing } from '/ui.js';
+import { showNoSession, typing, withPending } from '/ui.js';
+import { loadInto, statusLine, progressLine, errorBlock, spinner, cardSkeletons, rowSkeletons, sideSkeleton, drawerSkeleton } from '/loading.js';
 import { validPageSize, pageCount, pageSlice, showingText, selectionSpread, notOnPageText, onlySelected } from '/paging.js';
 import { readPref, writePref, layoutToggle, miniPager, pager, listTable, selectionControls, picker, landOnPage } from '/catalog-ui.js';
 import { asCard, stateOf, STATES, SIZE_BUCKETS, DATE_BUCKETS, VERSION_BUCKETS, DEFAULT_FILTERS, filtered, matches, stateCounts, formatCounts, SORTS, SORT_COLUMNS, validSort, sortCards, READ_AT_ONCE } from '/library-catalog.js';
 
 const ACCEPT = ['.glb', '.gltf', '.obj', '.fbx', '.stl', '.ply', '.usdz', '.usda', '.usdc', '.zip', '.step', '.stp', '.iges', '.igs', '.blend'];
-const PENDING_AFTER = 300;
-const PENDING_HOLD = 500;
 
 // ---- small helpers ------------------------------------------------------------------------------
 
@@ -65,28 +64,6 @@ const compact = (n) => (n >= 999_500 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `
 const date = (iso) => (iso ? new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const extOf = (name) => (name.match(/\.[^.]+$/)?.[0] ?? '').toLowerCase();
-
-/** Shows `label` on the button only if the work takes longer than 300 ms, then for at least 500 ms. */
-async function withPending(button, label, work) {
-  if (!button) return work();
-  const original = button.textContent;
-  button.disabled = true;
-  let shownAt = 0;
-  const timer = setTimeout(() => {
-    shownAt = performance.now();
-    button.textContent = label;
-  }, PENDING_AFTER);
-  try {
-    return await work();
-  } finally {
-    clearTimeout(timer);
-    if (shownAt) await sleep(Math.max(0, PENDING_HOLD - (performance.now() - shownAt)));
-    if (button.isConnected) {
-      button.textContent = original;
-      button.disabled = false;
-    }
-  }
-}
 
 class LibError extends Error {
   constructor(status, error = {}) {
@@ -167,6 +144,11 @@ export function mountLibrary(root, ctx = {}) {
     cursor: null, // where reading stopped, when a library holds more than READ_AT_ONCE
     complete: false,
     loadingAssets: false,
+    booting: true, // the key, plan and libraries aren't in yet
+    failed: false, // they didn't come
+    assetsError: null,
+    collectionsLoading: false,
+    searching: false,
     noStats: false, // lepoly refused include=stats: list without face counts
     extras: [], // search results not among the models read (only while reading is incomplete)
     hits: null, // ids lepoly's own search found for the query, or null
@@ -365,14 +347,20 @@ export function mountLibrary(root, ctx = {}) {
   const clearError = (slot = els.notice) => slot.replaceChildren();
 
   /** Runs a write; shows the refusal in `slot` instead of throwing. Resolves with the result or null. */
-  async function attempt(work, slot = els.notice) {
+  async function attempt(work, slot = els.notice, label = null) {
     clearError(slot);
+    // A write from a dialog or a menu has no button left to show it is working: `label` says it here.
+    const timer = label && setTimeout(() => slot.replaceChildren(statusLine(label)), 300);
     try {
-      return await work();
+      const result = await work();
+      if (label) clearError(slot);
+      return result;
     } catch (error) {
       showError(error, slot);
       if (error.code === 'PLAN_SPACE_OVER_PLAN' || error.code?.startsWith('PLAN_')) refreshPlan();
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -496,6 +484,8 @@ export function mountLibrary(root, ctx = {}) {
   }
 
   function renderLibraries() {
+    if (state.booting) return els.libraries.replaceChildren(sideSkeleton(2));
+    if (state.failed) return els.libraries.replaceChildren();
     els.libraries.replaceChildren(
       ...state.libraries.map((lib) =>
         listButton({ label: lib.name, count: lib.assetCount, current: lib.id === state.libraryId, onclick: () => openLibrary(lib.id) }),
@@ -518,6 +508,8 @@ export function mountLibrary(root, ctx = {}) {
   }
 
   function renderCollections() {
+    if (state.booting || state.collectionsLoading) return els.collections.replaceChildren(sideSkeleton());
+    if (state.failed) return els.collections.replaceChildren();
     const items = [
       listButton({ label: 'All models', count: library()?.assetCount, current: !state.collectionId, onclick: () => openCollection(null) }),
       ...state.collections.map((c) => listButton({ label: c.name, count: c.assetCount, current: c.id === state.collectionId, onclick: () => openCollection(c.id) })),
@@ -540,11 +532,27 @@ export function mountLibrary(root, ctx = {}) {
 
   async function loadLibraries() {
     state.libraries = await all('/libraries', { include: 'assetCount' });
+    state.booting = false;
     if (!state.libraries.some((l) => l.id === state.libraryId)) state.libraryId = state.libraries[0]?.id ?? null;
     renderLibraries();
   }
 
-  async function loadCollections() {
+  async function loadCollections({ reset = false } = {}) {
+    if (reset) {
+      state.collections = [];
+      state.collectionsLoading = true;
+      els.newCollection.replaceChildren();
+      renderCollections();
+    }
+    try {
+      await readCollections();
+    } finally {
+      state.collectionsLoading = false;
+      renderCollections();
+    }
+  }
+
+  async function readCollections() {
     state.collections = state.libraryId ? await all(`/libraries/${state.libraryId}/collections`, { include: 'assetCount' }) : [];
     if (!state.collections.some((c) => c.id === state.collectionId)) state.collectionId = null;
     renderCollections();
@@ -557,7 +565,7 @@ export function mountLibrary(root, ctx = {}) {
     resetView();
     renderLibraries();
     renderHead();
-    await Promise.all([loadCollections().catch(showError), loadAssets(true)]);
+    await Promise.all([loadCollections({ reset: true }).catch(showError), loadAssets(true)]);
   }
 
   async function openCollection(id) {
@@ -594,7 +602,7 @@ export function mountLibrary(root, ctx = {}) {
       confirm: 'Create library',
     });
     if (!values) return;
-    const created = await attempt(() => lp('POST', '/libraries', { body: { name: values.name, ...(values.description ? { description: values.description } : {}) } }));
+    const created = await attempt(() => lp('POST', '/libraries', { body: { name: values.name, ...(values.description ? { description: values.description } : {}) } }), els.notice, 'Creating the library…');
     if (!created) return;
     await loadLibraries();
     await openLibrary(created.data.id);
@@ -610,7 +618,7 @@ export function mountLibrary(root, ctx = {}) {
       destructive: true,
     });
     if (!ok) return;
-    const done = await attempt(() => lp('DELETE', `/libraries/${lib.id}`));
+    const done = await attempt(() => lp('DELETE', `/libraries/${lib.id}`), els.notice, 'Deleting the library…');
     if (done === null) return;
     state.libraryId = null;
     await loadLibraries();
@@ -628,6 +636,8 @@ export function mountLibrary(root, ctx = {}) {
     if (!values) return null;
     const created = await attempt(() =>
       lp('POST', `/libraries/${state.libraryId}/collections`, { body: { name: values.name, ...(values.description ? { description: values.description } : {}) } }),
+      els.notice,
+      'Creating the collection…',
     );
     if (!created) return null;
     await loadCollections();
@@ -646,7 +656,7 @@ export function mountLibrary(root, ctx = {}) {
       confirm: 'Save',
     });
     if (!values) return;
-    const done = await attempt(() => lp('PATCH', `/collections/${c.id}`, { body: { name: values.name, description: values.description || null } }));
+    const done = await attempt(() => lp('PATCH', `/collections/${c.id}`, { body: { name: values.name, description: values.description || null } }), els.notice, 'Saving the collection…');
     if (!done) return;
     await loadCollections();
     renderHead();
@@ -662,7 +672,7 @@ export function mountLibrary(root, ctx = {}) {
       destructive: true,
     });
     if (!ok) return;
-    const done = await attempt(() => lp('DELETE', `/collections/${c.id}`));
+    const done = await attempt(() => lp('DELETE', `/collections/${c.id}`), els.notice, 'Deleting the collection…');
     if (done === null) return;
     state.collectionId = null;
     await loadCollections();
@@ -674,12 +684,17 @@ export function mountLibrary(root, ctx = {}) {
   function renderHead() {
     const lib = library();
     const c = collection();
+    if (state.booting || state.failed) {
+      els.title.textContent = state.failed ? 'Couldn’t open your library' : 'lepoly library';
+      els.sub.replaceChildren(state.failed ? '' : statusLine('Reading your libraries…', { retry: state.slow ? refresh : null }));
+      els.headActions.replaceChildren(...(state.failed ? [h('button', { class: 'btn btn-primary', type: 'button', onclick: refresh }, 'Try again')] : []));
+      els.toolbar.hidden = true;
+      return;
+    }
     if (!lib) {
       els.title.textContent = state.libraries.length ? 'Choose a library' : 'No libraries yet';
       els.sub.textContent = can('library.create') ? 'Create one to hold your models.' : '';
-      els.headActions.replaceChildren(
-        can('library.create') && h('button', { class: 'btn btn-primary', type: 'button', onclick: createLibrary }, 'New library'),
-      );
+      els.headActions.replaceChildren(...(can('library.create') ? [h('button', { class: 'btn btn-primary', type: 'button', onclick: createLibrary }, 'New library')] : []));
       els.toolbar.hidden = true;
       return;
     }
@@ -753,6 +768,7 @@ export function mountLibrary(root, ctx = {}) {
       touched();
     }
     state.loadingAssets = true;
+    state.assetsError = null;
     renderGrid();
     const path = state.collectionId ? `/collections/${state.collectionId}/assets` : `/libraries/${state.libraryId}/assets`;
     let read = 0;
@@ -785,7 +801,10 @@ export function mountLibrary(root, ctx = {}) {
         state.extras = state.extras.filter((e) => !ids.has(e.id));
       }
     } catch (error) {
-      if (ticket === assetsTicket) showError(error);
+      if (ticket === assetsTicket) {
+        state.assetsError = error;
+        if (state.assets.length) showError(error);
+      }
     } finally {
       if (ticket === assetsTicket) {
         state.loadingAssets = false;
@@ -843,6 +862,7 @@ export function mountLibrary(root, ctx = {}) {
     if (!q.trim()) {
       searchTicket++;
       state.hits = null;
+      state.searching = false;
       state.extras = [];
       state.matchedBy.clear();
       touched();
@@ -855,6 +875,8 @@ export function mountLibrary(root, ctx = {}) {
     const q = state.filters.query.trim();
     if (!q || !state.libraryId) return;
     const ticket = ++searchTicket;
+    state.searching = true;
+    renderGrid();
     try {
       const page = await get('/search', { q, libraryId: state.libraryId, collectionId: state.collectionId ?? undefined, limit: 50, thumbnails: '1:1' });
       if (ticket !== searchTicket || state.filters.query.trim() !== q) return;
@@ -869,6 +891,11 @@ export function mountLibrary(root, ctx = {}) {
       renderGrid();
     } catch {
       // The name filter still works; lepoly's search adding nothing is not worth a warning.
+    } finally {
+      if (ticket === searchTicket) {
+        state.searching = false;
+        renderGrid();
+      }
     }
   }
 
@@ -1098,7 +1125,7 @@ export function mountLibrary(root, ctx = {}) {
   }
 
   function renderGrid() {
-    const nothingYet = !state.libraryId || (state.loadingAssets && !state.assets.length);
+    const nothingYet = state.booting || !state.libraryId || ((state.loadingAssets || state.assetsError) && !state.assets.length);
     if (nothingYet) {
       shownEls.clear();
       rendered.ids = [];
@@ -1106,17 +1133,21 @@ export function mountLibrary(root, ctx = {}) {
       state.pageOrder = [];
       els.list.table.hidden = true;
       els.list.tbody.replaceChildren();
-      els.grid.hidden = !state.libraryId;
+      const waiting = state.booting || (state.libraryId && !state.assetsError);
+      els.grid.hidden = !waiting;
       els.grid.classList.toggle('is-loading-list', state.layout === 'list');
-      els.grid.replaceChildren(...(state.libraryId ? Array.from({ length: 8 }, () => h('div', { class: 'skeleton lib-skeleton' })) : []));
+      els.grid.replaceChildren(...(waiting ? (state.layout === 'list' ? rowSkeletons : cardSkeletons)() : []));
+      els.results.toggleAttribute('aria-busy', Boolean(waiting));
       els.pages.el.hidden = true;
       els.pages.reset();
-      els.empty.hidden = true;
+      els.empty.hidden = !state.assetsError;
+      if (state.assetsError) els.empty.replaceChildren(errorBlock(`Couldn’t read these models: ${state.assetsError.message}`, () => loadAssets(true)));
       renderReadNote();
       renderToolbar([]);
       renderBulk();
       return;
     }
+    els.results.removeAttribute('aria-busy');
     const list = shownCards();
     const slice = pageSlice(list, state.page, state.pageSize);
     state.page = slice.page;
@@ -1142,6 +1173,7 @@ export function mountLibrary(root, ctx = {}) {
     const none = !state.assets.length && !state.extras.length && !state.loadingAssets;
     els.empty.hidden = list.length > 0 || (state.loadingAssets && !none);
     if (els.empty.hidden) return;
+    if (state.searching) return els.empty.replaceChildren(statusLine('Searching lepoly…'));
     const where = collection()?.name ?? library()?.name ?? 'this library';
     if (none && !state.filters.query.trim()) {
       els.empty.replaceChildren(
@@ -1162,7 +1194,7 @@ export function mountLibrary(root, ctx = {}) {
     const n = state.assets.length;
     if (state.loadingAssets && n) {
       els.readNote.hidden = false;
-      els.readNote.replaceChildren(h('p', { class: 'lib-muted' }, total ? `Reading models… ${n.toLocaleString()} of ${total.toLocaleString()}` : `Reading models… ${n.toLocaleString()}`));
+      els.readNote.replaceChildren(progressLine(total ? `Reading models… ${n.toLocaleString()} of ${total.toLocaleString()}` : `Reading models… ${n.toLocaleString()}`, n, total));
       return;
     }
     if (!state.loadingAssets && state.cursor) {
@@ -1266,7 +1298,7 @@ export function mountLibrary(root, ctx = {}) {
 
   async function addToCollection(collectionId, chosen) {
     const target = state.collections.find((c) => c.id === collectionId);
-    const result = await attempt(() => lp('POST', `/collections/${collectionId}/assets`, { body: { assetIds: chosen.map((a) => a.id) } }));
+    const result = await attempt(() => lp('POST', `/collections/${collectionId}/assets`, { body: { assetIds: chosen.map((a) => a.id) } }), els.notice, `Adding ${plural(chosen.length, 'model')}…`);
     if (!result) return;
     const added = result.data?.added ?? chosen.length;
     flash(`${plural(added, 'model')} added to ${target?.name ?? 'the collection'}${result.data?.alreadyPresent ? `; ${result.data.alreadyPresent} already there` : ''}.`);
@@ -1278,13 +1310,17 @@ export function mountLibrary(root, ctx = {}) {
 
   async function removeFromCollection(chosen, button) {
     const c = collection();
+    let done = 0;
     await withPending(button, 'Taking out…', async () => {
-      for (const asset of chosen) {
+      for (const [i, asset] of chosen.entries()) {
         const ok = await attempt(() => lp('DELETE', `/collections/${c.id}/assets/${asset.id}`));
-        if (ok === null) break;
+        if (ok === null) return; // the refusal is on screen
         dropCards([asset.id]);
+        done++;
+        if (i + 1 < chosen.length) els.notice.replaceChildren(progressLine(`Taking out ${i + 1} of ${chosen.length}…`, i + 1, chosen.length));
       }
     });
+    if (done === chosen.length) clearError();
     await loadCollections();
     renderHead();
     renderGrid();
@@ -1302,7 +1338,8 @@ export function mountLibrary(root, ctx = {}) {
     });
     if (!ok) return;
     const failures = [];
-    for (const asset of chosen) {
+    for (const [i, asset] of chosen.entries()) {
+      els.notice.replaceChildren(progressLine(`Deleting ${i + 1} of ${chosen.length}…`, i, chosen.length));
       try {
         await lp('DELETE', `/assets/${asset.id}`);
         dropCards([asset.id]);
@@ -1470,7 +1507,6 @@ export function mountLibrary(root, ctx = {}) {
     drawerReturn = from ?? document.activeElement;
     state.drawer = { assetId, asset: null, versions: null, downloads: {} };
     els.drawerTitle.textContent = findCard(assetId)?.name ?? 'Model';
-    els.drawerBody.replaceChildren(h('div', { class: 'skeleton-line' }), h('p', { class: 'loading-copy' }, 'Reading the model…'));
     els.drawer.inert = false;
     els.side.inert = els.main.inert = true; // modal: the page behind can't take focus
     els.drawer.classList.add('is-open');
@@ -1492,26 +1528,35 @@ export function mountLibrary(root, ctx = {}) {
     back?.focus();
   }
 
+  const readModel = (assetId) => Promise.all([get(`/assets/${assetId}`, { thumbnails: '1:1' }), all(`/assets/${assetId}/versions`)]);
+
   async function loadDrawer(assetId) {
+    // The first read has placeholders; a read after a change keeps the model on screen.
+    if (!state.drawer?.asset) {
+      return loadInto(els.drawerBody, { status: 'Reading the model…', placeholder: drawerSkeleton, load: () => readModel(assetId), render: (read) => showModel(assetId, read), failed: errorView });
+    }
     try {
-      const [asset, versions] = await Promise.all([get(`/assets/${assetId}`, { thumbnails: '1:1' }), all(`/assets/${assetId}/versions`)]);
-      if (state.drawer?.assetId !== assetId) return;
-      Object.assign(state.drawer, { asset, versions });
-      // Keep the card in step with what the drawer learned.
-      const card = findCard(assetId);
-      if (card) {
-        // What the drawer read (it has version counts and collections) over what the list said, keeping what it lacks.
-        for (const [key, value] of Object.entries(asCard(asset))) if (value != null) card[key] = value;
-        if (asset.collections && state.membership) {
-          state.membership.set(asset.id, asset.collections.filter((c) => c.libraryId == null || c.libraryId === state.libraryId).map((c) => c.name));
-        }
-        touched();
-      }
-      renderDrawer();
-      renderGrid();
+      showModel(assetId, await readModel(assetId));
     } catch (error) {
       if (state.drawer?.assetId === assetId) els.drawerBody.replaceChildren(errorView(error));
     }
+  }
+
+  function showModel(assetId, [asset, versions]) {
+    if (state.drawer?.assetId !== assetId) return;
+    Object.assign(state.drawer, { asset, versions });
+    // Keep the card in step with what the drawer learned.
+    const card = findCard(assetId);
+    if (card) {
+      // What the drawer read (it has version counts and collections) over what the list said, keeping what it lacks.
+      for (const [key, value] of Object.entries(asCard(asset))) if (value != null) card[key] = value;
+      if (asset.collections && state.membership) {
+        state.membership.set(asset.id, asset.collections.filter((c) => c.libraryId == null || c.libraryId === state.libraryId).map((c) => c.name));
+      }
+      touched();
+    }
+    renderDrawer();
+    renderGrid();
   }
 
   function renderDrawer() {
@@ -1575,7 +1620,7 @@ export function mountLibrary(root, ctx = {}) {
                       type: 'button',
                       'aria-label': `Take it out of ${c.name}`,
                       onclick: async () => {
-                        const done = await attempt(() => lp('DELETE', `/collections/${c.id}/assets/${asset.id}`), slot);
+                        const done = await attempt(() => lp('DELETE', `/collections/${c.id}/assets/${asset.id}`), slot, 'Taking it out…');
                         if (done === null) return;
                         if (state.collectionId === c.id) {
                           dropCards([asset.id]);
@@ -1697,7 +1742,7 @@ export function mountLibrary(root, ctx = {}) {
                 destructive: true,
               });
               if (!ok) return;
-              const done = await attempt(() => lp('DELETE', `/assets/${asset.id}/versions/${v.id}`), slot);
+              const done = await attempt(() => lp('DELETE', `/assets/${asset.id}/versions/${v.id}`), slot, `Deleting version ${v.number}…`);
               if (done !== null) await loadDrawer(asset.id);
             },
           },
@@ -1775,22 +1820,41 @@ export function mountLibrary(root, ctx = {}) {
     renderGrid();
   }
 
+  let refreshTicket = 0;
   async function refresh() {
+    const ticket = ++refreshTicket;
+    Object.assign(state, { booting: true, failed: false, slow: false });
     clearError();
     renderAll();
+    const slow = setTimeout(() => {
+      if (ticket !== refreshTicket || !state.booting) return;
+      state.slow = true;
+      renderHead();
+    }, 15000);
     try {
       const [key, plan] = await Promise.all([
         get('/key').catch(() => null),
         state.plan ? Promise.resolve(state.plan) : fetch('/api/plan').then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ]);
+      if (ticket !== refreshTicket) return;
       state.key = key;
       state.plan = plan;
       await loadLibraries();
+      if (ticket !== refreshTicket) return;
+      // From here the models and collections have their own placeholders.
+      state.booting = false;
+      state.loadingAssets = Boolean(state.libraryId);
+      state.collectionsLoading = Boolean(state.libraryId);
       renderAll();
       if (state.libraryId) await Promise.all([loadCollections().catch(showError), loadAssets(true)]);
       renderHead();
     } catch (error) {
+      if (ticket !== refreshTicket) return;
+      Object.assign(state, { booting: false, failed: true });
+      renderAll();
       showError(error);
+    } finally {
+      clearTimeout(slow);
     }
   }
 

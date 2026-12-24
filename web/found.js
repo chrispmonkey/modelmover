@@ -90,7 +90,7 @@ export function foundLine(dst, { onRecheck, counts = found.counts }) {
   const { exact, probable } = counts; // the app's own count leaves out what its records already know
   switch (found.status) {
     case 'checking':
-      return [h('span', { class: 'found-spin', 'aria-hidden': 'true' }), h('span', { text: found.text ?? `Checking what’s already in ${where}…` }), ' ', h('button', { class: 'btn btn-text', type: 'button', text: 'Stop', onclick: () => stopCheck() })];
+      return [h('span', { class: 'spin', 'aria-hidden': 'true' }), h('span', { text: found.text ?? `Checking what’s already in ${where}…` }), ' ', h('button', { class: 'btn btn-text', type: 'button', text: 'Stop', onclick: () => stopCheck() })];
     case 'done': {
       const parts = [];
       if (exact) parts.push(`${exact.toLocaleString()} already there`);

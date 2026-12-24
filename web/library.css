@@ -170,7 +170,6 @@
   .lib-card.is-picked .lib-pick { background: var(--accent); }
   .lib-card.is-picked .lib-pick .lib-icon { color: var(--on-accent); }
 }
-.lib-skeleton { aspect-ratio: 184 / 236; }
 
 /* ---- uploads ------------------------------------------------------------------------------------ */
 

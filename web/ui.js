@@ -87,15 +87,30 @@ export async function api(path, body) {
   return data;
 }
 
-/** Shows a pending state only if the wait passes 300ms, then holds it at least 500ms. */
+let liveRegion = null;
+/** Says `text` to screen readers, politely, once. */
+export function announce(text) {
+  if (!liveRegion?.isConnected) document.body.append((liveRegion = h('p', { class: 'visually-hidden', role: 'status' })));
+  liveRegion.textContent = '';
+  setTimeout(() => (liveRegion.textContent = text), 30);
+}
+
+/**
+ * A button while it works: off and aria-busy at once; a spinner and `label` only if the wait passes
+ * 300 ms, then for at least 500 ms.
+ */
 export async function withPending(button, label, work) {
+  if (!button) return work();
   const original = [...button.childNodes]; // icons and labels, not only text
   button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
   let shownAt = 0;
   const timer = setTimeout(() => {
     const words = button.querySelector('.tab-label, .bar-label');
     if (words) words.textContent = label;
     else button.textContent = label;
+    button.prepend(h('span', { class: 'spin', 'aria-hidden': 'true' }));
+    announce(label);
     shownAt = performance.now();
   }, 300);
   try {
@@ -107,7 +122,20 @@ export async function withPending(button, label, work) {
       button.replaceChildren(...original);
       if (button.querySelector('.bar-label')) button.querySelector('.bar-label').textContent = button.getAttribute('aria-label');
       button.disabled = false;
+      button.removeAttribute('aria-busy');
     }
+  }
+}
+
+/** For what isn't a button (a switcher, a row of them): busy while `work` runs, said if it takes a moment. */
+export async function whileBusy(el, label, work) {
+  el?.setAttribute('aria-busy', 'true');
+  const timer = setTimeout(() => announce(label), 300);
+  try {
+    return await work();
+  } finally {
+    clearTimeout(timer);
+    el?.removeAttribute('aria-busy');
   }
 }
 

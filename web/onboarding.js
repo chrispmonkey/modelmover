@@ -8,6 +8,7 @@ import { h, api, withPending, bytes, plural, svg, confirmDialog, ICON_CHECK } fr
 import { dropdown } from '/menu.js';
 import { helpButton, helpLink } from '/help.js';
 import { slugify } from '/markdown.js';
+import { loadInto, checkSkeleton, practiceSkeleton } from '/loading.js';
 import { screenFromHash, reachableSteps, sideReady, backOf, connectedAs, changeNote, keptNote, placeholderFor } from '/setup-steps.js';
 
 export { screenFromHash };
@@ -838,15 +839,15 @@ export async function startOnboarding(root, { session, start = 'from', history: 
 
   // ---- 4: check ----
 
-  async function check() {
+  function check() {
     const s = flow.session;
     // Both sides connected to the route picked, or the side still missing first (Forward, say, after the route changed).
     if (!bothReady()) return show(nextConnect());
     const from = byId[s.source.provider];
     const to = byId[s.destination.provider];
-    const body = h('div', { class: 'check-body' }, h('p', { class: 'hint', text: `Reading what’s on ${from.name} and checking the limits on both sides…` }));
+    const body = h('div', { class: 'check-body' });
     const next = h('button', { class: 'btn btn-primary btn-wide', type: 'button', text: 'Choose models', onclick: () => finish() });
-    const practice = h('button', { class: 'btn', type: 'button', text: 'Try a practice run' });
+    const practice = h('button', { class: 'btn', type: 'button', text: 'Try a practice run', disabled: true });
     const practiceOut = h('div', { class: 'practice', 'aria-live': 'polite' });
     frame(
       'check',
@@ -862,23 +863,30 @@ export async function startOnboarding(root, { session, start = 'from', history: 
       backButton('check'),
     );
 
-    let report;
-    try {
-      report = await api('/api/transfer/dry-run', {});
-    } catch (error) {
-      body.replaceChildren(h('p', { class: 'error-text', text: `Couldn’t read ${from.name}: ${error.message}` }), h('p', { class: 'hint' }, helpLink('troubleshooting', 'Troubleshooting')));
-      return;
-    }
-    body.replaceChildren(...checkReport(report, from, to).filter(Boolean));
-    practice.onclick = async () => {
-      try {
-        const fresh = await withPending(practice, 'Running…', () => api('/api/transfer/dry-run', {}));
-        practiceOut.replaceChildren(...practiceRun(fresh, from, to).filter(Boolean));
-        practiceOut.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-      } catch (error) {
-        practiceOut.replaceChildren(h('p', { class: 'error-text', text: error.message }));
-      }
-    };
+    const dryRun = () => api('/api/transfer/dry-run', {});
+    loadInto(body, {
+      status: `Reading what’s on ${from.name} and checking the limits on both sides…`,
+      placeholder: checkSkeleton,
+      load: dryRun,
+      render: (report) => {
+        body.replaceChildren(...checkReport(report, from, to).filter(Boolean));
+        practice.disabled = false;
+      },
+      failed: (error) => `Couldn’t read ${from.name}: ${error.message}`,
+      extra: () => h('p', { class: 'hint' }, helpLink('troubleshooting', 'Troubleshooting')),
+    });
+    practice.onclick = () =>
+      withPending(practice, 'Running…', () =>
+        loadInto(practiceOut, {
+          status: 'Working out what would be copied…',
+          placeholder: practiceSkeleton,
+          load: dryRun,
+          render: (report) => {
+            practiceOut.replaceChildren(...practiceRun(report, from, to).filter(Boolean));
+            practiceOut.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+          },
+        }),
+      );
   }
 
   function checkReport(report, from, to) {

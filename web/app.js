@@ -9,8 +9,9 @@ import { fadingScrollbars } from '/scrollbars.js';
 
 fadingScrollbars();
 import { inLepoly, moveSources, open3d, thumbButton } from '/view3d.js';
-import { h, svg, api, withPending, bytes, plural, compact, confirmDialog, typing, ICON_CHECK, ICON_MOVE, ICON_LIBRARY, ICON_SEARCH, ICON_HELP, libraryTabLabel, showNoSession } from '/ui.js';
-import { startOnboarding, stepper, screenFromHash } from '/onboarding.js';
+import { h, svg, api, withPending, whileBusy, bytes, plural, compact, confirmDialog, typing, ICON_CHECK, ICON_MOVE, ICON_LIBRARY, ICON_SEARCH, ICON_HELP, libraryTabLabel, showNoSession } from '/ui.js';
+import { startOnboarding, providers, stepper, screenFromHash } from '/onboarding.js';
+import { loadInto, statusLine, spinner, cardSkeletons, rowSkeletons, toolbarSkeleton, slipSkeleton, pageSkeleton, librarySkeleton, bone } from '/loading.js';
 import { routeSwitchers, accountsButton, openAccountsPanel, noteRoute, lastRoute, nameOf } from '/accounts.js';
 import { helpButton, helpLink, mountHelpPage, openHelp } from '/help.js';
 import { validPageSize, pageCount, pageSlice, showingText, selectionSpread, notOnPageText, onlySelected } from '/paging.js';
@@ -207,7 +208,9 @@ function renderAccounts() {
   }
   // The route: one switcher per side, the swap between them, then Accounts and Help.
   const manage = accountsButton(() => openAccounts());
-  accountsEl.append(els.tabs, manage, help);
+  // Holds the switchers' place until they are built, so the bar doesn't jump.
+  const place = h('span', { class: 'sk sk-wait acct-route-wait', 'aria-hidden': 'true' });
+  accountsEl.append(els.tabs, place, manage, help);
   const drawn = (els.routeDrawn = {});
   routeSwitchers({
     session: s,
@@ -219,12 +222,12 @@ function renderAccounts() {
   })
     .then((route) => {
       if (els.routeDrawn !== drawn || !manage.isConnected) return;
-      manage.before(route);
+      place.replaceWith(route);
       // After a switch from the keyboard, focus goes back to the switcher it started from.
       if (state.focusSwitcher) route.querySelectorAll('.acct-switch, .acct-swap')[{ source: 0, swap: 1, destination: 2 }[state.focusSwitcher]]?.focus();
       state.focusSwitcher = null;
     })
-    .catch(() => {});
+    .catch(() => place.remove());
 }
 
 /** The Accounts panel, over the page. Changes to the side accounts reload the catalog. */
@@ -238,9 +241,9 @@ function openAccounts(start = {}) {
         renderAccounts();
         if (kept && state.view === 'move' && (kept.source !== sideKey('source') || kept.destination !== sideKey('destination'))) returnToCatalog(session, kept);
       },
-      onDisconnect: async () => {
+      onDisconnect: async (button) => {
         try {
-          await api('/api/disconnect', {});
+          await withPending(button, 'Disconnecting…', () => api('/api/disconnect', {}));
           location.href = '/';
         } catch (error) {
           alertInline(error.message);
@@ -257,7 +260,7 @@ async function switchAccount(side, id) {
   state.focusSwitcher = side;
   const kept = keptNow();
   try {
-    const result = await api('/api/accounts/use', { account: id, side });
+    const result = await whileSwitching(() => api('/api/accounts/use', { account: id, side }));
     return settleSwitch(result, kept);
   } catch (error) {
     alertInline(error.message);
@@ -270,12 +273,14 @@ async function switchRoute(from, to, swap = false) {
   state.focusSwitcher = swap ? 'swap' : 'source';
   const kept = keptNow();
   try {
-    const result = swap ? await api('/api/accounts/swap', {}) : await api('/api/accounts/route', { source: from, destination: to });
+    const result = await whileSwitching(() => (swap ? api('/api/accounts/swap', {}) : api('/api/accounts/route', { source: from, destination: to })));
     return settleSwitch(result, kept);
   } catch (error) {
     alertInline(error.message);
   }
 }
+
+const whileSwitching = (work) => whileBusy(accountsEl.querySelector('.acct-route'), 'Switching accounts…', work);
 
 function settleSwitch(result, kept) {
   if (result.ok) return returnToCatalog(result.session, kept);
@@ -395,11 +400,14 @@ async function readyToLeave(why) {
 /** "Choose other models": a finished or paused run makes way for a new selection. */
 async function chooseOtherModels(button) {
   try {
-    await withPending(button, 'One moment…', () => api('/api/transfer/reset', {}));
+    const models = await withPending(button, 'Reading models…', async () => {
+      await api('/api/transfer/reset', {});
+      return fetchModels();
+    });
     state.run = null;
     state.items.clear();
     state.page = 1;
-    state.models = await fetchModels();
+    state.models = models;
     state.options.temporarilyDownloadable = false; // asked again for every copy, never remembered
     state.selected = new Set(state.models.filter((m) => m.available && !m.migrated && !matchOf(m)).map((m) => m.uid));
     buildCards();
@@ -438,7 +446,7 @@ function renderOnboarding(start, how = 'push') {
   // Not 'move': the Copy tab then leads back to the catalog instead of doing nothing.
   state.view = 'setup';
   for (const button of els.tabs?.children ?? []) button.setAttribute('aria-pressed', 'false');
-  startOnboarding(app, {
+  const open = () => startOnboarding(app, {
     session: state.session,
     start,
     history: how,
@@ -450,7 +458,14 @@ function renderOnboarding(start, how = 'push') {
       state.fromOnboarding = true;
       returnToCatalog(session, kept);
     },
-  }).catch((error) => app.replaceChildren(h('p', { class: 'error-text', text: `The setup didn’t load: ${error.message}` })));
+  });
+  loadInto(app, {
+    status: 'Loading the setup…',
+    placeholder: pageSkeleton,
+    load: providers,
+    render: () => state.view === 'setup' && open().catch((error) => app.replaceChildren(h('p', { class: 'error-text', text: `The setup didn’t load: ${error.message}` }))),
+    failed: (error) => `The setup didn’t load: ${error.message}`,
+  });
 }
 
 async function switchView(view, again = false) {
@@ -464,14 +479,14 @@ async function switchView(view, again = false) {
   }
   events?.close();
   state.libraryAccount = state.session.library.account;
-  app.replaceChildren(h('p', { class: 'sub', text: 'Opening your lepoly library…' }));
-  try {
-    const { mountLibrary } = await import('/library.js');
-    app.replaceChildren();
-    mountLibrary(app, { session: state.session, pricingUrl: state.session.pricingUrl, plan: state.plan });
-  } catch (error) {
-    app.replaceChildren(h('p', { class: 'error-text', text: `The library view didn’t load: ${error.message}` }));
-  }
+  return loadInto(app, {
+    status: 'Opening your lepoly library…',
+    placeholder: librarySkeleton,
+    load: () => import('/library.js'),
+    render: ({ mountLibrary }) => state.view === 'library' && mountLibrary(app, { session: state.session, pricingUrl: state.session.pricingUrl, plan: state.plan }),
+    failed: (error) => `The library view didn’t load: ${error.message}`,
+    retry: () => location.reload(), // a browser remembers a module that failed to load
+  });
 }
 
 function alertInline(message, role = 'alert') {
@@ -525,12 +540,19 @@ function itemSegments(item) {
 const els = {};
 const cards = new Map();
 
+let catalogTicket = 0; // a second try, or another account, outdates the read under way
+
 async function enterCatalog() {
+  const ticket = ++catalogTicket;
+  state.slow = false;
+  state.modelsError = null;
   noteRoute(state.session);
   buildCatalog();
-  const loadingTimer = setTimeout(() => {
-    if (!state.models) renderHead();
-  }, 300);
+  const slow = setTimeout(() => {
+    if (ticket !== catalogTicket || state.models || !els.h1?.isConnected) return;
+    state.slow = true;
+    renderHead();
+  }, 15000);
   connectEvents();
   try {
     const toLepoly = destIs('lepoly');
@@ -540,6 +562,7 @@ async function enterCatalog() {
       api(isTransfer() ? '/api/transfer' : '/api/migration'),
       toLepoly ? api('/api/plan').catch(() => null) : null,
     ]);
+    if (ticket !== catalogTicket) return;
     state.models = models;
     state.plan = plan;
     state.libraries = libraries;
@@ -551,9 +574,10 @@ async function enterCatalog() {
     state.keepSelection = null;
     for (const model of models) if (model.available && !model.migrated && (!keep || keep.has(model.uid))) state.selected.add(model.uid);
   } catch (error) {
+    if (ticket !== catalogTicket) return;
     state.modelsError = error.message;
   } finally {
-    clearTimeout(loadingTimer);
+    clearTimeout(slow);
   }
   buildCards();
   renderAll();
@@ -599,11 +623,25 @@ function buildCatalog() {
   app.replaceChildren(
     h('div', { class: 'catalog' }, h('div', {}, els.stepper, h('div', { class: 'head' }, els.h1, els.sub, els.found, els.backNote, els.total, els.notice), els.toolbar, els.results, els.empty, els.pager), els.slip),
   );
+  els.toolbarKey = null;
+  els.toolbar.replaceChildren(toolbarSkeleton());
+  els.slip.replaceChildren(slipSkeleton());
+  els.slip.hidden = false;
+  els.results.setAttribute('aria-busy', 'true');
   renderHead();
-  buildCards(); // skeletons until the catalog arrives
+  buildCards(); // placeholders until the catalog arrives
 }
 
 function renderAll() {
+  if (!state.models) {
+    // The read failed: nothing to filter or set up, and no placeholders left behind.
+    renderHead();
+    els.toolbar.replaceChildren();
+    els.slip.hidden = true;
+    buildCards();
+    return;
+  }
+  els.results.removeAttribute('aria-busy');
   renderHead();
   renderToolbar(true);
   renderSlip(true);
@@ -656,11 +694,12 @@ function renderHead() {
   if (!state.models) {
     if (state.modelsError) {
       els.h1.textContent = `Couldn’t read your models on ${src()}`;
-      els.sub.replaceChildren(state.modelsError, ' ', h('button', { class: 'btn btn-text', type: 'button', text: 'Try again', onclick: () => location.reload() }), ' · ', helpLink('troubleshooting', 'Troubleshooting'));
+      els.results.removeAttribute('aria-busy');
+      els.sub.replaceChildren(state.modelsError, ' ', h('button', { class: 'btn btn-text', type: 'button', text: 'Try again', onclick: () => enterCatalog() }), ' · ', helpLink('troubleshooting', 'Troubleshooting'));
       return;
     }
-    els.h1.replaceChildren(h('div', { class: 'skeleton-line' }));
-    els.sub.textContent = `Reading your models on ${src()}…`;
+    els.h1.replaceChildren(bone('sk-title sk-h1 sk-wait'));
+    els.sub.replaceChildren(statusLine(`Reading your models on ${src()}…`, { retry: state.slow ? () => enterCatalog() : null }));
     return;
   }
 
@@ -1214,9 +1253,9 @@ function buildCards() {
   els.pages.reset();
   if (!state.models) {
     els.table.hidden = true;
-    els.grid.hidden = false;
+    els.grid.hidden = Boolean(state.modelsError);
     els.grid.classList.toggle('is-loading-list', state.layout === 'list');
-    els.grid.replaceChildren(...Array.from({ length: 8 }, () => h('div', { class: 'skeleton' })));
+    els.grid.replaceChildren(...(state.modelsError ? [] : (state.layout === 'list' ? rowSkeletons : cardSkeletons)()));
     return;
   }
   applyFilter();
@@ -1336,7 +1375,7 @@ function updateCard(uid) {
               text: 'Retry',
               onclick: (event) => {
                 event.preventDefault();
-                api('/api/transfer/retry', { ids: [uid] }).catch((error) => alertInline(error.message));
+                withPending(event.currentTarget, 'Retrying…', () => api('/api/transfer/retry', { ids: [uid] })).catch((error) => alertInline(error.message));
               },
             })
           : null,
@@ -1349,8 +1388,8 @@ function updateCard(uid) {
 // ---- slip --------------------------------------------------------------------------------------
 
 function renderSlip(force = false) {
-  els.slip.hidden = !state.models;
-  if (!state.models) return;
+  if (!state.models) return; // still the placeholder, or hidden after a failed read
+  els.slip.hidden = false;
   const m = mode();
   const run = state.run;
   const key =
@@ -1412,8 +1451,11 @@ function librarySection() {
         onsubmit: async (event) => {
           event.preventDefault();
           try {
-            const library = await withPending(create, 'Creating…', () => api('/api/libraries', { name: els.newLibraryInput.value }));
-            state.libraries = await api(isTransfer() ? '/api/destination/libraries' : '/api/libraries');
+            const library = await withPending(create, 'Creating…', async () => {
+              const made = await api('/api/libraries', { name: els.newLibraryInput.value });
+              state.libraries = await api(isTransfer() ? '/api/destination/libraries' : '/api/libraries');
+              return made;
+            });
             state.options.libraryId = library.id;
             state.creatingLibrary = false;
             renderSlip(true);
@@ -1697,7 +1739,7 @@ function confirmSwitching() {
   const models = switchingModels();
   if (!state.options.temporarilyDownloadable || !models.length) return Promise.resolve(true);
   // Credits and licenses, read as it opens: what it may cost, what can't be switched, what is lent.
-  const numbers = h('div', { class: 'window-numbers', role: 'status', 'aria-live': 'polite' }, h('p', { text: 'Reading this account’s view-only credits…' }));
+  const numbers = h('div', { class: 'window-numbers', role: 'status', 'aria-live': 'polite' }, h('p', {}, spinner(), ' Reading this account’s view-only credits…'));
   api('/api/download-window/plan', { models: models.map((m) => ({ name: m.name, license: m.license ?? null })) })
     .then((plan) => numbers.replaceChildren(...plan.lines.map((line, i) => h('p', { class: i === 0 ? 'window-credits' : /no license/.test(line) ? 'window-unlicensed' : 'window-leftout' }, line))))
     .catch((error) => numbers.replaceChildren(h('p', { class: 'window-credits', text: `Couldn’t read this account’s view-only credits (${error.message}). Switching back uses up to ${plural(models.length, 'credit')}; each model is switched only if Sketchfab then says one is left.` })));
@@ -1965,8 +2007,11 @@ async function removeFromLepoly(models, button) {
   });
   if (!ok) return;
   try {
-    const { removed, failed } = await withPending(button, 'Removing…', () => api('/api/migration/remove', { uids: models.map((model) => model.uid), confirm: true }));
-    state.models = await api('/api/models');
+    const { removed, failed, fresh } = await withPending(button, `Removing ${plural(models.length, 'model')}…`, async () => {
+      const done = await api('/api/migration/remove', { uids: models.map((model) => model.uid), confirm: true });
+      return { ...done, fresh: await api('/api/models') };
+    });
+    state.models = fresh;
     for (const uid of removed) state.selected.delete(uid);
     buildCards();
     renderAll();
@@ -2410,13 +2455,20 @@ document.addEventListener('keydown', (event) => {
     renderAccounts();
     return mountHelpPage(app, location.pathname.split('/')[2] ?? null);
   }
-  try {
-    state.session = await api('/api/session');
-  } catch (error) {
-    if (error.code === 'NO_SESSION') return; // ui.js already says to open the terminal's link
-    app.replaceChildren(h('div', { class: 'connect' }, h('div', {}, h('h1', { text: 'The app isn’t answering' }), h('p', { class: 'lede', text: `Is the terminal window still running? (${error.message})` }))));
-    return;
-  }
+  // NO_SESSION: ui.js already says to open the terminal's link, and loadInto leaves that alone.
+  await loadInto(app, {
+    status: 'Starting Model Mover…',
+    load: () => api('/api/session'),
+    render: (session) => {
+      state.session = session;
+      start();
+    },
+    failed: (error) => `The app isn’t answering. Is the terminal window still running? (${error.message})`,
+    slowAfter: 8000,
+  });
+})();
+
+async function start() {
   resetCatalog();
   renderAccounts();
   renderWindowBanner();
@@ -2431,7 +2483,7 @@ document.addEventListener('keydown', (event) => {
   const last = !s.source && !s.destination ? lastRoute(s) : null;
   if (last) {
     const names = s.accounts.filter((a) => a.id === last.from || a.id === last.to).map(nameOf);
-    app.replaceChildren(h('p', { class: 'sub boot-note', role: 'status', text: `Connecting ${names.join(' and ')}…` }));
+    app.replaceChildren(h('p', { class: 'boot-note wait-line', role: 'status' }, spinner(), `Connecting ${names.join(' and ')}…`));
     const result = await api('/api/accounts/route', { source: last.from, destination: last.to }).catch(() => null);
     if (result?.ok) {
       state.session = result.session;
@@ -2443,4 +2495,4 @@ document.addEventListener('keydown', (event) => {
   }
   // A reload on a setup step opens that step again (it checks what it needs); else the first one missing.
   renderOnboarding(screenFromHash(location.hash) ?? (s.source ? (s.destination ? 'check' : 'to') : 'from'), 'replace');
-})();
+}
