@@ -46,6 +46,7 @@ test('notarization only with credentials in the environment; the Windows publish
   assert.equal(load().mac.notarize, false);
   assert.equal(load({ APPLE_API_KEY: '/k.p8', APPLE_API_KEY_ID: 'ID', APPLE_API_ISSUER: 'iss' }).mac.notarize, true);
   assert.equal(load({ APPLE_ID: 'a@b.c', APPLE_APP_SPECIFIC_PASSWORD: 'x' }).mac.notarize, false, 'all three are needed');
+  assert.equal(load({ APPLE_KEYCHAIN_PROFILE: 'p' }).mac.notarize, true, 'a saved notarytool profile is enough');
   assert.equal(load().win.signtoolOptions, undefined);
   assert.deepEqual(load({ MODELMOVER_WIN_PUBLISHER: 'Example Publisher' }).win.signtoolOptions.publisherName, ['Example Publisher']);
 });

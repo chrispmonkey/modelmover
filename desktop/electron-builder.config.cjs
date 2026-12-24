@@ -7,8 +7,8 @@
 //   macOS     CSC_LINK + CSC_KEY_PASSWORD (a Developer ID Application certificate, .p12), or a
 //             Developer ID identity in the build machine's keychain. Notarization runs when one of
 //             these sets is present: APPLE_API_KEY + APPLE_API_KEY_ID + APPLE_API_ISSUER (preferred),
-//             APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID, or APPLE_KEYCHAIN +
-//             APPLE_KEYCHAIN_PROFILE.
+//             APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID, or APPLE_KEYCHAIN_PROFILE
+//             (with APPLE_KEYCHAIN for a keychain other than the default).
 //   Windows   WIN_CSC_LINK + WIN_CSC_KEY_PASSWORD (or a cloud signing setup), and
 //             MODELMOVER_WIN_PUBLISHER, the certificate's subject name: auto-update checks that an
 //             update is signed by that publisher before installing it.
@@ -20,7 +20,7 @@
 
 const env = process.env;
 const has = (...names) => names.every((name) => Boolean(env[name]?.trim()));
-const notarize = has('APPLE_API_KEY', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER') || has('APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID') || has('APPLE_KEYCHAIN', 'APPLE_KEYCHAIN_PROFILE');
+const notarize = has('APPLE_API_KEY', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER') || has('APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID') || has('APPLE_KEYCHAIN_PROFILE');
 const winPublisher = env.MODELMOVER_WIN_PUBLISHER?.trim();
 
 /** @type {import('electron-builder').Configuration} */
