@@ -68,6 +68,13 @@ module.exports = {
   dmg: {
     title: 'Model Mover ${version}',
     writeUpdateInfo: false,
+    background: 'build/background.png',
+    window: { width: 660, height: 420 },
+    iconSize: 128,
+    contents: [
+      { x: 170, y: 220, type: 'file' },
+      { x: 490, y: 220, type: 'link', path: '/Applications' },
+    ],
   },
 
   win: {

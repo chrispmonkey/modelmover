@@ -3,6 +3,7 @@
 // Makes the app's icons from build/icon.svg and the tray's from build/tray*.svg:
 //   build/icon.png (1024), build/icon.icns (macOS, with iconutil), build/icon.ico (Windows),
 //   build/icons/<n>x<n>.png (Linux), assets/icon.png, assets/trayTemplate(@2x).png, assets/tray.png.
+//   and the macOS disk image window from build/dmg-background.svg: build/background(@2x).png.
 // Run on a Mac (iconutil) after changing an SVG: npm run icons. Needs the dev dependency sharp.
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -66,3 +67,9 @@ await writeFile(join(ASSETS, 'trayTemplate@2x.png'), await sharp(tray, { density
 const trayColor = await readFile(join(BUILD, 'tray-color.svg'));
 await writeFile(join(ASSETS, 'tray.png'), await sharp(trayColor, { density: 72 * 4 }).resize(32, 32).png().toBuffer());
 console.log('Icons written to build/ and assets/.');
+
+// The disk image window's background, at 1x and 2x (electron-builder pairs them by name).
+const dmg = await readFile(join(BUILD, 'dmg-background.svg'));
+for (const [name, scale] of [['background.png', 1], ['background@2x.png', 2]]) {
+  await writeFile(join(BUILD, name), await sharp(dmg, { density: 72 * scale }).png({ compressionLevel: 9 }).toBuffer());
+}
