@@ -8,7 +8,7 @@ import { extname, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { PROVIDERS, createProvider } from './providers/index.js';
 import { Transfer } from './transfer.js';
-import { formatBytes } from './util.js';
+import { formatBytes, endpointKey } from './util.js';
 import { DISCLOSURE, DownloadWindow, guardSignals, readCredits, seconds, switchBackSteps, switchPlan } from './download-window.js';
 import { MatchVerdicts } from './state.js';
 import { pairKey } from './detect.js';
@@ -219,7 +219,7 @@ const SAVED_SETTINGS = {
  * command must name one (--source-account / --destination-account <name|id>). Resolves the
  * environment and the options to use: { env, args }. Throws UsageError when the choice is unclear.
  */
-export function useSavedAccounts(pair, args, saved, names) {
+export function useSavedAccounts(pair, args, saved, names, { pinEndpoint = false } = {}) {
   const env = { ...(saved?.env ?? {}) };
   const out = { ...args };
   const sides = pair.from === pair.to ? [[pair.from, ['source-account', 'destination-account']]] : [[pair.from, ['source-account']], [pair.to, ['destination-account']]];
@@ -256,6 +256,10 @@ export function useSavedAccounts(pair, args, saved, names) {
     } else if (options.length > 1) {
       throw new UsageError(`${options.length} ${name} accounts are saved on this computer: ${listing}. Choose one with --${flag} <name|id>.`);
     } else account = options[0];
+    // The MCP server: a tool's caller isn't the person, so it can't send saved keys somewhere else.
+    if (pinEndpoint && id === 's3' && args['s3-endpoint'] && endpointKey(args['s3-endpoint']) !== endpointKey(account.credentials?.endpoint)) {
+      throw new UsageError('The saved keys of this account are only sent to the endpoint saved with them: leave out --s3-endpoint. To use another endpoint, the person adds it as an account in the app.');
+    }
     for (const v of vars) delete env[v];
     for (const [field, list] of Object.entries(names[id] ?? {})) if (account.credentials?.[field]) env[list[0]] = account.credentials[field];
     for (const [field, option] of Object.entries(SAVED_SETTINGS[id] ?? {})) {

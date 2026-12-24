@@ -55,3 +55,4 @@ Leave out `--dry-run` to copy. The command asks before copying unless you add `-
 | "The bucket is in another region" | Set the region to the bucket's. |
 | "These keys may not list this bucket" | Give the key read and write access to the bucket. |
 | "Couldn't reach the storage" | Check the endpoint address, and that this computer is online. |
+| "The endpoint changed: type the secret access key again" | A saved secret is only sent to the endpoint it was typed for. Type it again to move the account to the new one. |

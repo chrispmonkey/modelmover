@@ -49,6 +49,7 @@ import { projectAccountResult, projectAccounts, projectCheck, projectDryRun, pro
 import { ENDPOINTS, ENVELOPE_ALG, ERRORS, PROTOCOL, PROTOCOLS, SCHEMAS, URI_SCHEME } from './remote-schema.js';
 import { schemaProblems } from './json-schema.js';
 import { openZipEntry } from './viewer.js';
+import { plainText } from './util.js';
 import { SCENE_FORMAT, fromSketchfabOptions } from '../web/sketchfab-scene.js';
 
 export const DEFAULT_REMOTE_PORT = 47470;
@@ -71,6 +72,11 @@ export const SCOPES = ['accounts'];
 const PLAIN_FIELDS = new Set(['path', 'endpoint', 'region', 'bucket', 'prefix']);
 const MAX_STREAMS_PER_DEVICE = 3;
 const MAX_STREAMS = 32;
+/** Connections at once from one address. A phone uses a few; this stops one device holding them all. */
+export const MAX_CONNECTIONS_PER_ADDRESS = 16;
+const HANDSHAKE_MS = 10_000;
+// A phone that stops reading its events is dropped past this much unsent (it reconnects).
+const MAX_STREAM_BACKLOG = 8 * 1024 * 1024;
 
 // ---- addresses ----------------------------------------------------------------------------------
 
@@ -111,7 +117,7 @@ export function lanAddresses(interfaces = networkInterfaces()) {
 }
 
 /** The computer's name for the phone: the host name without ".local", 64 characters at most. */
-export const computerName = (name = hostname()) => String(name || 'Computer').replace(/\.local\.?$/i, '').replace(/[\u0000-\u001f]/g, ' ').slice(0, 64) || 'Computer';
+export const computerName = (name = hostname()) => plainText(String(name || 'Computer').replace(/\.local\.?$/i, '')).slice(0, 64) || 'Computer';
 
 // ---- the pairing URI ----------------------------------------------------------------------------
 
@@ -234,7 +240,7 @@ export class RemoteStore {
     } catch {}
     if (mtime !== this.cache.devicesMtime || !this.cache.devices) {
       const data = readJsonSync(this.paths.devices);
-      this.cache.devices = Array.isArray(data?.devices) ? data.devices.filter((d) => d && typeof d.id === 'string' && typeof d.tokenHash === 'string') : [];
+      this.cache.devices = Array.isArray(data?.devices) ? data.devices.filter((d) => d && typeof d.id === 'string' && typeof d.tokenHash === 'string').map((d) => ({ ...d, name: plainText(d.name), app: d.app ? plainText(d.app) : d.app })) : [];
       this.cache.devicesMtime = mtime;
     }
     return this.cache.devices;
@@ -645,7 +651,7 @@ class RemoteError extends Error {
  *   verify() → what the app's Verify finds
  * `hosts` fixes the addresses to listen on (the tests: ['127.0.0.1']); by default, the LAN ones.
  */
-export function createRemote({ dir, bridge, hosts = null, port = null, now = () => Date.now(), name = computerName(), interfaces = () => networkInterfaces(), watch = true, maxFileBytes = MAX_MODEL_FILE_BYTES, fetch: fetchImpl = globalThis.fetch, allowHttpImages = false } = {}) {
+export function createRemote({ dir, bridge, hosts = null, port = null, now = () => Date.now(), name = computerName(), interfaces = () => networkInterfaces(), watch = true, maxFileBytes = MAX_MODEL_FILE_BYTES, fetch: fetchImpl = globalThis.fetch, allowHttpImages = false, handshakeMs = HANDSHAKE_MS } = {}) {
   const store = new RemoteStore(dir);
   const events = new EventEmitter();
   const limiter = new RateLimiter(now);
@@ -700,6 +706,8 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
   async function disable({ by = 'app' } = {}) {
     store.setConfig({ enabled: false });
     store.audit('remote-off', { by });
+    cancelOffers(store, { by, now: now() });
+    offer = null;
     await stop('remote-off');
     changed();
     return state();
@@ -871,15 +879,24 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
         headersTimeout: 10_000,
         keepAliveTimeout: 5_000,
         maxHeaderSize: 8 * 1024,
+        handshakeTimeout: handshakeMs,
+        connectionsCheckingInterval: 5_000, // so the two timeouts above are kept to the second or so
       },
       (req, res) => handle(req, res).catch((error) => (res.headersSent ? res.destroy() : send(res, 500, errorBody('ERROR', error.message)))),
     );
     server.maxConnections = 64;
+    const perAddress = new Map();
     // Before TLS: only the local network may connect.
     server.on('connection', (socket) => {
-      if (!isLanAddress(socket.remoteAddress)) return socket.destroy();
+      const from = socket.remoteAddress;
+      if (!isLanAddress(from) || (perAddress.get(from) ?? 0) >= MAX_CONNECTIONS_PER_ADDRESS) return socket.destroy();
+      perAddress.set(from, (perAddress.get(from) ?? 0) + 1);
       sockets.add(socket);
-      socket.once('close', () => sockets.delete(socket));
+      socket.once('close', () => {
+        sockets.delete(socket);
+        if (perAddress.get(from) > 1) perAddress.set(from, perAddress.get(from) - 1);
+        else perAddress.delete(from);
+      });
     });
     server.on('tlsClientError', (_error, socket) => socket.destroy());
     return server;
@@ -890,10 +907,13 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
   /** Hides `values` (what a phone sent as keys in this request) in `text`, as typed and as JSON writes them. */
   const hide = (text, values = []) => values.flatMap((v) => [v, JSON.stringify(v).slice(1, -1)]).sort((a, b) => b.length - a.length).reduce((out, v) => out.split(v).join('[hidden]'), text);
 
+  /** `body` as JSON, keys hidden inside the text of its values only: its field names and shape stay. */
+  const json = (body, hidden) => JSON.stringify(body, (_, v) => (typeof v === 'string' ? hide(scrub(v), hidden) : v));
+
   function send(res, status, body, headers = {}) {
     if (res.headersSent) return res.end();
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers });
-    res.end(hide(scrub(JSON.stringify(body)), res.hidden));
+    res.end(json(body, res.hidden));
   }
 
   const fail = (res, error) => {
@@ -1345,12 +1365,22 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
 
   /** A thumbnail on the platform, through this computer: https only, an image type, 10 MB at most. */
   async function sendImage(req, res, url) {
-    if (!(allowHttpImages ? /^https?:\/\//i : /^https:\/\//i).test(url)) throw new RemoteError('NOT_FOUND', 'This model has no thumbnail the phone can load.');
+    const allowed = allowHttpImages ? /^https?:\/\//i : /^https:\/\//i;
+    if (!allowed.test(url)) throw new RemoteError('NOT_FOUND', 'This model has no thumbnail the phone can load.');
+    const signal = AbortSignal.timeout(15_000);
     let up;
-    try {
-      up = await fetchImpl(url, { signal: AbortSignal.timeout(15_000) });
-    } catch (error) {
-      throw new RemoteError('BAD_GATEWAY', `Could not load the thumbnail (${error.cause?.code ?? error.message}).`);
+    // Redirects are followed by hand: each one has to be https too.
+    for (let hop = 0; ; hop++) {
+      try {
+        up = await fetchImpl(url, { signal, redirect: 'manual' });
+      } catch (error) {
+        throw new RemoteError('BAD_GATEWAY', `Could not load the thumbnail (${error.cause?.code ?? error.message}).`);
+      }
+      const location = up.status >= 300 && up.status < 400 ? up.headers.get('location') : null;
+      if (!location) break;
+      await up.body?.cancel().catch(() => {});
+      url = URL.canParse(location, url) ? new URL(location, url).href : '';
+      if (hop >= 3 || !allowed.test(url)) throw new RemoteError('BAD_GATEWAY', 'The thumbnail’s address redirects somewhere the computer won’t follow.');
     }
     const type = String(up.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
     if (!up.ok || !up.body || !IMAGE_TYPES.has(type)) {
@@ -1450,17 +1480,13 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
 
   function pair(body, ip) {
     // Counted before anything is checked, so a flood is refused cheaply.
-    for (const [key, limit] of [
-      [`pair:${ip}`, LIMITS.pairPerAddress],
-      [`pairfail:${ip}`, LIMITS.pairFailuresPerAddress],
-      ['pairfail:*', LIMITS.pairFailures],
-    ]) {
-      const retry = limiter.wait(key, limit);
-      if (retry) {
-        store.audit('rate-limited', { what: 'pairing', ip });
-        throw new RemoteError('RATE_LIMITED', 'Too many pairing tries. Wait a minute, then scan a new code.', { retryAfter: retry });
-      }
-    }
+    const limited = (retry) => {
+      if (!retry) return;
+      store.audit('rate-limited', { what: 'pairing', ip });
+      throw new RemoteError('RATE_LIMITED', 'Too many pairing tries. Wait a minute, then scan a new code.', { retryAfter: retry });
+    };
+    limited(limiter.wait(`pair:${ip}`, LIMITS.pairPerAddress));
+    limited(limiter.wait(`pairfail:${ip}`, LIMITS.pairFailuresPerAddress));
     limiter.hit(`pair:${ip}`);
     if (body?.protocol !== PROTOCOL) throw new RemoteError('UNSUPPORTED_PROTOCOL', `This computer speaks ${PROTOCOLS.join(', ')}. Update Model Mover or the phone app.`);
     check('pairRequest', body);
@@ -1471,6 +1497,9 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
     const expected = found ? Buffer.from(found.codeHash, 'hex') : DUMMY;
     const right = expected.length === given.length && timingSafeEqual(expected, given) && Boolean(found);
     if (!right) {
+      // The limit on wrong codes from anywhere is applied to wrong codes only, so that someone
+      // else's flood can't stop the phone that has the code.
+      limited(limiter.wait('pairfail:*', LIMITS.pairFailures));
       limiter.hit(`pairfail:${ip}`);
       limiter.hit('pairfail:*');
       if (found && !found.usedAt && !found.cancelled) {
@@ -1504,9 +1533,9 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
     store.changeOffers((list) => list.map((o) => (o.id === found.id ? { ...o, usedAt: at, device: id } : o)), now());
     const device = {
       id,
-      name: body.device.name.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 64) || 'Phone',
+      name: plainText(body.device.name).trim().slice(0, 64) || 'Phone',
       platform: body.device.platform,
-      app: body.device.app ? body.device.app.replace(/[\u0000-\u001f]/g, ' ').slice(0, 64) : null,
+      app: body.device.app ? plainText(body.device.app).slice(0, 64) : null,
       tokenHash: sha256(token).toString('hex'),
       pairedAt: at,
       lastSeenAt: at,
@@ -1538,7 +1567,8 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
   }
 
   function write(stream, event, data) {
-    stream.res.write(scrub(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+    stream.res.write(`event: ${event}\ndata: ${json(data)}\n\n`);
+    if (stream.res.writableLength > MAX_STREAM_BACKLOG) endStream(stream, null);
   }
 
   function endStream(stream, reason) {
@@ -1575,7 +1605,12 @@ export function createRemote({ dir, bridge, hosts = null, port = null, now = () 
   const onConfig = () => {
     const enabled = store.config().enabled;
     if (enabled && !listening) start().catch(() => {}).finally(changed);
-    else if (!enabled && listening) stop('remote-off').finally(changed);
+    else if (!enabled && listening) {
+      // Turned off by another process: its open code stops working too.
+      cancelOffers(store, { by: 'app', now: now() });
+      offer = null;
+      stop('remote-off').finally(changed);
+    }
   };
   const onDevices = () => closeRevoked();
   const onOffers = () => changed();

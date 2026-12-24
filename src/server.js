@@ -19,7 +19,7 @@ import { confined, createViewerRoutes, findThree, lepolyLink, localOriginal, ser
 import { PROVIDERS, createProvider, listProviders, supportedPairs, SketchfabProvider, LepolyProvider } from './providers/index.js';
 import { helpArticle, helpIndex } from './help.js';
 import { newAccountId } from './keychain.js';
-import { defaultOutDir } from './util.js';
+import { defaultOutDir, endpointKey } from './util.js';
 import { MatchVerdicts } from './state.js';
 import { canLook, findCopies, findCopy, lookAtDestination, pairKey } from './detect.js';
 import { DISCLOSURE, DownloadWindow, cannotSwitch, changesCsv, readCredits, switchPlan } from './download-window.js';
@@ -34,6 +34,19 @@ const WRITE_SCOPES = ['asset.create'];
 const SIDES = ['source', 'destination'];
 // Providers read from a folder on this computer (path expansion, thumbnails served from disk).
 const FOLDER_SOURCES = new Set(['local', 'fab']);
+// Marks a request body as a phone's (the remote bridge sets it; JSON can't).
+const FROM_PHONE = Symbol('from a phone');
+
+/** Whether a host name is this computer or its local network, as far as the name itself says. */
+function localHost(hostname) {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  if (host.startsWith('[')) return /^\[(::1?|::ffff:.*|f[cd].*|fe[89ab].*)\]$/.test(host);
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    const [a, b] = host.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  }
+  return !host.includes('.') || /\.(localhost|local|lan|internal|home\.arpa)$/.test(host);
+}
 
 // The environment variables that hold each provider's credentials (first one set wins).
 export const ENV_CREDENTIALS = {
@@ -189,11 +202,14 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     return [...forms].sort((a, b) => b.length - a.length);
   }
   const scrub = (text) => secrets().reduce((out, secret) => out.split(secret).join('[hidden]'), text);
+  // As JSON, with keys hidden inside the text of values only: a "key" that happens to read like a
+  // field name or like punctuation can't rewrite what the answer is made of.
+  const scrubbedJson = (value) => JSON.stringify(value, (_, v) => (typeof v === 'string' ? scrub(v) : v));
 
   // Others that follow the app's events in-process (the phone remote): (event, data) => ….
   const taps = new Set();
   const broadcast = (event, data) => {
-    const payload = scrub(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    const payload = `event: ${event}\ndata: ${scrubbedJson(data)}\n\n`;
     for (const res of listeners) res.write(payload);
     for (const tap of taps) {
       try {
@@ -661,6 +677,30 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     return out;
   }
 
+  /**
+   * A saved secret goes only to the endpoint it was typed for: moving an account to another one needs
+   * the secret typed again. Null when nothing moves. Keys from the environment that haven't been
+   * anywhere yet (no bucket, no endpoint) aren't moving.
+   */
+  function movedWithoutSecret(entry, current, typed) {
+    if (typed.endpoint === undefined || !(current?.bucket || current?.endpoint)) return null;
+    if (endpointKey(typed.endpoint) === endpointKey(current.endpoint)) return null;
+    const missing = entry.credentials.filter((field) => field.secret && current[field.name] && !typed[field.name]);
+    return missing.length ? Object.fromEntries(missing.map((field) => [field.name, `The endpoint changed: type the ${field.label.toLowerCase()} again. A saved one isn’t sent to another endpoint.`])) : null;
+  }
+
+  /** A new endpoint from a phone: https, and not this computer or its local network. */
+  function fromPhoneEndpoint(typed, current = {}) {
+    if (typed.endpoint === undefined || endpointKey(typed.endpoint) === endpointKey(current.endpoint)) return null;
+    let url = null;
+    try {
+      url = new URL(typed.endpoint);
+    } catch {}
+    if (url?.protocol !== 'https:') return { endpoint: 'From a phone, the endpoint must start with https://. For storage over plain http, add it on the computer.' };
+    if (localHost(url.hostname)) return { endpoint: 'That address is this computer or its local network: add it on the computer, not from a phone.' };
+    return null;
+  }
+
   function cleanOptions(id, side, raw = {}) {
     if (id === 'sketchfab' && side === 'destination') return { publish: raw.publish === true, private: raw.private === true };
     if (id === 'lepoly' && side === 'destination') return typeof raw.libraryId === 'string' && raw.libraryId ? { libraryId: raw.libraryId.slice(0, 128) } : {};
@@ -697,6 +737,8 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
         AccessDenied: ['accessKeyId', 'These keys may not list this bucket. Give the key read and write access to it.'],
         UNAUTHORIZED: ['accessKeyId', 'Fill in the access key ID and the secret.'],
         NO_BUCKET: ['bucket', 'Name the bucket.'],
+        BAD_BUCKET: ['bucket', said],
+        BAD_REGION: ['region', said],
         ERR_INVALID_URL: ['endpoint', 'The endpoint is not a web address. It looks like https://<account>.r2.cloudflarestorage.com.'],
       };
       if (map[code]) return { [map[code][0]]: map[code][1] };
@@ -826,7 +868,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     if (!entry) throw new ApiError('app', 400, 'UNKNOWN_PROVIDER', `Unknown provider "${id}". Known: ${Object.keys(PROVIDERS).join(', ')}.`);
     if (!entry.capabilities[side]) throw new ApiError('app', 400, 'WRONG_SIDE', `${entry.name} can’t be the ${side}.`);
     if (busy()) throw new ApiError('app', 409, 'BUSY', 'Pause the move before changing where models come from or go.');
-    remember(body.credentials);
+    remember(cleanCredentials(entry, body.credentials));
     // A connect adds or updates an account and selects it. It starts from the account named, else the
     // one this side uses, else the platform's default; a field left empty keeps that account's value
     // (so a saved secret needn't be retyped).
@@ -834,6 +876,8 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     if (named && named.provider !== id) throw new ApiError('app', 400, 'WRONG_ACCOUNT', `That account is for ${PROVIDERS[named.provider].name}, not ${entry.name}.`);
     const base = named ?? (sides[side]?.id === id ? sideAccount(side) : null) ?? accountFor(id);
     const typed = cleanCredentials(entry, body.credentials);
+    const moved = movedWithoutSecret(entry, base?.credentials, typed);
+    if (moved) return { ok: false, errors: moved, help: entry.guide.help };
     const credentials = { ...(base?.credentials ?? {}), ...typed };
     const missing = entry.credentials.filter((field) => field.required && !credentials[field.name]);
     if (!missing.length && FOLDER_SOURCES.has(id)) {
@@ -1324,7 +1368,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
 
   const json = (res, status, body) => {
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(scrub(JSON.stringify(body ?? null))); // a route with nothing to say answers null (JSON has no undefined)
+    res.end(scrubbedJson(body ?? null)); // a route with nothing to say answers null (JSON has no undefined)
   };
 
   const errorBody = (error) => ({ error: error instanceof ApiError ? { ...error.toJSON(), explained: explainLimit(error) } : { code: 'ERROR', message: error.message } });
@@ -1599,8 +1643,10 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     'POST /api/accounts/add': async (body) => {
       const entry = PROVIDERS[body.provider];
       if (!entry) throw new ApiError('app', 400, 'UNKNOWN_PROVIDER', 'Pick a platform.');
-      remember(body.credentials);
       const credentials = cleanCredentials(entry, body.credentials);
+      remember(credentials);
+      const refused = body[FROM_PHONE] ? fromPhoneEndpoint(credentials) : null;
+      if (refused) return { ok: false, errors: refused, help: entry.guide.help };
       let tried = await tryConnect(body.provider, entry.capabilities.source ? 'source' : 'destination', credentials);
       // A folder that doesn't exist yet can still be where models go: it is made then.
       if (!tried.ok && FOLDER_SOURCES.has(body.provider) && entry.capabilities.destination) tried = await tryConnect(body.provider, 'destination', credentials);
@@ -1625,8 +1671,10 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
       const account = findAccount(body.account);
       if (account.origin === 'env') return { ...fromEnvironment(account), session: publicSession() };
       const entry = PROVIDERS[account.provider];
-      remember(body.credentials);
       const typed = cleanCredentials(entry, body.credentials);
+      remember(typed);
+      const refused = (body[FROM_PHONE] ? fromPhoneEndpoint(typed, account.credentials) : null) ?? movedWithoutSecret(entry, account.credentials, typed);
+      if (refused) return { ok: false, errors: refused, help: entry.guide.help };
       if (Object.keys(typed).length) {
         refuseIfCopyUses(account);
         const using = SIDES.filter((side) => sides[side]?.accountId === account.id);
@@ -1824,7 +1872,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
 
     if (url.pathname === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
-      res.write(scrub(`event: hello\ndata: ${JSON.stringify(activeSnapshot())}\n\n`));
+      res.write(`event: hello\ndata: ${scrubbedJson(activeSnapshot())}\n\n`);
       listeners.add(res);
       const ping = setInterval(() => res.write(': ping\n\n'), 20000);
       req.on('close', () => {
@@ -1852,7 +1900,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
           ...(answer.headers.get('location') ? { 'x-lepoly-location': answer.headers.get('location') } : {}),
           ...(answer.headers.get('retry-after') ? { 'x-lepoly-retry-after': answer.headers.get('retry-after') } : {}),
         });
-        return res.end(scrub(JSON.stringify(answer.data ?? null)));
+        return res.end(scrubbedJson(answer.data ?? null));
       } catch (error) {
         return json(res, errorStatus(error), errorBody(error));
       }
@@ -2270,7 +2318,7 @@ export function createApp({ outDir, recordsDir, legacyDirs = [], concurrency, en
     },
     // Accounts (the phone's accounts scope): the Accounts panel's list and actions. Keys go in only.
     accounts: () => routes['GET /api/accounts'](),
-    accountAction: (action, body) => routes[`POST /api/accounts/${action}`](body),
+    accountAction: (action, body) => routes[`POST /api/accounts/${action}`]({ ...body, [FROM_PHONE]: true }),
     disconnect: (side) => disconnectSide({ side }),
   };
 

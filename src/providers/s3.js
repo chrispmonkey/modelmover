@@ -66,6 +66,10 @@ export class S3Client {
   constructor({ accessKeyId, secretAccessKey, sessionToken, region, endpoint, bucket, forcePathStyle, unsignedPayload = false }) {
     if (!accessKeyId || !secretAccessKey) throw new ApiError('S3', 401, 'UNAUTHORIZED', 'An access key id and a secret access key are required.');
     if (!bucket) throw new ApiError('S3', 400, 'NO_BUCKET', 'Name the bucket.');
+    // The region and the bucket are written into the request's address: nothing in them may end the
+    // host name early ("/", "#", "@"…), or the keys would sign requests to another server.
+    if (region && !/^[A-Za-z0-9-]{1,64}$/.test(region)) throw new ApiError('S3', 400, 'BAD_REGION', 'The region is letters, digits and hyphens, such as eu-west-1 or auto.');
+    if (!/^[A-Za-z0-9._-]{1,255}$/.test(bucket)) throw new ApiError('S3', 400, 'BAD_BUCKET', 'A bucket name is letters, digits, dots, hyphens and underscores.');
     this.credentials = { accessKeyId: accessKeyId.trim(), secretAccessKey: secretAccessKey.trim(), sessionToken };
     this.region = region || regionFromEndpoint(endpoint) || (endpoint ? 'auto' : 'us-east-1');
     this.bucket = bucket;

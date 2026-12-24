@@ -87,6 +87,12 @@ A phone can't touch your accounts until you allow it, phone by phone:
 
 Turn it off the same way, at any time: the phone loses it at once. Removing the phone removes it too.
 
+**Storage servers.** A phone with this on can point an S3 storage account at another server, and later
+copies then go there, so turn it on only for a phone you trust. Your saved secret key is never sent to
+the new address: the phone has to send a secret along with it. From a phone the address must start
+with `https://` and be on the internet; storage on this computer or your own network (MinIO, a NAS) is
+set up on the computer.
+
 A key sent from the phone travels to this computer only, inside the encrypted connection to this
 computer's certificate (and can be sealed again with the pairing's own key), and is kept exactly like
 one you paste in the app: in memory, or in the keychain if the phone asked to remember it. It never
@@ -103,7 +109,7 @@ minute are taken from one phone.
   your computer. The app shows the start of the fingerprint next to the QR code, so you can compare
   it with the phone.
 - **A code only you can see.** The pairing code is on your screen, is long and random, works once,
-  for two minutes, and is cancelled after three wrong tries. Too many tries from one device make it
+  for two minutes, and is cancelled after three wrong tries or when you turn Phone remote off. Too many tries from one device make it
   wait. Model Mover keeps only a scrambled copy (a hash) of the code and of each phone's access token.
 - **Not from a browser.** Web pages can't use the phone remote, even on the same network.
 - **A record.** Every pairing, removal, refused try and action from a phone (start, pause, resume,

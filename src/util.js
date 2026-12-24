@@ -74,3 +74,17 @@ export function buildDescription(model, { includeTags = true } = {}) {
   const body = own.length > room ? `${own.slice(0, Math.max(0, room - 1)).trimEnd()}…` : own;
   return body ? `${body}\n\n${footer}` : footer;
 }
+
+/** Text that a terminal or a list can show: control and direction characters (and line breaks) become spaces. */
+export const plainText = (value) => String(value ?? '').replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, ' ');
+
+/** An endpoint as compared with another: scheme, host, port and path ('' for none, AWS). */
+export function endpointKey(value) {
+  if (!value) return '';
+  try {
+    const url = new URL(String(value).trim());
+    return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return String(value).trim();
+  }
+}

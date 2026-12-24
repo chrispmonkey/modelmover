@@ -46,7 +46,9 @@ the person allows it on the computer, adds and changes platform accounts.
   header are refused with `403 FORBIDDEN`: those come from browsers, and the phone app never sends
   them. (This stops a web page on the same network from using the remote through the browser.)
 - Limits: request bodies 16 KiB (`413 TOO_LARGE`), headers 8 KiB, the request within 30 s, the
-  headers within 10 s, 64 connections, 3 event streams per phone (a fourth closes the oldest), 32 in all.
+  headers within 10 s, the TLS handshake within 10 s, 64 connections and 16 from one address (more are
+  closed before TLS), 3 event streams per phone (a fourth closes the oldest), 32 in all. A stream with
+  over 8 MiB waiting to be read is closed; reconnect (§5).
 - Every JSON answer has `content-type: application/json; charset=utf-8` and `cache-control: no-store`.
   The model file and thumbnail endpoints (§4) answer bytes instead, with the headers they list.
 
@@ -132,14 +134,15 @@ Failures (schema `errorResponse`):
 | Status, code | When | The phone says |
 |---|---|---|
 | `403 PAIRING_FAILED` | No offer with that id and code (wrong code, unknown offer). Counted towards the limits. | "That code didn't work. Make a new one on the computer." |
-| `410 PAIRING_EXPIRED` | The code is right but the offer expired or was cancelled (a newer offer, three wrong codes, or turned off). | "The code expired. Make a new one." |
+| `410 PAIRING_EXPIRED` | The code is right but the offer expired or was cancelled (a newer offer, three wrong codes, or Phone remote turned off, from anywhere). | "The code expired. Make a new one." |
 | `410 PAIRING_USED` | The code is right but was used already. | "This code was already used." |
 | `429 RATE_LIMITED` | Too many tries (below); `retryAfter` and `Retry-After` say how many seconds. | "Too many tries. Wait a minute." |
 | `400 UNSUPPORTED_PROTOCOL` | `protocol` isn't one the computer speaks. | "Update Model Mover or this app." |
 | `400 BAD_REQUEST` | The body doesn't match `pairRequest`, or the public key can't be used. | — |
 | `409 BUSY` | 20 phones are paired already. | "Remove a phone on the computer first." |
 
-Rate limits (sliding one-minute windows; a refused try is answered before the code is looked at):
+Rate limits (sliding one-minute windows; the per-address ones are applied before the code is looked at,
+the one across all addresses to wrong codes only, so others' guesses never refuse the right code):
 10 pairing requests per phone address, 5 wrong codes per address, 20 wrong codes from all addresses
 together. With a 256-bit code, a 2-minute life and 3 wrong tries per offer, guessing is not a
 practical attack; the limits keep a noisy device from wearing the computer down and leave a trail in
@@ -679,11 +682,26 @@ is now (`accounts`, `keychain`, `sides`, `platforms`). A refused key is `200` wi
 last `seq` it accepted (`devices.json`, `p2dSeq`); a replayed, reordered or changed envelope is
 `400 BAD_REQUEST` (the message names `REPLAY` or `TAMPERED`).
 
+**Storage endpoints** (the `endpoint` field, S3). A saved secret is used only with the endpoint it
+was typed for: `update` with another `endpoint` needs the account's secret fields
+(`secretAccessKey`) in the same request. A new `endpoint` from a phone, in `add` or `update`, must
+start with `https://` and must not name this computer or its local network (`localhost`, a private,
+loopback or link-local address, a single-label name, `.local`, `.lan`, `.internal`, `.home.arpa`,
+`.localhost`); storage there is set up on the computer. The check reads the name as written: a public
+name that resolves to a local address is not caught. Both refusals are `200` with `ok: false` and
+`errors.endpoint` or `errors.secretAccessKey`, like any other field error. An endpoint sent
+unchanged is not a move. `region` is letters, digits and hyphens, and `bucket` letters, digits, dots,
+hyphens and underscores.
+
+A phone with the scope can still point an account at a public server of its choosing (with a secret
+of its own), and later copies go there: give the scope only to a phone you trust.
+
 Where the key goes and where it never goes: the computer handles it exactly as a key typed into its
 own Accounts panel (the same route, checks and test; in memory, or the keychain with `remember`).
-Every answer to the request that carried it has the key's value replaced by `[hidden]` (as typed and
-as JSON escapes it), and every later answer passes the app's key scrubber, which knows it from then
-on. The audit log records the action, the platform, the account id and whether it worked, never a
+In every answer to the request that carried it, the key's value is replaced by `[hidden]` wherever it
+appears in a text value, and every later answer passes the app's key scrubber, which knows the
+platform's own fields from then on (other field names are ignored and not remembered). Only values
+are rewritten, never field names or the JSON's shape. The audit log records the action, the platform, the account id and whether it worked, never a
 value. Events (§5) never carry accounts.
 
 ### Shared shapes
@@ -806,6 +824,7 @@ What it defends against, and how:
 
 | Threat | Defence |
 |---|---|
+| Someone else on the Wi-Fi holds connections open or floods pairing | 16 connections per address and 10 s for the handshake; the limit on wrong codes from anywhere never refuses the right code. Several addresses can still fill the 64 connections for as long as they keep at it. |
 | Someone else on the Wi-Fi reads or changes traffic | TLS 1.3 to a pinned certificate; the pin comes from the QR code on the computer's screen, out of band. |
 | Someone else on the Wi-Fi pairs their own phone | Needs the 256-bit code from the screen within 2 minutes, before the owner uses it; single use; 3 wrong tries cancel it; rate limits; every try is audited. |
 | A stolen or lost phone | Revoke it on the computer: its token stops working and its connections close at once. The phone never held a platform key, so none needs changing. |
@@ -815,8 +834,8 @@ What it defends against, and how:
 | The internet | Listens on private LAN addresses only; peers outside the local network are disconnected before TLS. |
 | A phone (or its app) that turns hostile | It can only do what the endpoints allow: see platform names, the source's models (their metadata, thumbnails, and the GLB/glTF files the computer's 3D viewer shows, up to 200 MB) and progress; start, pause, resume, stop, retry, reset, practise and verify copies with checked options; answer matches; switch Beta-option models back; use the Beta option (only on what the app itself would switch). With the `accounts` scope, which only the person at the computer gives: send keys and change accounts, 10 times a minute, never read a key back. Without that scope it can't see, add or change accounts or connect platforms; with it or without it, it can't read a key back, change settings or the export folder, give itself wider access, switch a model the app itself wouldn't switch, delete or publish anything, or reach any other route. Bodies are size-limited and schema-checked. |
 | A relay (future) | Sees only sealed envelopes; keys come from X25519 at pairing, bound to the pairing code. |
-| A phone given the accounts scope, stolen | It can add, change or forget accounts, never read a key; take the scope back (or remove the phone) on the computer. Keys it sent travel only to the computer, inside pinned TLS (and sealed, if the app seals them). |
-| Leaking keys through error text | Every answer and event passes the app's key scrubber (every key value the app holds is replaced by `[hidden]`), on top of the field-level filtering. |
+| A phone given the accounts scope, stolen | It can add, change or forget accounts, never read a key, and a saved secret is never sent to another endpoint (it can point an account at a public server with a secret of its own, where later copies would go); take the scope back (or remove the phone) on the computer. Keys it sent travel only to the computer, inside pinned TLS (and sealed, if the app seals them). |
+| Leaking keys through error text | Every answer and event passes the app's key scrubber (every key value the app holds is replaced by `[hidden]` in text values), on top of the field-level filtering. |
 
 What it does not defend against: someone who controls the computer's user account (they can read
 the state folder and the keys in memory), or the unlocked phone in someone else's hands before it is

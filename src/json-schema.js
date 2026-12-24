@@ -41,7 +41,7 @@ export function schemaProblems(schema, value, path = '$', root = schema) {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     for (const name of schema.required ?? []) if (!(name in value)) problems.push(`${path}.${name}: missing`);
     for (const [name, v] of Object.entries(value)) {
-      if (schema.properties?.[name]) problems.push(...schemaProblems(schema.properties[name], v, `${path}.${name}`, root));
+      if (schema.properties && Object.hasOwn(schema.properties, name)) problems.push(...schemaProblems(schema.properties[name], v, `${path}.${name}`, root));
       else if (schema.additionalProperties === false) problems.push(`${path}.${name}: not allowed`);
       else if (typeof schema.additionalProperties === 'object') problems.push(...schemaProblems(schema.additionalProperties, v, `${path}.${name}`, root));
     }

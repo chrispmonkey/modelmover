@@ -10,7 +10,7 @@
 // Destination: <folder>/<model name>/ holding the model's files, a thumbnail when the source has one,
 // and model.json with everything known about it; collections.json at the root lists the collections.
 
-import { copyFile, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -91,6 +91,22 @@ export async function companions(file) {
     }
   }
   return [...found];
+}
+
+/**
+ * `name` as a file inside `dir`, links followed, or null. A sidecar is someone else's text: it must
+ * not be able to name a file elsewhere on the computer, which a copy would then upload.
+ */
+async function fileWithin(dir, name) {
+  if (typeof name !== 'string' || !name) return null;
+  try {
+    const path = resolve(dir, name);
+    const real = await realpath(path);
+    if (!real.startsWith((await realpath(dir)) + sep)) return null;
+    return (await stat(real)).isFile() ? path : null;
+  } catch {
+    return null;
+  }
 }
 
 export class LocalProvider {
@@ -185,7 +201,7 @@ export class LocalProvider {
     if (!main) return null;
     const meta = fromSidecar(json);
     const sourceId = toPosix(relative(this.root, dir));
-    const thumbnail = json.thumbnail && (await exists(join(dir, json.thumbnail))) ? join(dir, json.thumbnail) : null;
+    const thumbnail = await fileWithin(dir, json.thumbnail);
     this.index.set(sourceId, { files: named, main: main.name, thumbnail });
     const sizes = await Promise.all(named.map((f) => stat(f.path).then((s) => s.size)));
     return canonicalModel({
@@ -211,7 +227,7 @@ export class LocalProvider {
     const files = [file, ...extras].map((path) => ({ path, name: toPosix(relative(dir, path)) }));
     const info = await stat(file);
     const sizes = await Promise.all(files.map((f) => stat(f.path).then((s) => s.size)));
-    const thumbnail = sidecar.thumbnail && (await exists(resolve(dir, sidecar.thumbnail))) ? resolve(dir, sidecar.thumbnail) : null;
+    const thumbnail = await fileWithin(dir, sidecar.thumbnail);
     this.index.set(rel, { files, main: files[0].name, thumbnail });
     return canonicalModel({
       sourceProvider: 'local',

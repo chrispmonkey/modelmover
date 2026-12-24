@@ -631,7 +631,7 @@ export function createMcpServer({ env = process.env, keySources = {}, keyAccount
   };
 
   // The keys and settings of the saved account each side uses (one named, or the only one).
-  const savedFor = (pair, args) => useSavedAccounts(pair, args, { env: keys.env, sources: keys.sources, choices: keys.choices }, ENV_KEY_NAMES);
+  const savedFor = (pair, args) => useSavedAccounts(pair, args, { env: keys.env, sources: keys.sources, choices: keys.choices }, ENV_KEY_NAMES, { pinEndpoint: true });
   const jobs = new Map(); // job id → { id, from, to, transfer, startedAt, error }
   const inflight = new Map(); // request id → { controller, progress, cancelled }
   let initialized = false;

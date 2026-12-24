@@ -205,7 +205,7 @@ export function phoneRemoteCard({ say = () => {} } = {}) {
       if (want) {
         const ok = await confirmDialog({
           title: `Let ${d.name} change accounts?`,
-          body: h('div', {}, h('p', { text: 'It can then add platform keys to this computer, change, test and forget accounts, and choose which account each side uses. Keys travel from the phone to this computer only; the phone never sees a key again.' }), h('p', { text: 'It still can’t choose folders on this computer, publish or delete anything. Turn this off at any time.' })),
+          body: h('div', {}, h('p', { text: 'It can then add platform keys to this computer, change, test and forget accounts, and choose which account each side uses. Keys travel from the phone to this computer only; the phone never sees a key again.' }), h('p', { text: 'It can also point an S3 storage account at another server. Your saved secret key is never sent there (the phone has to send one with the new address), but later copies go wherever the account points.' }), h('p', { text: 'It still can’t add folders or storage on your own network, publish or delete anything. Turn this off at any time.' })),
           action: 'Allow',
           tone: 'primary',
           pending: 'Allowing…',
