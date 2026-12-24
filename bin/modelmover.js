@@ -298,6 +298,9 @@ async function runApp() {
   const env = await app.connectFromEnv().catch(() => null);
   const saved = await app.loadSaved({ check: true }).catch(() => null);
   const { link, port } = await app.listen(Number(args.port) || 4949);
+  // Ctrl+C or a stop switches back what a copy left downloadable, then exits normally, so the file
+  // below is removed. Before the file and the link: either one invites a stop.
+  guardSignals();
   // Say where this one runs, for the next `modelmover` (a copy started with --new beside a running
   // one leaves the file to that one). The file is removed when this process exits.
   if (!running) {
@@ -319,8 +322,6 @@ async function runApp() {
   else if (args.remote || remote.enabled) console.log(dim(`  Phone remote didn't start: ${remote.error}`));
   console.log(dim('  Keep this window open while models move. Press Ctrl+C to stop.\n'));
   if (!args['no-open']) openBrowser(link);
-  // A copy can make Sketchfab models downloadable for a moment: Ctrl+C switches back what is open first.
-  guardSignals();
   const recovered = await app.recoverDownloads().catch((error) => ({ restored: [], failed: [], error: error.message }));
   if (recovered.restored.length) console.error(`  Switched back ${recovered.restored.length === 1 ? '1 Sketchfab model' : `${recovered.restored.length} Sketchfab models`} an earlier run left downloadable: ${recovered.restored.map((r) => r.name).join(', ')}.`);
   for (const f of recovered.failed) console.error(`  ! ${f.name} is still downloadable on Sketchfab (${f.error}). ${f.steps}`);
